@@ -1055,6 +1055,11 @@ constexpr uintptr_t kManufacturerGroupDirtySetRva = 0x002E23F0; // sub_2E13F0
 const char kManufacturerGroupDirtySetSignature[] =
     "C6 41 20 01 C3 CC CC CC CC CC CC CC CC CC CC CC 8B 41 28 8B 88 54 F4 02 00";
 
+// The second refresh gate reads this->+0xE8; this method sets that byte to 1.
+constexpr uintptr_t kManufacturerGroupStateEnableRva = 0x0033A240; // sub_339240
+const char kManufacturerGroupStateEnableSignature[] =
+    "C6 81 E8 00 00 00 01 C3";
+
 // Return RVAs of the membership test calls inside the two update wrappers.
 constexpr uintptr_t kManufacturerGroupUpdateAGateReturnRva = 0x003080CC;
 constexpr uintptr_t kManufacturerGroupUpdateBGateReturnRva = 0x0030860C;
@@ -1105,6 +1110,10 @@ std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
 using ManufacturerGroupDirtySetFn = void (__thiscall*)(void* self);
 ManufacturerGroupDirtySetFn g_manufacturerGroupDirtySet = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupDirtySetHits{0};
+
+using ManufacturerGroupStateEnableFn = void (__thiscall*)(void* self);
+ManufacturerGroupStateEnableFn g_manufacturerGroupStateEnable = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupStateEnableHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1490,6 +1499,27 @@ void __fastcall HookedManufacturerGroupDirtySet(void* self, void* edx)
     }
 }
 
+void __fastcall HookedManufacturerGroupStateEnable(void* self, void* edx)
+{
+    if (!g_manufacturerGroupStateEnable)
+        return;
+
+    g_manufacturerGroupStateEnable(self);
+    const uint32_t hit =
+        g_manufacturerGroupStateEnableHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        uint8_t stateFlag = 0;
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        if (ReadableRange(object + 0xE8, sizeof(stateFlag)))
+            std::memcpy(&stateFlag, reinterpret_cast<const void*>(object + 0xE8),
+                        sizeof(stateFlag));
+        const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][manufacturer-state] kind=enable hit=%u self=%p stateE8=%u caller=%08X",
+             hit, self, static_cast<unsigned>(stateFlag),
+             static_cast<uint32_t>(caller));
+    }
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1806,6 +1836,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] ManufacturerGroup dirty-set signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTarget)));
+    }
+
+    const lm_address_t groupStateEnableTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupStateEnableRva);
+    if (LM_SigScan(kManufacturerGroupStateEnableSignature,
+                   groupStateEnableTarget, 64) == groupStateEnableTarget) {
+        lm_address_t groupStateEnableTrampoline = 0;
+        if (LM_HookCode(groupStateEnableTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupStateEnable),
+                        &groupStateEnableTrampoline)) {
+            g_manufacturerGroupStateEnable =
+                reinterpret_cast<ManufacturerGroupStateEnableFn>(groupStateEnableTrampoline);
+            LOGF("[addon] ManufacturerGroup state-enable hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupStateEnableTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupStateEnableTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup state-enable hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupStateEnableTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup state-enable signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupStateEnableTarget)));
     }
 
     lm_address_t trampoline = 0;
