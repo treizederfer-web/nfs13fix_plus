@@ -372,6 +372,162 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
          donorManufacturerId, manufacturerIdMatches, manufacturerCount);
 }
 
+
+std::atomic<bool> g_codeReferenceScanDone{false};
+
+// Scan the live executable .text section rather than IDB/file bytes. The game
+// image's code is encoded on disk and becomes readable only after runtime load.
+// This is read-only and runs once when VehicleList is ready.
+void DumpRuntimeVehicleListFieldReferences(uintptr_t imageBase)
+{
+    if (g_codeReferenceScanDone.exchange(true, std::memory_order_acq_rel))
+        return;
+
+    if (!ReadableRange(imageBase, sizeof(IMAGE_DOS_HEADER))) {
+        LOGF("[addon][manufacturer][code] skip: unreadable PE DOS header");
+        return;
+    }
+
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(imageBase);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+        LOGF("[addon][manufacturer][code] skip: invalid PE DOS header");
+        return;
+    }
+
+    const uintptr_t ntAddress = imageBase + static_cast<uintptr_t>(dos->e_lfanew);
+    if (!ReadableRange(ntAddress, sizeof(IMAGE_NT_HEADERS32))) {
+        LOGF("[addon][manufacturer][code] skip: unreadable PE NT headers");
+        return;
+    }
+
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(ntAddress);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        !nt->FileHeader.NumberOfSections ||
+        nt->FileHeader.NumberOfSections > 96) {
+        LOGF("[addon][manufacturer][code] skip: invalid PE32 section table");
+        return;
+    }
+
+    const uintptr_t sectionAddress =
+        ntAddress + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) +
+        nt->FileHeader.SizeOfOptionalHeader;
+    const size_t sectionBytes =
+        static_cast<size_t>(nt->FileHeader.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
+    if (!ReadableRange(sectionAddress, sectionBytes)) {
+        LOGF("[addon][manufacturer][code] skip: unreadable PE section table");
+        return;
+    }
+
+    const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(sectionAddress);
+    uintptr_t textAddress = 0;
+    size_t textSize = 0;
+    char textName[9]{};
+
+    for (uint16_t i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        char name[9]{};
+        std::memcpy(name, sections[i].Name, 8);
+        if (std::memcmp(name, ".text", 5) == 0) {
+            uint32_t virtualSize = sections[i].Misc.VirtualSize;
+            if (!virtualSize)
+                virtualSize = sections[i].SizeOfRawData;
+            if (sections[i].VirtualAddress >= nt->OptionalHeader.SizeOfImage)
+                break;
+            const uint32_t maxSize =
+                nt->OptionalHeader.SizeOfImage - sections[i].VirtualAddress;
+            textSize = static_cast<size_t>(
+                virtualSize < maxSize ? virtualSize : maxSize);
+            textAddress = imageBase + sections[i].VirtualAddress;
+            std::memcpy(textName, name, 8);
+            break;
+        }
+    }
+
+    if (!textAddress || !textSize ||
+        !ReadableRange(textAddress, textSize)) {
+        LOGF("[addon][manufacturer][code] skip: live .text range unavailable base=%p size=%zu",
+             reinterpret_cast<void*>(textAddress), textSize);
+        return;
+    }
+
+    LOGF("[addon][manufacturer][code] scanning live %s base=%p size=%zu",
+         textName, reinterpret_cast<void*>(textAddress), textSize);
+
+    constexpr uint32_t kTargets[] = {0x2100, 0x2104, 0x2108, 0x210C};
+    constexpr const char* kLabels[] = {
+        "manufacturer_array", "manufacturer_count",
+        "mapping_count", "descriptor_count"
+    };
+    uint32_t rawCounts[4]{};
+    uint32_t candidateCounts[4]{};
+    uint32_t loggedCounts[4]{};
+    const auto* code = reinterpret_cast<const uint8_t*>(textAddress);
+
+    for (size_t pos = 2; pos + sizeof(uint32_t) <= textSize; ++pos) {
+        uint32_t value = 0;
+        std::memcpy(&value, code + pos, sizeof(value));
+
+        int targetIndex = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (value == kTargets[i]) {
+                targetIndex = i;
+                break;
+            }
+        }
+        if (targetIndex < 0)
+            continue;
+
+        ++rawCounts[targetIndex];
+
+        // Verify that the DWORD immediately follows a plausible x86 ModRM
+        // (or ModRM+SIB) encoding for a disp32 memory operand.
+        bool candidate = false;
+        size_t modrmPos = 0;
+        const char* form = "";
+        if ((code[pos - 1] >> 6) == 2 && (code[pos - 1] & 7) != 4) {
+            candidate = true;
+            modrmPos = pos - 1;
+            form = "modrm";
+        } else if ((code[pos - 2] >> 6) == 2 && (code[pos - 2] & 7) == 4) {
+            candidate = true;
+            modrmPos = pos - 2;
+            form = "modrm+sib";
+        }
+        if (!candidate)
+            continue;
+
+        ++candidateCounts[targetIndex];
+        if (loggedCounts[targetIndex] >= 24)
+            continue;
+        ++loggedCounts[targetIndex];
+
+        const size_t contextStart = pos >= 8 ? pos - 8 : 0;
+        const size_t contextEnd =
+            (pos + 8 < textSize) ? pos + 8 : textSize;
+        char context[64]{};
+        size_t written = 0;
+        for (size_t j = contextStart; j < contextEnd && written + 4 < sizeof(context); ++j) {
+            const int n = std::snprintf(context + written, sizeof(context) - written,
+                                        "%02X%s", code[j], (j + 1 < contextEnd) ? " " : "");
+            if (n <= 0)
+                break;
+            written += static_cast<size_t>(n);
+        }
+
+        const uintptr_t dispAddress = textAddress + pos;
+        const uintptr_t modrmAddress = textAddress + modrmPos;
+        LOGF("[addon][manufacturer][code] %s candidate[%u] disp=%p modrm=%p form=%s bytes=%s",
+             kLabels[targetIndex], loggedCounts[targetIndex] - 1,
+             reinterpret_cast<void*>(dispAddress),
+             reinterpret_cast<void*>(modrmAddress), form, context);
+    }
+
+    for (int i = 0; i < 4; ++i) {
+        LOGF("[addon][manufacturer][code] %s raw=%u modrmCandidates=%u logged=%u",
+             kLabels[i], rawCounts[i], candidateCounts[i], loggedCounts[i]);
+    }
+}
+
 } // namespace
 
 bool Ensure(void* vehicleManager)
@@ -402,6 +558,8 @@ bool Ensure(void* vehicleManager)
 
     if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
         DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
+
+    DumpRuntimeVehicleListFieldReferences(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
 
     const uint32_t newCount = entryCount + 1;
     const uint64_t allocationBytes64 = static_cast<uint64_t>(newCount) * kEntrySize;
