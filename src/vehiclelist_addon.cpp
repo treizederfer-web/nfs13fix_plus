@@ -185,7 +185,7 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         }
 
         const uintptr_t entry = static_cast<uintptr_t>(entry32);
-        uint32_t entryHeader32 = 0;
+        uintptr_t entryHeader = 0;
         uint32_t componentBase32 = 0;
         uint32_t componentOffset = 0;
         uint32_t entryKey18 = 0;
@@ -193,10 +193,9 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         // nodeRoot = *(DWORD *)(*(DWORD *)entry + 0x28) + *(DWORD *)(entry + 4)
         // The +0x28 field belongs to the object pointed to by entry[0], not entry itself.
         if (!ReadU32(entry + 0x18, entryKey18) ||
-            !ReadPointer(entry + 0x00, reinterpret_cast<uintptr_t&>(entryHeader32)) ||
-            static_cast<uintptr_t>(entryHeader32) >
-                std::numeric_limits<uintptr_t>::max() - 0x28 ||
-            !ReadU32(static_cast<uintptr_t>(entryHeader32) + 0x28, componentBase32) ||
+            !ReadPointer(entry + 0x00, entryHeader) ||
+            entryHeader > std::numeric_limits<uintptr_t>::max() - 0x28 ||
+            !ReadU32(entryHeader + 0x28, componentBase32) ||
             !ReadU32(entry + 0x04, componentOffset) ||
             !componentBase32 ||
             static_cast<uintptr_t>(componentBase32) >
@@ -230,9 +229,10 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
             ++markerCount;
 
         if (candidateKey == selectedKey || hasExpectedComponent) {
-            LOGF("[addon][manufacturer-resource-candidate] hit=%u index=%u mapKey=%08X entryKey18=%08X entry=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
-                 hit, i, candidateKey, entryKey18, entry32, static_cast<uint32_t>(root),
-                 nodeCount, hasExpectedComponent ? 1u : 0u,
+            LOGF("[addon][manufacturer-resource-candidate] hit=%u index=%u mapKey=%08X entryKey18=%08X entry=%08X entryHeader=%08X componentBase=%08X componentOffset=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+                 hit, i, candidateKey, entryKey18, entry32,
+                 static_cast<uint32_t>(entryHeader), componentBase32, componentOffset,
+                 static_cast<uint32_t>(root), nodeCount, hasExpectedComponent ? 1u : 0u,
                  node ? 1u : 0u, nodeReadFailed ? 1u : 0u,
                  nodeTypes[0], nodeTypes[1], nodeTypes[2], nodeTypes[3],
                  nodeTypes[4], nodeTypes[5], nodeTypes[6], nodeTypes[7]);
