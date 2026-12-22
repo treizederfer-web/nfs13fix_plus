@@ -1007,13 +1007,19 @@ const char kVehicleListLoaderSignature[] =
 constexpr uintptr_t kManufacturerFindByIdRva = 0x0002ABB0; // IDA VA 0x0042ABB0
 const char kManufacturerFindByIdSignature[] =
     "8B 51 04 56 33 C0 57 85 D2 7E 14 8B 39 8B 74 24 0C 8B CF 39 31 74 0F 40 83 C1 14 3B C2 7C F4";
+constexpr uintptr_t kManufacturerFindIndexByIdRva = 0x0002ABF0; // IDA VA 0x0042ABF0
+const char kManufacturerFindIndexByIdSignature[] =
+    "8B 51 04 33 C0 56 85 D2 7E 12 8B 09 8B 74 24 08 39 31 74 0B 40 83 C1 14 3B C2 7C F4 83 C8 FF 5E C2 04 00";
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
 
 using ManufacturerFindByIdFn = void* (__thiscall*)(void* self, uint32_t manufacturerId);
 ManufacturerFindByIdFn g_manufacturerFindById = nullptr;
+using ManufacturerFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t manufacturerId);
+ManufacturerFindIndexByIdFn g_manufacturerFindIndexById = nullptr;
 std::atomic<uint32_t> g_testManufacturerLookupHits{0};
+std::atomic<uint32_t> g_testManufacturerIndexHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1032,6 +1038,24 @@ void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manu
         }
         LOGF("[addon][manufacturer-lookup] hit=%u self=%p array=%08X count=%u requested=%08X result=%p returnedId=%08X nameStringId=%u",
              hit, self, array, count, manufacturerId, result, returnedId, returnedName);
+    }
+    return result;
+}
+
+int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
+                                                   uint32_t manufacturerId)
+{
+    if (!g_manufacturerFindIndexById)
+        return -1;
+
+    const int32_t result = g_manufacturerFindIndexById(self, manufacturerId);
+    if (manufacturerId == kAddonTestManufacturerId) {
+        const uint32_t hit =
+            g_testManufacturerIndexHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t count = 0;
+        ReadU32(reinterpret_cast<uintptr_t>(self) + 0x04, count);
+        LOGF("[addon][manufacturer-index] hit=%u self=%p count=%u requested=%08X result=%d",
+             hit, self, count, manufacturerId, result);
     }
     return result;
 }
@@ -1115,6 +1139,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] ManufacturerList FindById signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerTarget)));
+    }
+
+    const lm_address_t manufacturerIndexTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerFindIndexByIdRva);
+    if (LM_SigScan(kManufacturerFindIndexByIdSignature,
+                   manufacturerIndexTarget, 64) == manufacturerIndexTarget) {
+        lm_address_t manufacturerIndexTrampoline = 0;
+        if (LM_HookCode(manufacturerIndexTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerFindIndexById),
+                        &manufacturerIndexTrampoline)) {
+            g_manufacturerFindIndexById =
+                reinterpret_cast<ManufacturerFindIndexByIdFn>(manufacturerIndexTrampoline);
+            LOGF("[addon] ManufacturerList FindIndexById hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerIndexTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerIndexTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerList FindIndexById hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerIndexTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerList FindIndexById signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerIndexTarget)));
     }
 
     lm_address_t trampoline = 0;
