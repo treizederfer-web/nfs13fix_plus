@@ -4,7 +4,7 @@
 #include "pathkey.h"
 
 #include <windows.h>
-
+#include <atomic>
 #include <string>
 #include <unordered_map>
 
@@ -19,16 +19,88 @@ using CreateFileAFn = HANDLE(WINAPI*)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTE
 CreateFileWFn g_realW = nullptr;
 CreateFileAFn g_realA = nullptr;
 
-std::unordered_map<std::wstring, std::wstring> g_overrides; // key -> full path
+struct Override {
+    std::wstring fullPath;
+    std::wstring sourceRel;
+    size_t strippedComponents = 0;
+};
+
+// A virtual game-relative path can be supplied from any directory below mods.
+// Example: "Nissan Skyline 2027\\VEHICLES\\foo.BNDL" also registers
+// "VEHICLES\\foo.BNDL" as a lookup key.
+using OverrideMap = std::unordered_map<std::wstring, Override>;
+
+// Exact/suffix paths are preferred. Basename aliases are a fallback for drop-in
+// packages whose internal directory layout does not mirror the game layout.
+OverrideMap g_overrides;
+OverrideMap g_filenameOverrides;
 std::wstring g_gameDir;
+std::atomic<bool> g_ready{false};
+size_t g_conflicts = 0;
+
+void AddToIndex(OverrideMap& index, const std::wstring& key, const std::wstring& fullPath,
+                const std::wstring& sourceRel, size_t strippedComponents)
+{
+    const Override candidate{fullPath, sourceRel, strippedComponents};
+    const auto [it, inserted] = index.emplace(key, candidate);
+    if (inserted)
+        return;
+
+    ++g_conflicts;
+    // Prefer the file closest to mods\ (preserves the existing flat mods layout).
+    // If two candidates have the same depth, choose the lexicographically first
+    // normalized relative path so the result does not depend on directory order.
+    if (strippedComponents < it->second.strippedComponents ||
+        (strippedComponents == it->second.strippedComponents && sourceRel < it->second.sourceRel))
+        it->second = candidate;
+}
+
+void AddOverride(const std::wstring& key, const std::wstring& fullPath,
+                 const std::wstring& sourceRel, size_t strippedComponents)
+{
+    AddToIndex(g_overrides, key, fullPath, sourceRel, strippedComponents);
+}
+
+void AddFilenameOverride(const std::wstring& filename, const std::wstring& fullPath,
+                         const std::wstring& sourceRel, size_t directoryDepth)
+{
+    AddToIndex(g_filenameOverrides, filename, fullPath, sourceRel, directoryDepth);
+}
+
+const std::wstring* FindOverride(const std::wstring& key, bool* usedFilenameFallback = nullptr)
+{
+    if (usedFilenameFallback)
+        *usedFilenameFallback = false;
+
+    const auto exact = g_overrides.find(key);
+    if (exact != g_overrides.end())
+        return &exact->second.fullPath;
+
+    // Last-resort drop-in matching: allow a file at any depth under mods\ to
+    // satisfy the game's request when the filename itself is identical.
+    const size_t separator = key.find_last_of(L'\\');
+    const std::wstring filename = separator == std::wstring::npos ? key : key.substr(separator + 1);
+    const auto byFilename = g_filenameOverrides.find(filename);
+    if (byFilename == g_filenameOverrides.end())
+        return nullptr;
+
+    if (usedFilenameFallback)
+        *usedFilenameFallback = true;
+    return &byFilename->second.fullPath;
+}
 
 const std::wstring* Lookup(const wchar_t* path, DWORD access, DWORD disposition)
 {
     // reads of existing files only, or the game would write saves and settings into mods
-    if (g_overrides.empty() || disposition != OPEN_EXISTING || (access & GENERIC_WRITE))
+    if (!g_ready.load(std::memory_order_acquire) || disposition != OPEN_EXISTING ||
+        (access & GENERIC_WRITE))
         return nullptr;
-    auto it = g_overrides.find(pathkey::Make(path, g_gameDir));
-    return it == g_overrides.end() ? nullptr : &it->second;
+
+    const std::wstring key = pathkey::Make(path, g_gameDir);
+    if (key.empty())
+        return nullptr;
+
+    return FindOverride(key);
 }
 
 HANDLE WINAPI HookedCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
@@ -50,23 +122,67 @@ HANDLE WINAPI HookedCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURI
     return g_realA(name, access, share, sa, disposition, flags, tmpl);
 }
 
+void IndexFile(const std::wstring& relativePath, const std::wstring& fullPath)
+{
+    const std::wstring normalized = pathkey::Lower(relativePath);
+
+    // Every file also gets a basename alias. Exact/suffix path matches remain
+    // higher priority; this fallback is what makes arbitrary drop-in folders work.
+    const size_t lastSeparator = normalized.find_last_of(L'\\');
+    const std::wstring filename = lastSeparator == std::wstring::npos
+                                      ? normalized
+                                      : normalized.substr(lastSeparator + 1);
+    size_t directoryDepth = 0;
+    for (wchar_t c : normalized)
+        if (c == L'\\')
+            ++directoryDepth;
+    AddFilenameOverride(filename, fullPath, normalized, directoryDepth);
+
+    size_t start = 0;
+    size_t strippedComponents = 0;
+
+    for (;;) {
+        const size_t separator = normalized.find(L'\\', start);
+        if (separator == std::wstring::npos) {
+            // A root-level file is already a complete game-relative path.
+            if (start == 0)
+                AddOverride(normalized, fullPath, normalized, strippedComponents);
+            break;
+        }
+
+        // Register this path and each suffix after a parent directory. This makes
+        // every directory under mods act as a virtual mount point while retaining
+        // the game's original relative path below that mount point.
+        AddOverride(normalized.substr(start), fullPath, normalized, strippedComponents);
+        start = separator + 1;
+        ++strippedComponents;
+    }
+}
+
 void IndexDir(const std::wstring& dir, const std::wstring& prefix)
 {
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE)
         return;
+
     do {
         const std::wstring name = fd.cFileName;
         if (name == L"." || name == L"..")
             continue;
+
         const std::wstring full = dir + L"\\" + name;
         const std::wstring rel = prefix.empty() ? name : prefix + L"\\" + name;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            IndexDir(full, rel);
-        else
-            g_overrides[pathkey::Lower(rel)] = full;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            // Do not recurse into directory junctions/symlinks; they can create
+            // cycles or unexpectedly pull files from outside the mods tree.
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                IndexDir(full, rel);
+        } else {
+            IndexFile(rel, full);
+        }
     } while (FindNextFileW(h, &fd));
+
     FindClose(h);
 }
 
@@ -81,14 +197,15 @@ DWORD WINAPI Startup(LPVOID)
     if (GetFileAttributesW(mods.c_str()) == INVALID_FILE_ATTRIBUTES)
         CreateDirectoryW(mods.c_str(), nullptr);
 
-    // index before hooking, so the map is complete and read-only once a redirect can fire
+    // Build the complete immutable index before publishing readiness or hooking.
     IndexDir(mods, L"");
+    g_ready.store(true, std::memory_order_release);
+
     HMODULE k32 = GetModuleHandleA("kernel32.dll");
     g_realW = reinterpret_cast<CreateFileWFn>(GetProcAddress(k32, "CreateFileW"));
     g_realA = reinterpret_cast<CreateFileAFn>(GetProcAddress(k32, "CreateFileA"));
     const auto hookW = reinterpret_cast<uintptr_t>(&HookedCreateFileW);
     const auto hookA = reinterpret_cast<uintptr_t>(&HookedCreateFileA);
-
     // the ea wrapper may resolve a slot to kernelbase's export rather than kernel32's
     HMODULE kb = GetModuleHandleA("kernelbase.dll");
     const auto baseW = kb ? reinterpret_cast<uintptr_t>(GetProcAddress(kb, "CreateFileW")) : 0;
@@ -99,7 +216,6 @@ DWORD WINAPI Startup(LPVOID)
         if (!a)
             a = iat::Replace(reinterpret_cast<uintptr_t>(g_realA), hookA) + (baseA ? iat::Replace(baseA, hookA) : 0);
     };
-
     // every slot holding the export, including ones the ea wrapper fills in after we load
     size_t w = 0, a = 0;
     sweep(w, a);
@@ -113,12 +229,28 @@ DWORD WINAPI Startup(LPVOID)
         for (const ULONGLONG end = GetTickCount64() + 30000; (!w || !a) && GetTickCount64() < end; SwitchToThread())
             sweep(w, a);
     }
-    LOGF("[mods] %zu override(s) under mods, CreateFileW x%zu, CreateFileA x%zu",
-         g_overrides.size(), w, a);
+
+    LOGF("[mods] %zu virtual path(s), %zu filename alias(es) indexed under mods, %zu index collision(s), CreateFileW x%zu, CreateFileA x%zu",
+         g_overrides.size(), g_filenameOverrides.size(), g_conflicts, w, a);
     return 0;
 }
-
 } // namespace
+
+bool HasOverride(const wchar_t* relativePath)
+{
+    if (!g_ready.load(std::memory_order_acquire))
+        return false;
+
+    const std::wstring key = pathkey::Make(relativePath, g_gameDir);
+    if (key.empty())
+        return false;
+
+    bool usedFilenameFallback = false;
+    const std::wstring* match = FindOverride(key, &usedFilenameFallback);
+    if (match && usedFilenameFallback)
+        LOGF("[mods] filename fallback: %ls -> %ls", key.c_str(), match->c_str());
+    return match != nullptr;
+}
 
 void Init()
 {

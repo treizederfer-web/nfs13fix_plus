@@ -1,4 +1,4 @@
-# build output
+﻿# build output
 /build/
 /build-helper/
 /dist/
@@ -10,3 +10,16 @@
 
 /media/
 *.log
+# Local build outputs
+/build/
+/build-helper/
+/out/
+/cmake-build-*/
+
+# Generated binaries
+/*.asi
+
+# Temporary patch archives
+/mw2012_addon_test_patch.zip
+/NFS13Fix_*_patch*.zip
+/NFS13Fix_vehiclelist_diagnostics_*.zip

@@ -5,23 +5,23 @@
 // car is loaded, which is also where another player's car change arrives from the network. The
 // player's own car loads its _HI bundle and every other racer's its _LO one, so that is the file
 // required.
-
 #include "gamemodule.h"
 #include "standin.h"
 #include "log.h"
+#include "modloader.h"
 
 #include <libmem/libmem.h>
 #include <windows.h>
-
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <atomic>
 #include <string>
 #include <unordered_map>
 
 namespace standin {
 namespace {
-
 // SetRacerVehicle(racer index, vehicle settings, mode), thiscall: settings are 0xac bytes, id at +0x30
 const char kSetSig[] = "8B 44 24 04 69 C0 D8 00 00 00 53 55 8B E9 56 8B 75 04 8D 9C 28 7C 82 00 00 57 8B BD A0 8F 00 00";
 constexpr size_t kSettingsSize = 0xac, kIdOffset = 0x30;
@@ -29,14 +29,12 @@ constexpr size_t kSettingsSize = 0xac, kIdOffset = 0x30;
 // mov edx,[esp+14]; cmp edx,[eax+index] - which racer is the player
 const char kLocalSig[] = "8B 4D 04 89 85 ?? ?? ?? ?? 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 54 24 14 3B 90 ?? ?? ?? ??";
 constexpr size_t kLocalAt = 0x9b;
-
 // ChangeVehicle(vehicle id, livery, settings), thiscall on a racer: also hands the id to the
 // vehicle manager before the setter, so a bad id has to be replaced here as well
 const char kChangeSig[] = "55 8B EC 83 E4 F8 81 EC B4 00 00 00 53 8B D9 8B 83 A0 00 00 00 56 57 83 F8 FF";
 // mov ecx,[racer+world]
 const char kChangeWorldSig[] = "8B 8B ?? ?? ?? ?? 50 81 C1";
 constexpr size_t kChangeWorldAt = 0x2a;
-
 // RaceCarEntityModule::LoadRaceCar(slot, vehicle id, livery id, flag), thiscall
 const char kLoadSig[] = "83 EC 10 53 55 56 8B 74 24 20 8B EE 69 ED 40 1C 00 00 8B D9 03 EB 80 BD 6A 30 00 00 00";
 constexpr size_t kCarStride = 0x1c40;
@@ -51,7 +49,6 @@ constexpr size_t kLoadIdAt = 0x93, kLoadLiveryAt = 0x152;
 const char kLocalSlotSig[] = "56 8B F1 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 F8 FF 0F 84 ?? ?? ?? ?? 8B C8 69 C9 40 1C 00 00";
 // which reads mov eax,[ecx+world]; mov ecx,[eax+manager] with no null checks
 const char kLocalSlotFnSig[] = "8B 41 ?? 8B 88 ?? ?? ?? ??";
-
 using SetFn = void(__fastcall*)(void* self, void* edx, int racer, const uint8_t* settings, int mode);
 using ChangeFn = void(__fastcall*)(void* racer, void* edx, uint32_t id, uint32_t livery, const uint8_t* settings);
 using LocalFn = uint8_t*(__fastcall*)(void* manager, void* edx);
@@ -71,7 +68,6 @@ uint32_t g_standIn = 0;
 std::wstring g_dir; // game folder, with a trailing backslash
 std::mutex g_mtx;
 std::unordered_map<uint64_t, bool> g_known;
-
 uint32_t U32(uintptr_t p) { return *reinterpret_cast<const uint32_t*>(p); }
 
 bool Matches(uintptr_t at, const char* sig)
@@ -79,13 +75,207 @@ bool Matches(uintptr_t at, const char* sig)
     return LM_SigScan(sig, at, 64) == at;
 }
 
-// a file in the game's folder or the mods folder the mod loader serves
+// Read-only diagnostics for the live VehicleList. The hook already has the exact
+// VehicleList pointer used by FindVehicleIndexById, so no global manager scan is needed.
+bool ReadableRange(uintptr_t address, size_t size)
+{
+    if (!address || !size)
+        return false;
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(address), &mbi, sizeof(mbi)) ||
+        mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD))
+        return false;
+
+    const DWORD protection = mbi.Protect & 0xff;
+    if (protection != PAGE_READONLY && protection != PAGE_READWRITE &&
+        protection != PAGE_WRITECOPY && protection != PAGE_EXECUTE_READ &&
+        protection != PAGE_EXECUTE_READWRITE && protection != PAGE_EXECUTE_WRITECOPY)
+        return false;
+
+    const uintptr_t regionBegin = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    const uintptr_t regionEnd = regionBegin + mbi.RegionSize;
+    return address >= regionBegin && address <= regionEnd && size <= regionEnd - address;
+}
+
+bool ReadU32(uintptr_t address, uint32_t& value)
+{
+    if (!ReadableRange(address, sizeof(value)))
+        return false;
+    memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+    return true;
+}
+
+bool AddAddress(uintptr_t base, uint64_t offset, uintptr_t& result)
+{
+    const uint64_t sum = static_cast<uint64_t>(base) + offset;
+    if (!base || sum > static_cast<uint64_t>(UINTPTR_MAX))
+        return false;
+    result = static_cast<uintptr_t>(sum);
+    return true;
+}
+
+void LogVehicleListSnapshot(uintptr_t list, uint32_t requestedId, int foundIndex)
+{
+    static std::atomic<uint32_t> probes{0};
+    static std::atomic<bool> logged{false};
+    if (logged.load(std::memory_order_relaxed))
+        return;
+
+    const uint32_t probe = probes.fetch_add(1, std::memory_order_relaxed);
+    uint32_t mappingCount = 0, descriptorCount = 0;
+    const bool mappingReadable = ReadU32(list + 0x2108, mappingCount);
+    const bool descriptorReadable = ReadU32(list + 0x210C, descriptorCount);
+
+    if (probe < 32 || !mappingReadable || !descriptorReadable ||
+        (mappingReadable && descriptorReadable &&
+         (mappingCount > 1024 || descriptorCount > 32))) {
+        LOGF("[vehiclelist] probe=%u self=%p list=%p listOffset=%08X requestedId=%u foundIndex=%d mapReadable=%d mapCount=%u descReadable=%d descCount=%u",
+             probe, reinterpret_cast<void*>(list - g_offList), reinterpret_cast<void*>(list),
+             g_offList, requestedId, foundIndex, mappingReadable ? 1 : 0, mappingCount,
+             descriptorReadable ? 1 : 0, descriptorCount);
+    }
+
+    if (!mappingReadable || !descriptorReadable || !mappingCount || !descriptorCount)
+        return;
+    if (mappingCount > 1024 || descriptorCount > 32) {
+        LOGF("[vehiclelist] counts outside known capacities: mappings=%u/1024 descriptors=%u/32",
+             mappingCount, descriptorCount);
+        return;
+    }
+    if (logged.exchange(true, std::memory_order_relaxed))
+        return;
+
+    LOGF("[vehiclelist] snapshot list=%p requestedId=%u foundIndex=%d descriptors=%u mappings=%u",
+         reinterpret_cast<void*>(list), requestedId, foundIndex, descriptorCount, mappingCount);
+
+    struct DescriptorInfo {
+        bool valid = false;
+        uintptr_t selected = 0;
+        uintptr_t field0C = 0;
+        uintptr_t field10 = 0;
+        uint32_t descriptorCount = 0;
+        uint32_t rangeCount = 0;
+    } descriptors[32];
+
+    for (uint32_t i = 0; i < descriptorCount; ++i) {
+        uint32_t sourceObject = 0, sourceOffset = 0, arrayBase = 0;
+        uint32_t count = 0, field08 = 0, field0C = 0, field10 = 0;
+        const uintptr_t pair = list + static_cast<uintptr_t>(i) * 8;
+        if (!ReadU32(pair, sourceObject) || !ReadU32(pair + 4, sourceOffset) || !sourceObject ||
+            !ReadU32(static_cast<uintptr_t>(sourceObject) + 0x28, arrayBase) || !arrayBase) {
+            LOGF("[vehiclelist] descriptor[%u] unreadable pair/source", i);
+            continue;
+        }
+
+        uintptr_t selected = 0;
+        if (!AddAddress(static_cast<uintptr_t>(arrayBase), sourceOffset, selected) ||
+            !ReadU32(selected + 4, count)) {
+            LOGF("[vehiclelist] descriptor[%u] invalid selected block source=%08X offset=%08X array=%08X",
+                 i, sourceObject, sourceOffset, arrayBase);
+            continue;
+        }
+        ReadU32(selected + 8, field08);
+        ReadU32(selected + 0x0C, field0C);
+        ReadU32(selected + 0x10, field10);
+
+        descriptors[i].valid = true;
+        descriptors[i].selected = selected;
+        descriptors[i].field0C = static_cast<uintptr_t>(field0C);
+        descriptors[i].field10 = static_cast<uintptr_t>(field10);
+        descriptors[i].descriptorCount = count;
+        descriptors[i].rangeCount = field08;
+
+        LOGF("[vehiclelist] descriptor[%u] source=%08X offset=%08X array=%08X selected=%p count+04=%u count+08=%u ptr+0C=%08X ptr+10=%08X",
+             i, sourceObject, sourceOffset, arrayBase, reinterpret_cast<void*>(selected), count,
+             field08, field0C, field10);
+    }
+
+    // The descriptor has two pointer-sized fields at +0x0C and +0x10. Previous
+    // diagnostics treated +0x10 as the only VehicleListEntry array. That is not
+    // established: compare both candidates against the ID returned by the game's
+    // FindVehicleIndexById routine and report which one actually contains it.
+    auto dumpCandidate = [requestedId, foundIndex](uint32_t descriptorIndex,
+                                                   const char* label,
+                                                   uintptr_t base,
+                                                   uint32_t count) {
+        if (!base || !count || count > 1024) {
+            LOGF("[vehiclelist] candidate %s descriptor=%u invalid base=%p count=%u",
+                 label, descriptorIndex, reinterpret_cast<void*>(base), count);
+            return;
+        }
+
+        uint32_t readable = 0;
+        uint32_t previousId = 0;
+        bool havePrevious = false;
+        bool sorted = true;
+        int requestedMatches = 0;
+        uint32_t firstIds[8]{};
+
+        for (uint32_t i = 0; i < count; ++i) {
+            uintptr_t entry = 0;
+            const uint64_t offset = static_cast<uint64_t>(i) * 0x70;
+            uint32_t id = 0, livery = 0, gamePack = 0;
+            if (!AddAddress(base, offset, entry) ||
+                !ReadU32(entry, id) || !ReadU32(entry + 4, livery)) {
+                LOGF("[vehiclelist] candidate %s[%u] unreadable at=%p",
+                     label, i, reinterpret_cast<void*>(entry));
+                continue;
+            }
+            ReadU32(entry + 0x2C, gamePack);
+            ++readable;
+            if (i < 8)
+                firstIds[i] = id;
+            if (havePrevious && id < previousId)
+                sorted = false;
+            previousId = id;
+            havePrevious = true;
+            if (id == requestedId) {
+                ++requestedMatches;
+                LOGF("[vehiclelist] candidate %s MATCH descriptor=%u item=%u entry=%p id=%u livery=%u gamePack=%u gameFoundIndex=%d",
+                     label, descriptorIndex, i, reinterpret_cast<void*>(entry), id,
+                     livery, gamePack, foundIndex);
+            }
+            if (i < 12 || i + 1 == count) {
+                LOGF("[vehiclelist] candidate %s[%u] entry=%p id=%u livery=%u gamePack=%u%s",
+                     label, i, reinterpret_cast<void*>(entry), id, livery, gamePack,
+                     static_cast<int>(i) == foundIndex ? " <== game foundIndex" : "");
+            }
+        }
+
+        LOGF("[vehiclelist] candidate %s summary descriptor=%u base=%p count=%u readable=%u sortedById=%s requestedId=%u matches=%d first8={%u,%u,%u,%u,%u,%u,%u,%u}",
+             label, descriptorIndex, reinterpret_cast<void*>(base), count, readable,
+             sorted ? "yes" : "NO", requestedId, requestedMatches,
+             firstIds[0], firstIds[1], firstIds[2], firstIds[3],
+             firstIds[4], firstIds[5], firstIds[6], firstIds[7]);
+    };
+
+    for (uint32_t i = 0; i < descriptorCount; ++i) {
+        if (!descriptors[i].valid)
+            continue;
+        dumpCandidate(i, "ptr+0C", descriptors[i].field0C,
+                      descriptors[i].descriptorCount);
+        dumpCandidate(i, "ptr+10", descriptors[i].field10,
+                      descriptors[i].rangeCount);
+    }
+
+    // Also report the currently selected range fields without assuming that this
+    // range is the same table used by the binary search.
+    uint32_t activeBase = 0, activeCount = 0;
+    const bool activeBaseReadable = ReadU32(list + 0x2100, activeBase);
+    const bool activeCountReadable = ReadU32(list + 0x2104, activeCount);
+    LOGF("[vehiclelist] current-range baseReadable=%d countReadable=%d base=%08X count=%u",
+         activeBaseReadable ? 1 : 0, activeCountReadable ? 1 : 0, activeBase, activeCount);
+    LOGF("[vehiclelist] snapshot complete");
+}
+
+// A game file or a file exposed by the recursive mod-loader index. This also sees
+// bundles located below arbitrary parent folders inside mods\\.
 bool Exists(const wchar_t* name)
 {
     return GetFileAttributesW((g_dir + name).c_str()) != INVALID_FILE_ATTRIBUTES ||
-           GetFileAttributesW((g_dir + L"mods\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES;
+           modloader::HasOverride(name);
 }
-
 bool HasBundle(uint32_t id, bool local)
 {
     std::lock_guard<std::mutex> lk(g_mtx);
@@ -96,10 +286,12 @@ bool HasBundle(uint32_t id, bool local)
     wchar_t name[64];
     swprintf_s(name, L"VEHICLES\\VEH_%u_%s.BNDL", id, local ? L"HI" : L"LO");
     const bool found = Exists(name);
-    g_known.emplace(key, found);
+    // Cache positive results only. The mod-loader builds its index on another startup
+    // thread, so a negative result obtained before the index is ready must be retried.
+    if (found)
+        g_known.emplace(key, true);
     return found;
 }
-
 // the player's racer; null before the world has one
 uint8_t* LocalRacer(uintptr_t world)
 {
@@ -111,7 +303,6 @@ bool Missing(uint32_t id, bool local)
 {
     return id && id != g_standIn && !HasBundle(id, local);
 }
-
 void __fastcall SetRacerVehicle(void* self, void*, int racer, const uint8_t* settings, int mode)
 {
     uint32_t id = 0;
@@ -129,7 +320,6 @@ void __fastcall SetRacerVehicle(void* self, void*, int racer, const uint8_t* set
     }
     g_set(self, nullptr, racer, settings, mode);
 }
-
 void __fastcall ChangeVehicle(void* racer, void*, uint32_t id, uint32_t livery, const uint8_t* settings)
 {
     const uint8_t* player = LocalRacer(U32(reinterpret_cast<uintptr_t>(racer) + g_offRacerWorld));
@@ -140,10 +330,12 @@ void __fastcall ChangeVehicle(void* racer, void*, uint32_t id, uint32_t livery, 
     }
     g_change(racer, nullptr, id, livery, settings);
 }
-
 void __fastcall LoadRaceCar(uint8_t* self, void*, int slot, uint32_t id, uint32_t livery, int flag)
 {
-    const bool listed = g_findIndex(self + g_offList, nullptr, id) >= 0;
+    const uintptr_t list = reinterpret_cast<uintptr_t>(self) + g_offList;
+    const int vehicleIndex = g_findIndex(reinterpret_cast<void*>(list), nullptr, id);
+    const bool listed = vehicleIndex >= 0;
+    LogVehicleListSnapshot(list, id, vehicleIndex);
     // unknown counts as the player, as above
     const uint32_t gameLogic = U32(g_gameLogic);
     const uint32_t world = gameLogic ? U32(gameLogic + g_offLogicWorld) : 0;
@@ -161,7 +353,6 @@ void __fastcall LoadRaceCar(uint8_t* self, void*, int slot, uint32_t id, uint32_
     }
     g_load(self, nullptr, slot, id, livery, flag);
 }
-
 // the race car loader hook; false leaves it off
 bool InstallLoad(const lm_module_t& mod)
 {
@@ -185,9 +376,11 @@ bool InstallLoad(const lm_module_t& mod)
     if (!LM_HookCode(load, reinterpret_cast<lm_address_t>(&LoadRaceCar), &tramp))
         return false;
     g_load = reinterpret_cast<LoadFn>(tramp);
+    LOGF("[vehiclelist] LoadRaceCar hook installed entry=%p trampoline=%p listOffset=%08X FindVehicleIndexById=%p",
+         reinterpret_cast<void*>(load), reinterpret_cast<void*>(tramp), g_offList,
+         reinterpret_cast<void*>(g_findIndex));
     return true;
 }
-
 bool TryInstall()
 {
     lm_module_t mod;
@@ -205,7 +398,6 @@ bool TryInstall()
     g_localRacer = reinterpret_cast<LocalFn>(set + kLocalAt + 20 + static_cast<int32_t>(U32(set + kLocalAt + 16)));
     g_offIndex = U32(set + kLocalAt + 26);
     g_offRacerWorld = U32(change + kChangeWorldAt + 2);
-
     lm_address_t a = 0, b = 0;
     if (!LM_HookCode(set, reinterpret_cast<lm_address_t>(&SetRacerVehicle), &a) ||
         !LM_HookCode(change, reinterpret_cast<lm_address_t>(&ChangeVehicle), &b)) {
@@ -220,7 +412,6 @@ bool TryInstall()
          reinterpret_cast<void*>(set), reinterpret_cast<void*>(change));
     return true;
 }
-
 DWORD WINAPI Waiter(LPVOID)
 {
     // the game's code is decrypted after we load
@@ -234,7 +425,6 @@ DWORD WINAPI Waiter(LPVOID)
 }
 
 } // namespace
-
 void Init(uint32_t standInId)
 {
     g_standIn = standInId;
