@@ -106,6 +106,14 @@ bool ReadU32(uintptr_t address, uint32_t& value)
     return true;
 }
 
+bool ReadU8(uintptr_t address, uint8_t& value)
+{
+    if (!ReadableRange(address, sizeof(value)))
+        return false;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+    return true;
+}
+
 bool ReadPointer(uintptr_t address, uintptr_t& value)
 {
     uint32_t raw = 0;
@@ -1060,6 +1068,17 @@ constexpr uintptr_t kManufacturerGroupStateEnableRva = 0x0033A240; // sub_339240
 const char kManufacturerGroupStateEnableSignature[] =
     "C6 81 E8 00 00 00 01 C3";
 
+// The state initializer resolves the +0xE8 capability flag by searching the
+// resource's component list for the marker at 0x45D55.
+constexpr uintptr_t kManufacturerStateInitializeRva = 0x002F06D0; // sub_2EF6D0
+const char kManufacturerStateInitializeSignature[] =
+    "8B 44 24 04 83 EC 08 53 56 57 8B F1 50 89 86 E4 00 00 00 8D 44 24 10 50 C7 86 DC 00 00 00 00 00 00 00 E8 ?? ?? ?? ?? 8B 58 04 8B 38 89 BE F4 00 00 00 89 9E F8 00 00 00";
+
+// Context update invokes the state initializer when its initialization byte is clear.
+constexpr uintptr_t kManufacturerContextUpdateRva = 0x00301CB0; // sub_300CB0
+const char kManufacturerContextUpdateSignature[] =
+    "83 EC 20 53 56 8B F1 33 DB 57 38 9E 7F 2E 00 00 75 0D 8B 44 24 30 8B 4E 04 50 E8 ?? ?? ?? ?? 8B 06 8B 88 54 F4 02 00 8B 91 0C 4B 00 00 8B 88 CC F3 02 00 52 83 C1 58 E8 ?? ?? ?? ??";
+
 // Return RVAs of the membership test calls inside the two update wrappers.
 constexpr uintptr_t kManufacturerGroupUpdateAGateReturnRva = 0x003080CC;
 constexpr uintptr_t kManufacturerGroupUpdateBGateReturnRva = 0x0030860C;
@@ -1114,6 +1133,14 @@ std::atomic<uint32_t> g_manufacturerGroupDirtySetHits{0};
 using ManufacturerGroupStateEnableFn = void (__thiscall*)(void* self);
 ManufacturerGroupStateEnableFn g_manufacturerGroupStateEnable = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupStateEnableHits{0};
+
+using ManufacturerStateInitializeFn = int (__thiscall*)(void* self, uint32_t key);
+ManufacturerStateInitializeFn g_manufacturerStateInitialize = nullptr;
+std::atomic<uint32_t> g_manufacturerStateInitializeHits{0};
+
+using ManufacturerContextUpdateFn = int (__thiscall*)(void* self, uint32_t key);
+ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
+std::atomic<uint32_t> g_manufacturerContextUpdateHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1526,6 +1553,92 @@ void __fastcall HookedManufacturerGroupStateEnable(void* self, void* edx)
     }
 }
 
+int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t key)
+{
+    if (!g_manufacturerStateInitialize)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerStateInitializeHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint8_t e8Before = 0, e9Before = 0;
+    uint32_t dcBefore = 0, e4Before = 0, f4Before = 0, f8Before = 0;
+    ReadU8(object + 0xE8, e8Before);
+    ReadU8(object + 0xE9, e9Before);
+    ReadU32(object + 0xDC, dcBefore);
+    ReadU32(object + 0xE4, e4Before);
+    ReadU32(object + 0xF4, f4Before);
+    ReadU32(object + 0xF8, f8Before);
+
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-state-init] phase=before hit=%u self=%p key=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
+             hit, self, key, e4Before, dcBefore, static_cast<unsigned>(e8Before),
+             static_cast<unsigned>(e9Before), f4Before, f8Before,
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_manufacturerStateInitialize(self, key);
+
+    uint8_t e8After = 0, e9After = 0;
+    uint32_t dcAfter = 0, e4After = 0, f4After = 0, f8After = 0;
+    ReadU8(object + 0xE8, e8After);
+    ReadU8(object + 0xE9, e9After);
+    ReadU32(object + 0xDC, dcAfter);
+    ReadU32(object + 0xE4, e4After);
+    ReadU32(object + 0xF4, f4After);
+    ReadU32(object + 0xF8, f8After);
+
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
+             hit, self, key, static_cast<uint32_t>(result), e4After, dcAfter,
+             static_cast<unsigned>(e8After), static_cast<unsigned>(e9After),
+             f4After, f8After, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t key)
+{
+    if (!g_manufacturerContextUpdate)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerContextUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint8_t initializeFlag = 0, stateE8Before = 0, stateE9Before = 0;
+    uint32_t stateObject = 0;
+    ReadU8(object + 0x2E7F, initializeFlag);
+    ReadU32(object + 0x04, stateObject);
+    if (stateObject) {
+        ReadU8(static_cast<uintptr_t>(stateObject) + 0xE8, stateE8Before);
+        ReadU8(static_cast<uintptr_t>(stateObject) + 0xE9, stateE9Before);
+    }
+
+    if (hit <= 96) {
+        LOGF("[addon][manufacturer-context] phase=before hit=%u self=%p key=%08X init2E7F=%u state=%08X stateE8=%u stateE9=%u caller=%08X",
+             hit, self, key, static_cast<unsigned>(initializeFlag), stateObject,
+             static_cast<unsigned>(stateE8Before), static_cast<unsigned>(stateE9Before),
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_manufacturerContextUpdate(self, key);
+
+    uint8_t stateE8After = 0, stateE9After = 0;
+    if (stateObject) {
+        ReadU8(static_cast<uintptr_t>(stateObject) + 0xE8, stateE8After);
+        ReadU8(static_cast<uintptr_t>(stateObject) + 0xE9, stateE9After);
+    }
+    if (hit <= 96) {
+        LOGF("[addon][manufacturer-context] phase=after hit=%u self=%p key=%08X state=%08X stateE8=%u stateE9=%u result=%08X caller=%08X",
+             hit, self, key, stateObject, static_cast<unsigned>(stateE8After),
+             static_cast<unsigned>(stateE9After), static_cast<uint32_t>(result),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1842,6 +1955,50 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] ManufacturerGroup dirty-set signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTarget)));
+    }
+
+    const lm_address_t manufacturerStateInitializeTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerStateInitializeRva);
+    if (LM_SigScan(kManufacturerStateInitializeSignature,
+                   manufacturerStateInitializeTarget, 64) == manufacturerStateInitializeTarget) {
+        lm_address_t manufacturerStateInitializeTrampoline = 0;
+        if (LM_HookCode(manufacturerStateInitializeTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerStateInitialize),
+                        &manufacturerStateInitializeTrampoline)) {
+            g_manufacturerStateInitialize =
+                reinterpret_cast<ManufacturerStateInitializeFn>(manufacturerStateInitializeTrampoline);
+            LOGF("[addon] Manufacturer state-initialize hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerStateInitializeTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerStateInitializeTrampoline)));
+        } else {
+            LOGF("[addon] Manufacturer state-initialize hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerStateInitializeTarget)));
+        }
+    } else {
+        LOGF("[addon] Manufacturer state-initialize signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerStateInitializeTarget)));
+    }
+
+    const lm_address_t manufacturerContextUpdateTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerContextUpdateRva);
+    if (LM_SigScan(kManufacturerContextUpdateSignature,
+                   manufacturerContextUpdateTarget, 64) == manufacturerContextUpdateTarget) {
+        lm_address_t manufacturerContextUpdateTrampoline = 0;
+        if (LM_HookCode(manufacturerContextUpdateTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerContextUpdate),
+                        &manufacturerContextUpdateTrampoline)) {
+            g_manufacturerContextUpdate =
+                reinterpret_cast<ManufacturerContextUpdateFn>(manufacturerContextUpdateTrampoline);
+            LOGF("[addon] Manufacturer context-update hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTrampoline)));
+        } else {
+            LOGF("[addon] Manufacturer context-update hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTarget)));
+        }
+    } else {
+        LOGF("[addon] Manufacturer context-update signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTarget)));
     }
 
     const lm_address_t groupStateEnableTarget =
