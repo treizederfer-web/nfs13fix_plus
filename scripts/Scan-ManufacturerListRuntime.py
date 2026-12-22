@@ -164,7 +164,8 @@ def scan_text(runtime_start, runtime_end, delta):
 
     offset = 0
     while offset < total_size:
-        read_size = min(CHUNK_SIZE, total_size - offset)
+        # Read three extra bytes so a disp32 split at a chunk boundary is visible.
+        read_size = min(CHUNK_SIZE + 3, total_size - offset)
         read_start = runtime_start + offset
         try:
             blob = ida_idd.dbg_read_memory(read_start, read_size)
@@ -212,9 +213,9 @@ def scan_text(runtime_start, runtime_end, delta):
                             results[disp].append(row)
                 pos += 1
 
-        # The 4-byte target cannot straddle a 64-KiB boundary in the scan below
-        # because we overlap 16 bytes and deduplicate by absolute address.
-        offset += max(1, read_size - 16)
+        # Advance by the non-overlapping chunk size; the three extra bytes above
+        # cover a four-byte target crossing the boundary without duplicate hits.
+        offset += min(CHUNK_SIZE, total_size - offset)
 
     return raw_counts, candidate_counts, results
 
