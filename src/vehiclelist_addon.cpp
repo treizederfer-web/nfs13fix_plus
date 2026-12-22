@@ -185,7 +185,9 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         const uintptr_t entry = static_cast<uintptr_t>(entry32);
         uint32_t componentBase32 = 0;
         uint32_t componentOffset = 0;
-        if (!ReadU32(entry + 0x28, componentBase32) ||
+        uint32_t entryKey18 = 0;
+        if (!ReadU32(entry + 0x18, entryKey18) ||
+            !ReadU32(entry + 0x28, componentBase32) ||
             !ReadU32(entry + 0x04, componentOffset) ||
             !componentBase32 ||
             static_cast<uintptr_t>(componentBase32) >
@@ -219,8 +221,8 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
             ++markerCount;
 
         if (candidateKey == selectedKey || hasExpectedComponent) {
-            LOGF("[addon][manufacturer-resource-candidate] hit=%u index=%u key=%08X entry=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
-                 hit, i, candidateKey, entry32, static_cast<uint32_t>(root),
+            LOGF("[addon][manufacturer-resource-candidate] hit=%u index=%u mapKey=%08X entryKey18=%08X entry=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+                 hit, i, candidateKey, entryKey18, entry32, static_cast<uint32_t>(root),
                  nodeCount, hasExpectedComponent ? 1u : 0u,
                  node ? 1u : 0u, nodeReadFailed ? 1u : 0u,
                  nodeTypes[0], nodeTypes[1], nodeTypes[2], nodeTypes[3],
@@ -1691,6 +1693,20 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     ReadU32(object + 0xF4, f4Before);
     ReadU32(object + 0xF8, f8Before);
 
+    uint32_t selectedEntry32 = 0, selectedChunk32 = 0;
+    uint32_t selectedEntryKey18 = 0, selectedAuxKey140 = 0;
+    if (f4Before && f8Before <= std::numeric_limits<uintptr_t>::max() - 0x28 &&
+        ReadU32(static_cast<uintptr_t>(f4Before) + 0x28, selectedChunk32) &&
+        selectedChunk32 &&
+        static_cast<uintptr_t>(selectedChunk32) <=
+            std::numeric_limits<uintptr_t>::max() - static_cast<uintptr_t>(f8Before) - 0x144) {
+        const uintptr_t selectedEntry =
+            static_cast<uintptr_t>(selectedChunk32) + static_cast<uintptr_t>(f8Before);
+        ReadU32(selectedEntry + 0x18, selectedEntryKey18);
+        ReadU32(selectedEntry + 0x140, selectedAuxKey140);
+        selectedEntry32 = static_cast<uint32_t>(selectedEntry);
+    }
+
     // Enumerate this state's resource map once per early initialization so we can
     // identify any sibling resource entry that carries the required 0x45D55 component.
     if (hit <= 8)
@@ -1714,11 +1730,26 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     ReadU32(object + 0xF4, f4After);
     ReadU32(object + 0xF8, f8After);
 
+    uint32_t selectedEntry32 = 0, selectedChunk32 = 0;
+    uint32_t selectedEntryKey18 = 0, selectedAuxKey140 = 0;
+    if (f4After && f8After <= std::numeric_limits<uintptr_t>::max() - 0x28 &&
+        ReadU32(static_cast<uintptr_t>(f4After) + 0x28, selectedChunk32) &&
+        selectedChunk32 &&
+        static_cast<uintptr_t>(selectedChunk32) <=
+            std::numeric_limits<uintptr_t>::max() - static_cast<uintptr_t>(f8After) - 0x144) {
+        const uintptr_t selectedEntry =
+            static_cast<uintptr_t>(selectedChunk32) + static_cast<uintptr_t>(f8After);
+        selectedEntry32 = static_cast<uint32_t>(selectedEntry);
+        ReadU32(selectedEntry + 0x18, selectedEntryKey18);
+        ReadU32(selectedEntry + 0x140, selectedAuxKey140);
+    }
+
     if (hit <= 128) {
-        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
+        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X entry=%08X entryKey18=%08X auxKey140=%08X caller=%08X",
              hit, self, key, static_cast<uint32_t>(result), e4After, dcAfter,
              static_cast<unsigned>(e8After), static_cast<unsigned>(e9After),
-             f4After, f8After, static_cast<uint32_t>(caller));
+             f4After, f8After, selectedEntry32, selectedEntryKey18, selectedAuxKey140,
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
