@@ -308,17 +308,23 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
          manufacturerCount, reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerArray32)),
          listManufacturerPtr, listManufacturerCount);
 
+    uint32_t donorManufacturerId = 0;
     if (vehicleEntries && donorIndex < vehicleCount) {
         const uintptr_t donor = vehicleEntries + static_cast<uintptr_t>(donorIndex) * kEntrySize;
         uint32_t fields[7]{};
         const uint32_t offsets[7] = {0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18};
-        for (unsigned i = 0; i < 7; ++i)
-            ReadU32(donor + offsets[i], fields[i]);
-
-        LOGF("[addon][manufacturer] donorEntry[%u] id=%08X livery=%08X nameField=%08X descriptionField=%08X shortNameField=%08X manufacturerId=%08X categoryField=%08X",
-             donorIndex, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]);
-
-        LOGF("[addon][manufacturer] donor field values are resource/string identifiers, not dereferenceable char pointers");
+        bool donorFieldsReadable = true;
+        for (unsigned i = 0; i < 7; ++i) {
+            if (!ReadU32(donor + offsets[i], fields[i]))
+                donorFieldsReadable = false;
+        }
+        if (donorFieldsReadable) {
+            donorManufacturerId = fields[5];
+            LOGF("[addon][manufacturer] donorEntry[%u] id=%08X livery=%08X nameId=%08X descriptionId=%08X shortNameId=%08X manufacturerId=%08X categoryValue=%08X",
+                 donorIndex, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]);
+        } else {
+            LOGF("[addon][manufacturer] donor entry fields unreadable");
+        }
     }
 
     const uintptr_t manufacturers = static_cast<uintptr_t>(manufacturerArray32);
@@ -327,9 +333,10 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
         return;
     }
 
-    // Runtime evidence confirms 0x14 stride: VehicleListEntry+0x14 (donor ManufacturerId)
-    // matches the first DWORD of exactly one row (Nissan, row 16). Remaining DWORDs
-    // are opaque resource/localization identifiers until their consumers are mapped.
+    // A 0x14 stride is strongly supported by the runtime dump: stepping by 0x14
+    // yields 36 coherent five-DWORD records, and row 16's first DWORD equals
+    // the donor's VehicleListEntry+0x14 ManufacturerId. Confirm the full layout
+    // and remaining fields from code references before appending a custom record.
     constexpr uintptr_t kCandidateManufacturerStride = 0x14;
     const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     const uintptr_t dumpBytes = static_cast<uintptr_t>(manufacturerCount) * kCandidateManufacturerStride;
@@ -337,6 +344,7 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
         LOGF("[addon][manufacturer] manufacturer dump skipped: pointer range overflow");
         return;
     }
+    uint32_t manufacturerIdMatches = 0;
     for (uint32_t i = 0; i < manufacturerCount; ++i) {
         const uintptr_t record = manufacturers + static_cast<uintptr_t>(i) * kCandidateManufacturerStride;
         uint32_t fields[5]{};
@@ -353,11 +361,15 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
             continue;
         }
 
-        const bool donorMatch = fields[0] == 0x0001EDD2;
+        const bool donorMatch = donorManufacturerId && fields[0] == donorManufacturerId;
+        if (donorMatch)
+            ++manufacturerIdMatches;
         LOGF("[addon][manufacturer] candidate[%u]%s at %p dwords={%08X,%08X,%08X,%08X,%08X}",
-             i, donorMatch ? " [NISSAN MATCH]" : "", reinterpret_cast<void*>(record),
+             i, donorMatch ? " [DONOR MANUFACTURER MATCH]" : "", reinterpret_cast<void*>(record),
              fields[0], fields[1], fields[2], fields[3], fields[4]);
     }
+    LOGF("[addon][manufacturer] donor ManufacturerId=%08X matched %u/%u candidate record(s)",
+         donorManufacturerId, manufacturerIdMatches, manufacturerCount);
 }
 
 } // namespace
