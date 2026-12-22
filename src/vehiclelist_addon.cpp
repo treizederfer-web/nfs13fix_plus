@@ -1,9 +1,11 @@
 #include "vehiclelist_addon.h"
 #include "log.h"
+#include "gamemodule.h"
 
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <limits>
 
@@ -384,6 +386,70 @@ bool Ensure(void* vehicleManager)
          kAddonTestVehicleId, kDonorVehicleId, donorIndex, entryCount, newCount,
          entryCount, newEntries, reinterpret_cast<void*>(header));
     return true;
+}
+
+
+
+namespace {
+constexpr uintptr_t kVehicleListLoaderRva = 0x001776A0; // IDA VA 0x005776A0 - image base 0x00400000
+const char kVehicleListLoaderSignature[] =
+    "81 EC 08 01 00 00 53 56 8B F1 8B 86 EC 06 00 00 57 83 F8 05";
+
+using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
+VehicleListLoaderFn g_vehicleListLoader = nullptr;
+std::atomic<bool> g_injectionAttempted{false};
+
+char __fastcall HookedVehicleListLoader(void* self, void* edx)
+{
+    if (!g_vehicleListLoader)
+        return 0;
+
+    const char result = g_vehicleListLoader(self, edx);
+    if (result && !g_injectionAttempted.exchange(true, std::memory_order_acq_rel)) {
+        LOGF("[addon] VehicleList resource state reached ready; installing test ADDON row");
+        if (!Ensure(self))
+            LOGF("[addon] test ADDON row was not installed; see preceding validation messages");
+    }
+    return result;
+}
+
+DWORD WINAPI InstallVehicleListHook(LPVOID)
+{
+    lm_module_t module{};
+    if (!FindGameModule(&module)) {
+        LOGF("[addon] cannot resolve main game module; VehicleList hook disabled");
+        return 0;
+    }
+
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleListLoaderRva);
+    if (LM_SigScan(kVehicleListLoaderSignature, target, 64) != target) {
+        LOGF("[addon] VehicleList loader signature mismatch at %p; refusing to hook this game build",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return 0;
+    }
+
+    lm_address_t trampoline = 0;
+    if (!LM_HookCode(target, reinterpret_cast<lm_address_t>(&HookedVehicleListLoader), &trampoline)) {
+        LOGF("[addon] could not hook VehicleList loader at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return 0;
+    }
+
+    g_vehicleListLoader = reinterpret_cast<VehicleListLoaderFn>(trampoline);
+    LOGF("[addon] VehicleList loader hook installed target=%p trampoline=%p",
+         reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+         reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    return 0;
+}
+} // namespace
+
+void Init()
+{
+    if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, nullptr, 0, nullptr))
+        CloseHandle(thread);
+    else
+        LOGF("[addon] failed to create VehicleList hook installer thread (error=%lu)", GetLastError());
 }
 
 } // namespace vehiclelist_addon
