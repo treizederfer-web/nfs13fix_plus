@@ -49,6 +49,7 @@ add_library(nfs13fix SHARED
     src/modloader.cpp
     src/volume.cpp
     src/vehiclelist_addon.cpp
+    src/rollout_trace.cpp
 )
 
 target_include_directories(nfs13fix PRIVATE
