@@ -11,6 +11,7 @@
 #include "standin.h"
 #include "upscaling.h"
 #include "volume.h"
+#include "vehiclelist_addon.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
@@ -21,8 +22,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         LOGF("=== NFS13Fix ===");
         LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d",
              cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset);
-        if (cfg.modLoader)
+        if (cfg.modLoader) {
             modloader::Init();
+            vehiclelist_addon::Init();
+        }
         if (cfg.borderless)
             borderless::Init();
         if (cfg.sdlInput)
