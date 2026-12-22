@@ -9,13 +9,32 @@ $ErrorActionPreference = 'Stop'
 function Invoke-Git {
     param([Parameter(Mandatory = $true)][string[]]$GitArgs)
 
-    $output = & git -C $RepoPath @GitArgs 2>&1
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) {
-        $rendered = $GitArgs -join ' '
-        throw ('git {0} failed (exit {1}): {2}' -f $rendered, $exitCode, ($output -join ' | '))
+    # Git writes normal fetch/push-style status messages to stderr even when it
+    # succeeds. Capture stderr separately so PowerShell does not turn it into a
+    # NativeCommandError when ErrorActionPreference is Stop.
+    $stderrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $output = & git -C $RepoPath @GitArgs 2> $stderrFile
+        $exitCode = $LASTEXITCODE
+        $stderr = ''
+        if (Test-Path -LiteralPath $stderrFile) {
+            $stderr = [System.IO.File]::ReadAllText($stderrFile).Trim()
+        }
+
+        if ($exitCode -ne 0) {
+            $rendered = $GitArgs -join ' '
+            $details = (@($output) + @($stderr) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) -join ' | '
+            throw ('git {0} failed (exit {1}): {2}' -f $rendered, $exitCode, $details)
+        }
+
+        if ($stderr) {
+            Write-Verbose $stderr
+        }
+        return (($output | Out-String).Trim())
     }
-    return (($output | Out-String).Trim())
+    finally {
+        Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
