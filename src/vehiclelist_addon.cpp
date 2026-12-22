@@ -289,7 +289,8 @@ bool ReadAsciiPreview(uintptr_t address, char* output, size_t capacity)
     size_t used = 0;
     for (; used + 1 < capacity; ++used) {
         char ch = 0;
-        if (!ReadableRange(address + used, 1)) {
+        if (address > std::numeric_limits<uintptr_t>::max() - used ||
+            !ReadableRange(address + used, 1)) {
             output[used] = '\\0';
             return false;
         }
@@ -360,6 +361,12 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
     // 0x14 is only a stride hypothesis from the preliminary reverse-engineering.
     // Log the raw fields and any safely readable ASCII candidates for every row.
     constexpr uintptr_t kCandidateManufacturerStride = 0x14;
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+    const uintptr_t dumpBytes = static_cast<uintptr_t>(manufacturerCount) * kCandidateManufacturerStride;
+    if (manufacturers > maxAddress - dumpBytes) {
+        LOGF("[addon][manufacturer] manufacturer dump skipped: pointer range overflow");
+        return;
+    }
     for (uint32_t i = 0; i < manufacturerCount; ++i) {
         const uintptr_t record = manufacturers + static_cast<uintptr_t>(i) * kCandidateManufacturerStride;
         uint32_t fields[5]{};
