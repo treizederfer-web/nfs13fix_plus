@@ -22,7 +22,16 @@ constexpr uintptr_t kMappingCountOffset = 0x2108;
 constexpr uintptr_t kDescriptorCountOffset = 0x210C;
 constexpr uint32_t kMaxDescriptors = 32;
 constexpr uint32_t kMaxMappings = 1024;
+constexpr uint32_t kMaxManufacturers = 1024;
 constexpr uint32_t kEntrySize = 0x70;
+constexpr uint32_t kManufacturerSize = 0x14;
+
+// Reserved test identities. The language patcher adds the three matching strings
+// to UI\\LANGUAGE\\0001..0014.BNDL before the game starts.
+constexpr uint32_t kAddonTestManufacturerId = 0x7F000001;
+constexpr uint32_t kAddonManufacturerNameStringId = 2366055;
+constexpr uint32_t kAddonVehicleNameStringId = 2366056;
+constexpr uint32_t kAddonVehicleDescriptionStringId = 2366057;
 
 // Addresses are RVAs relative to the main NFS13.exe image base (normally 0x400000).
 constexpr uintptr_t kHeapRootGlobalRva = 0x00DA272C; // absolute IDA VA 0x011A272C
@@ -175,11 +184,13 @@ bool ValidateExistingLayout(
     uint32_t& entryCount,
     uint32_t& mappingCount,
     uintptr_t& entryArray,
-    uint32_t& donorIndex)
+    uint32_t& donorIndex,
+    uint32_t& manufacturerCount,
+    uintptr_t& manufacturerArray)
 {
     uint32_t descriptorCount = 0;
-    uint32_t manufacturerCount = 0;
-    uintptr_t manufacturerArray = 0;
+    uint32_t mirroredManufacturerArray = 0;
+    uint32_t mirroredManufacturerCount = 0;
 
     if (!ReadU32(list + kDescriptorCountOffset, descriptorCount) || descriptorCount != 1) {
         LOGF("[addon] abort: expected exactly one VehicleList descriptor, got %u", descriptorCount);
@@ -189,7 +200,9 @@ bool ValidateExistingLayout(
         !ReadU32(header + 0x04, entryCount) ||
         !ReadPointer(header + 0x0C, entryArray) ||
         !ReadU32(header + 0x08, manufacturerCount) ||
-        !ReadPointer(header + 0x10, manufacturerArray)) {
+        !ReadPointer(header + 0x10, manufacturerArray) ||
+        !ReadU32(list + 0x2100, mirroredManufacturerArray) ||
+        !ReadU32(list + 0x2104, mirroredManufacturerCount)) {
         LOGF("[addon] abort: VehicleList resource header is incomplete/unreadable");
         return false;
     }
@@ -198,10 +211,27 @@ bool ValidateExistingLayout(
              entryCount, mappingCount, kMaxMappings);
         return false;
     }
-    if (!manufacturerCount || !manufacturerArray) {
-        LOGF("[addon] abort: base ManufacturerList is missing (count=%u ptr=%p)",
-             manufacturerCount, reinterpret_cast<void*>(manufacturerArray));
+    if (!manufacturerCount || manufacturerCount >= kMaxManufacturers ||
+        !manufacturerArray ||
+        mirroredManufacturerArray != static_cast<uint32_t>(manufacturerArray) ||
+        mirroredManufacturerCount != manufacturerCount ||
+        !IsValidReadArray(manufacturerArray, manufacturerCount, kManufacturerSize)) {
+        LOGF("[addon] abort: ManufacturerList is invalid or header/runtime mirrors disagree (header count=%u ptr=%p list count=%u ptr=%08X)",
+             manufacturerCount, reinterpret_cast<void*>(manufacturerArray),
+             mirroredManufacturerCount, mirroredManufacturerArray);
         return false;
+    }
+
+    for (uint32_t i = 0; i < manufacturerCount; ++i) {
+        uint32_t id = 0;
+        if (!ReadU32(manufacturerArray + static_cast<uintptr_t>(i) * kManufacturerSize, id)) {
+            LOGF("[addon] abort: unreadable ManufacturerList record at index %u", i);
+            return false;
+        }
+        if (id == kAddonTestManufacturerId) {
+            LOGF("[addon] abort: test ManufacturerId %08X already exists", kAddonTestManufacturerId);
+            return false;
+        }
     }
     if (!IsValidReadArray(entryArray, entryCount, kEntrySize)) {
         LOGF("[addon] abort: VehicleListEntry array is not fully readable: %p x %u",
@@ -729,8 +759,10 @@ bool Ensure(void* vehicleManager)
     }
 
     uint32_t entryCount = 0, mappingCount = 0, donorIndex = UINT32_MAX;
-    uintptr_t oldEntries = 0;
-    if (!ValidateExistingLayout(list, header, entryCount, mappingCount, oldEntries, donorIndex))
+    uint32_t manufacturerCount = 0;
+    uintptr_t oldEntries = 0, oldManufacturers = 0;
+    if (!ValidateExistingLayout(list, header, entryCount, mappingCount, oldEntries, donorIndex,
+                                manufacturerCount, oldManufacturers))
         return false;
 
     if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
@@ -750,9 +782,12 @@ bool Ensure(void* vehicleManager)
     DumpRuntimeCodeWindow(imageBase, "lookup_caller_73B6F0", 0x0073B6F0, 0x160);
 
     const uint32_t newCount = entryCount + 1;
+    const uint32_t newManufacturerCount = manufacturerCount + 1;
     const uint64_t allocationBytes64 = static_cast<uint64_t>(newCount) * kEntrySize;
-    if (allocationBytes64 > UINT32_MAX) {
-        LOGF("[addon] abort: VehicleList allocation size overflow");
+    const uint64_t manufacturerBytes64 =
+        static_cast<uint64_t>(newManufacturerCount) * kManufacturerSize;
+    if (allocationBytes64 > UINT32_MAX || manufacturerBytes64 > UINT32_MAX) {
+        LOGF("[addon] abort: VehicleList/ManufacturerList allocation size overflow");
         return false;
     }
 
@@ -772,7 +807,18 @@ bool Ensure(void* vehicleManager)
     void* newEntries = allocator(heapContext, static_cast<uint32_t>(allocationBytes64), 0x10, 0, 0);
     if (!newEntries || !ReadableRange(reinterpret_cast<uintptr_t>(newEntries),
                                       static_cast<size_t>(allocationBytes64))) {
-        LOGF("[addon] abort: game allocator failed for %u bytes", static_cast<uint32_t>(allocationBytes64));
+        LOGF("[addon] abort: game allocator failed for VehicleList (%u bytes)",
+             static_cast<uint32_t>(allocationBytes64));
+        return false;
+    }
+
+    void* newManufacturers = allocator(heapContext,
+                                       static_cast<uint32_t>(manufacturerBytes64), 0x10, 0, 0);
+    if (!newManufacturers ||
+        !ReadableRange(reinterpret_cast<uintptr_t>(newManufacturers),
+                       static_cast<size_t>(manufacturerBytes64))) {
+        LOGF("[addon] abort: game allocator failed for ManufacturerList (%u bytes)",
+             static_cast<uint32_t>(manufacturerBytes64));
         return false;
     }
 
@@ -786,6 +832,32 @@ bool Ensure(void* vehicleManager)
     const uint32_t defaultLiveryId = 0;
     std::memcpy(clonedEntry + 0x04, &defaultLiveryId, sizeof(defaultLiveryId));
 
+    // Give the cloned car its own UI identity and manufacturer. These text IDs
+    // are inserted by Patch-AddonLanguage.ps1 into all fourteen language bundles.
+    std::memcpy(clonedEntry + 0x08, &kAddonVehicleNameStringId, sizeof(kAddonVehicleNameStringId));
+    std::memcpy(clonedEntry + 0x0C, &kAddonVehicleDescriptionStringId,
+                sizeof(kAddonVehicleDescriptionStringId));
+    std::memcpy(clonedEntry + 0x10, &kAddonVehicleNameStringId, sizeof(kAddonVehicleNameStringId));
+    std::memcpy(clonedEntry + 0x14, &kAddonTestManufacturerId, sizeof(kAddonTestManufacturerId));
+
+    const size_t oldManufacturerBytes =
+        static_cast<size_t>(manufacturerCount) * kManufacturerSize;
+    std::memcpy(newManufacturers, reinterpret_cast<const void*>(oldManufacturers),
+                oldManufacturerBytes);
+    uint32_t* newManufacturerRecord = reinterpret_cast<uint32_t*>(
+        reinterpret_cast<uint8_t*>(newManufacturers) + oldManufacturerBytes);
+    const uint32_t manufacturerRecord[kManufacturerSize / sizeof(uint32_t)] = {
+        kAddonTestManufacturerId, kAddonManufacturerNameStringId, 0, 0, 0
+    };
+    std::memcpy(newManufacturerRecord, manufacturerRecord, sizeof(manufacturerRecord));
+
+    LOGF("[addon][manufacturer] ADDON test manufacturer prepared id=%08X nameStringId=%u oldCount=%u newCount=%u array=%p",
+         kAddonTestManufacturerId, kAddonManufacturerNameStringId,
+         manufacturerCount, newManufacturerCount, newManufacturers);
+    LOGF("[addon] ADDON test vehicle metadata prepared id=%u nameStringId=%u descriptionStringId=%u manufacturer=%08X",
+         kAddonTestVehicleId, kAddonVehicleNameStringId,
+         kAddonVehicleDescriptionStringId, kAddonTestManufacturerId);
+
     // Prepare the one new mapping pair [descriptor 0, local entry index oldCount].
     const MappingPair addedPair{0, entryCount};
     const uintptr_t mapTarget = list + kMappingTableOffset + static_cast<uintptr_t>(entryCount) * sizeof(MappingPair);
@@ -795,7 +867,7 @@ bool Ensure(void* vehicleManager)
     DWORD oldHeaderProtection = 0;
     DWORD oldListProtection = 0;
     const uintptr_t headerFields = header + 0x04;
-    constexpr size_t kHeaderFieldsSize = 0x0C; // covers +0x04, +0x08 (preserved), +0x0C
+    constexpr size_t kHeaderFieldsSize = 0x10; // +0x04..+0x13: both arrays and both counts
     constexpr size_t kListWriteSize = (kMappingCountOffset + sizeof(uint32_t)) - kMappingTableOffset;
 
     if (!ProtectWritable(headerFields, kHeaderFieldsSize, oldHeaderProtection)) {
@@ -814,9 +886,20 @@ bool Ensure(void* vehicleManager)
     // pair is already prepared but invisible to map iterators.
     std::memcpy(reinterpret_cast<void*>(mapTarget), &addedPair, sizeof(addedPair));
     const uintptr_t newEntriesAddress = reinterpret_cast<uintptr_t>(newEntries);
+    const uintptr_t newManufacturersAddress = reinterpret_cast<uintptr_t>(newManufacturers);
     const uint32_t newEntries32 = static_cast<uint32_t>(newEntriesAddress);
+    const uint32_t newManufacturers32 = static_cast<uint32_t>(newManufacturersAddress);
+
+    // Publish the replacement arrays before exposing their larger counts.
     std::memcpy(reinterpret_cast<void*>(header + 0x0C), &newEntries32, sizeof(newEntries32));
+    std::memcpy(reinterpret_cast<void*>(header + 0x10), &newManufacturers32, sizeof(newManufacturers32));
+    std::memcpy(reinterpret_cast<void*>(list + 0x2100), &newManufacturers32, sizeof(newManufacturers32));
+    MemoryBarrier();
+    std::memcpy(reinterpret_cast<void*>(list + 0x2104),
+                &newManufacturerCount, sizeof(newManufacturerCount));
     std::memcpy(reinterpret_cast<void*>(header + 0x04), &newCount, sizeof(newCount));
+    std::memcpy(reinterpret_cast<void*>(header + 0x08),
+                &newManufacturerCount, sizeof(newManufacturerCount));
     MemoryBarrier();
     std::memcpy(reinterpret_cast<void*>(list + kMappingCountOffset), &newCount, sizeof(newCount));
     MemoryBarrier();
@@ -825,9 +908,11 @@ bool Ensure(void* vehicleManager)
     RestoreProtection(headerFields, kHeaderFieldsSize, oldHeaderProtection);
 
     g_installedList = list;
-    LOGF("[addon] ADDON test row installed: id=%u donor=%u donorIndex=%u oldCount=%u newCount=%u mapPair=[0,%u] entries=%p header=%p",
+    LOGF("[addon][manufacturer] ADDON test manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
+         kAddonTestManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
+    LOGF("[addon] ADDON test row installed: id=%u donor=%u donorIndex=%u oldCount=%u newCount=%u mapPair=[0,%u] manufacturer=%08X entries=%p header=%p",
          kAddonTestVehicleId, kDonorVehicleId, donorIndex, entryCount, newCount,
-         entryCount, newEntries, reinterpret_cast<void*>(header));
+         entryCount, kAddonTestManufacturerId, newEntries, reinterpret_cast<void*>(header));
     return true;
 }
 
