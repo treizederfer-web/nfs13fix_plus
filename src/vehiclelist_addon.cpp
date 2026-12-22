@@ -1004,8 +1004,37 @@ constexpr uintptr_t kVehicleListLoaderRva = 0x001776A0; // IDA VA 0x005776A0 - i
 const char kVehicleListLoaderSignature[] =
     "81 EC 08 01 00 00 53 56 8B F1 8B 86 EC 06 00 00 57 83 F8 05";
 
+constexpr uintptr_t kManufacturerFindByIdRva = 0x0002ABB0; // IDA VA 0x0042ABB0
+const char kManufacturerFindByIdSignature[] =
+    "8B 51 04 56 33 C0 57 85 D2 7E 14 8B 39 8B 74 24 0C 8B CF 39 31 74 0F 40 83 C1 14 3B C2 7C F4";
+
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
+
+using ManufacturerFindByIdFn = void* (__thiscall*)(void* self, uint32_t manufacturerId);
+ManufacturerFindByIdFn g_manufacturerFindById = nullptr;
+std::atomic<uint32_t> g_testManufacturerLookupHits{0};
+
+void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
+{
+    if (!g_manufacturerFindById)
+        return nullptr;
+
+    void* result = g_manufacturerFindById(self, manufacturerId);
+    if (manufacturerId == kAddonTestManufacturerId) {
+        const uint32_t hit = g_testManufacturerLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t array = 0, count = 0, returnedId = 0, returnedName = 0;
+        ReadU32(reinterpret_cast<uintptr_t>(self) + 0x00, array);
+        ReadU32(reinterpret_cast<uintptr_t>(self) + 0x04, count);
+        if (result) {
+            ReadU32(reinterpret_cast<uintptr_t>(result) + 0x00, returnedId);
+            ReadU32(reinterpret_cast<uintptr_t>(result) + 0x04, returnedName);
+        }
+        LOGF("[addon][manufacturer-lookup] hit=%u self=%p array=%08X count=%u requested=%08X result=%p returnedId=%08X nameStringId=%u",
+             hit, self, array, count, manufacturerId, result, returnedId, returnedName);
+    }
+    return result;
+}
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1062,6 +1091,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     if (!signatureMatched) {
         LOGF("[addon] VehicleList loader signature was not found after 60 seconds; hook disabled");
         return 0;
+    }
+
+    // Hook the exact ManufacturerList linear lookup observed in the live .text
+    // window. If EasyDrive asks for TEST MANUFACTURER, this logs both the input
+    // ID and the record pointer returned by the game's own lookup routine.
+    const lm_address_t manufacturerTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerFindByIdRva);
+    if (LM_SigScan(kManufacturerFindByIdSignature, manufacturerTarget, 64) == manufacturerTarget) {
+        lm_address_t manufacturerTrampoline = 0;
+        if (LM_HookCode(manufacturerTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerFindById),
+                        &manufacturerTrampoline)) {
+            g_manufacturerFindById =
+                reinterpret_cast<ManufacturerFindByIdFn>(manufacturerTrampoline);
+            LOGF("[addon] ManufacturerList FindById hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerList FindById hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerList FindById signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerTarget)));
     }
 
     lm_address_t trampoline = 0;
