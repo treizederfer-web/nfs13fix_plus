@@ -786,18 +786,6 @@ bool Ensure(void* vehicleManager)
     const uint32_t defaultLiveryId = 0;
     std::memcpy(clonedEntry + 0x04, &defaultLiveryId, sizeof(defaultLiveryId));
 
-    // Temporary UI-mapping probe: the two unnamed rating slots are deliberately
-    // set to opposite extremes on TEST CAR only. The visible garage bars will tell
-    // us which slot is Drift and which is Offroad. Replace this probe with named
-    // per-vehicle config values once the mapping is confirmed.
-    const float rating5Probe = 10.0f;
-    const float rating6Probe = 0.0f;
-    std::memcpy(clonedEntry + 0x58, &rating5Probe, sizeof(rating5Probe));
-    std::memcpy(clonedEntry + 0x5C, &rating6Probe, sizeof(rating6Probe));
-    LOGF("[addon][stats][probe] testId=%u rating5(+58)=%.1f rating6(+5C)=%.1f donorUntouched=1",
-         kAddonTestVehicleId, static_cast<double>(rating5Probe),
-         static_cast<double>(rating6Probe));
-
     // Prepare the one new mapping pair [descriptor 0, local entry index oldCount].
     const MappingPair addedPair{0, entryCount};
     const uintptr_t mapTarget = list + kMappingTableOffset + static_cast<uintptr_t>(entryCount) * sizeof(MappingPair);
