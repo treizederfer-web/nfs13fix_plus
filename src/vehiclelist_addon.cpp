@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <atomic>
 #include <mutex>
+#include <unordered_set>
 #include <limits>
 
 namespace vehiclelist_addon {
@@ -56,7 +57,7 @@ using GameAllocFn = void* (__thiscall *)(
     uint32_t extraFlags);
 
 std::mutex g_mutex;
-uintptr_t g_installedList = 0;
+std::unordered_set<uintptr_t> g_installedLists;
 
 bool IsReadableProtection(DWORD protection)
 {
@@ -747,7 +748,7 @@ bool Ensure(void* vehicleManager)
 
     const uintptr_t manager = reinterpret_cast<uintptr_t>(vehicleManager);
     const uintptr_t list = manager + kVehicleListOffset;
-    if (g_installedList == list)
+    if (g_installedLists.find(list) != g_installedLists.end())
         return true;
 
     uintptr_t header = 0;
@@ -907,7 +908,53 @@ bool Ensure(void* vehicleManager)
     RestoreProtection(list + kMappingTableOffset, kListWriteSize, oldListProtection);
     RestoreProtection(headerFields, kHeaderFieldsSize, oldHeaderProtection);
 
-    g_installedList = list;
+    // Read back every published pointer, count, record and mapping before claiming
+    // installation. This distinguishes a successful write from a menu-side cache.
+    uint32_t verifyVehicleCount = 0, verifyManufacturerCount = 0;
+    uint32_t verifyEntries = 0, verifyManufacturers = 0;
+    uint32_t verifyListManufacturers = 0, verifyListManufacturerCount = 0;
+    uint32_t verifyVehicleId = 0, verifyVehicleManufacturer = 0;
+    uint32_t verifyManufacturerId = 0, verifyManufacturerName = 0;
+    uint32_t verifyMapDescriptor = UINT32_MAX, verifyMapLocal = UINT32_MAX;
+    const uintptr_t verifyVehicle = newEntriesAddress + originalBytes;
+    const uintptr_t verifyManufacturer =
+        newManufacturersAddress + oldManufacturerBytes;
+    const bool readbackOk =
+        ReadU32(header + 0x04, verifyVehicleCount) &&
+        ReadU32(header + 0x08, verifyManufacturerCount) &&
+        ReadU32(header + 0x0C, verifyEntries) &&
+        ReadU32(header + 0x10, verifyManufacturers) &&
+        ReadU32(list + 0x2100, verifyListManufacturers) &&
+        ReadU32(list + 0x2104, verifyListManufacturerCount) &&
+        ReadU32(verifyVehicle + 0x00, verifyVehicleId) &&
+        ReadU32(verifyVehicle + 0x14, verifyVehicleManufacturer) &&
+        ReadU32(verifyManufacturer + 0x00, verifyManufacturerId) &&
+        ReadU32(verifyManufacturer + 0x04, verifyManufacturerName) &&
+        ReadU32(mapTarget + 0x00, verifyMapDescriptor) &&
+        ReadU32(mapTarget + 0x04, verifyMapLocal) &&
+        verifyVehicleCount == newCount &&
+        verifyManufacturerCount == newManufacturerCount &&
+        verifyEntries == newEntries32 &&
+        verifyManufacturers == newManufacturers32 &&
+        verifyListManufacturers == newManufacturers32 &&
+        verifyListManufacturerCount == newManufacturerCount &&
+        verifyVehicleId == kAddonTestVehicleId &&
+        verifyVehicleManufacturer == kAddonTestManufacturerId &&
+        verifyManufacturerId == kAddonTestManufacturerId &&
+        verifyManufacturerName == kAddonManufacturerNameStringId &&
+        verifyMapDescriptor == 0 &&
+        verifyMapLocal == entryCount;
+    LOGF("[addon][verify] manager=%p list=%p vehicleCount=%u manufacturerCount=%u headerEntries=%08X headerMakers=%08X listMakers=%08X listMakerCount=%u carId=%u carMaker=%08X makerId=%08X makerNameString=%u map=[%u,%u] result=%s",
+         vehicleManager, reinterpret_cast<void*>(list),
+         verifyVehicleCount, verifyManufacturerCount,
+         verifyEntries, verifyManufacturers, verifyListManufacturers,
+         verifyListManufacturerCount, verifyVehicleId, verifyVehicleManufacturer,
+         verifyManufacturerId, verifyManufacturerName,
+         verifyMapDescriptor, verifyMapLocal, readbackOk ? "PASS" : "FAIL");
+    if (!readbackOk)
+        return false;
+
+    g_installedLists.insert(list);
     LOGF("[addon][manufacturer] ADDON test manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
          kAddonTestManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
     LOGF("[addon] ADDON test row installed: id=%u donor=%u donorIndex=%u oldCount=%u newCount=%u mapPair=[0,%u] manufacturer=%08X entries=%p header=%p",
@@ -925,33 +972,35 @@ const char kVehicleListLoaderSignature[] =
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
-std::atomic<bool> g_injectionInProgress{false};
-std::atomic<bool> g_injectionComplete{false};
-std::atomic<uint32_t> g_injectionAttempts{0};
-
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
         return 0;
 
     const char result = g_vehicleListLoader(self, edx);
-    if (result && !g_injectionComplete.load(std::memory_order_acquire)) {
-        bool expected = false;
-        if (g_injectionInProgress.compare_exchange_strong(
-                expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            const uint32_t attempt = g_injectionAttempts.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (attempt == 1)
-                LOGF("[addon] VehicleList resource state reached ready; installing test ADDON row");
+    static std::atomic<uint32_t> loaderCalls{0};
+    const uint32_t call = loaderCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t list = manager ? manager + kVehicleListOffset : 0;
+    if (call <= 64) {
+        LOGF("[addon][loader] call=%u result=%d self=%p list=%p",
+             call, static_cast<int>(result), self, reinterpret_cast<void*>(list));
+    }
 
-            const bool installed = Ensure(self);
-            if (installed) {
-                g_injectionComplete.store(true, std::memory_order_release);
-            } else if (attempt >= 8) {
-                LOGF("[addon] test ADDON row was not installed after %u attempts; automatic retries stopped",
-                     attempt);
-                g_injectionComplete.store(true, std::memory_order_release);
+    // Do not stop after the first successful load: the game can construct more
+    // than one VehicleManager/VehicleList instance (e.g. front-end and gameplay).
+    // Ensure() tracks every patched list pointer and leaves already patched lists
+    // untouched. Serialize calls so two managers cannot race while being expanded.
+    if (result) {
+        static std::mutex injectionMutex;
+        std::lock_guard<std::mutex> injectionLock(injectionMutex);
+        if (!Ensure(self)) {
+            static std::atomic<uint32_t> failures{0};
+            const uint32_t failure = failures.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (failure <= 32) {
+                LOGF("[addon][loader] ensure failed call=%u failure=%u manager=%p list=%p",
+                     call, failure, self, reinterpret_cast<void*>(list));
             }
-            g_injectionInProgress.store(false, std::memory_order_release);
         }
     }
     return result;
