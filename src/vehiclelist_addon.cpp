@@ -1221,6 +1221,12 @@ constexpr uintptr_t kManufacturerResourceSelectRva = 0x002E74F0; // sub_2E64F0
 const char kManufacturerResourceSelectSignature[] =
     "8B 44 24 ? 56 8B F1 85 C0 89 86";
 
+// Trace the shared vehicle-menu refresh routine. Its caller identifies which
+// UI callback initiated the refresh (including the Change Car selection path).
+constexpr uintptr_t kVehicleMenuRefreshRva = 0x0028FD50; // sub_28ED50
+const char kVehicleMenuRefreshSignature[] =
+    "55 8B EC 83 E4 F8 A1 ? ? ? ? 8B 88";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -1292,6 +1298,10 @@ ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
 std::atomic<uint32_t> g_manufacturerResourceSelectHits{0};
+
+using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
+VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
+std::atomic<uint32_t> g_vehicleMenuRefreshHits{0};
 
 using ResourceComponentFindFn = char (__thiscall*)(void* self, const void* componentType);
 ResourceComponentFindFn g_resourceComponentFind = nullptr;
@@ -1945,6 +1955,26 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
     return result;
 }
 
+int __cdecl HookedVehicleMenuRefresh(char enabled)
+{
+    if (!g_vehicleMenuRefresh)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_vehicleMenuRefresh(enabled);
+    const uint32_t hit =
+        g_vehicleMenuRefreshHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    // This routine is reached from several UI callbacks. The caller address
+    // distinguishes Change Car selection from generic catalogue refreshes.
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-menu-refresh] hit=%u enabled=%u result=%d caller=%08X",
+             hit, static_cast<unsigned>(enabled != 0), result,
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -2327,6 +2357,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Manufacturer resource-select signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSelectTarget)));
+    }
+
+    const lm_address_t vehicleMenuRefreshTarget =
+        static_cast<lm_address_t>(module.base + kVehicleMenuRefreshRva);
+    if (LM_SigScan(kVehicleMenuRefreshSignature, vehicleMenuRefreshTarget, 64) ==
+        vehicleMenuRefreshTarget) {
+        lm_address_t vehicleMenuRefreshTrampoline = 0;
+        if (LM_HookCode(vehicleMenuRefreshTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleMenuRefresh),
+                        &vehicleMenuRefreshTrampoline)) {
+            g_vehicleMenuRefresh =
+                reinterpret_cast<VehicleMenuRefreshFn>(vehicleMenuRefreshTrampoline);
+            LOGF("[addon] Vehicle menu-refresh hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTrampoline)));
+        } else {
+            LOGF("[addon] Vehicle menu-refresh hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
+        }
+    } else {
+        LOGF("[addon] Vehicle menu-refresh signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
     }
 
     const lm_address_t resourceComponentFindTarget =
