@@ -381,7 +381,7 @@ std::atomic<bool> g_codeReferenceScanDone{false};
 // This is read-only and runs once when VehicleList is ready.
 void DumpRuntimeVehicleListFieldReferences(uintptr_t imageBase)
 {
-    if (g_codeReferenceScanDone.exchange(true, std::memory_order_acq_rel))
+    if (g_codeReferenceScanDone.load(std::memory_order_acquire))
         return;
 
     if (!ReadableRange(imageBase, sizeof(IMAGE_DOS_HEADER))) {
@@ -527,6 +527,7 @@ void DumpRuntimeVehicleListFieldReferences(uintptr_t imageBase)
         LOGF("[addon][manufacturer][code] %s raw=%u modrmCandidates=%u logged=%u",
              kLabels[i], rawCounts[i], candidateCounts[i], loggedCounts[i]);
     }
+    g_codeReferenceScanDone.store(true, std::memory_order_release);
 }
 
 } // namespace
