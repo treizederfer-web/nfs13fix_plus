@@ -1029,6 +1029,27 @@ constexpr uintptr_t kVehicleFilterIsVehicleAvailableRva = 0x0028CC30;
 const char kVehicleFilterIsVehicleAvailableSignature[] =
     "51 57 8B F9 80 7F 2C 00 74 16 8B 44 24 10 8B 4C 24 0C 50 51 8B CF E8 55 C3 FF FF 5F 59 C2 08 00 8B 47 04 8B 57 0C 53 56 8D 1C D0 C6 44 24 0C 00 8B 4C 24 0C 51 8D 54 24 18 52 53 50 E8 CF D5 00 00";
 
+// EasyDrive manufacturer-group pipeline (IDA function offsets + .text RVA 0x1000).
+constexpr uintptr_t kManufacturerGroupBuildRva = 0x00306C90; // sub_305C90
+const char kManufacturerGroupBuildSignature[] =
+    "83 EC 2C 53 55 56 57 8B F9 8B 4F 28 81 C1 70 ED 02 00 E8 79 55 13 00 8B 4F 2C 8B D8 8B AB 04 21 00 00 8B B3 08 21 00 00";
+
+constexpr uintptr_t kManufacturerGroupUpdateARva = 0x003080A0; // sub_3070A0
+const char kManufacturerGroupUpdateASignature[] =
+    "56 8B F1 80 7E 20 00 74 39 8B 46 28 8B 88 FC F3 02 00 8B 51 04 80 BA E8 00 00 00 00 74 20 A1 C4 58 0C 01 50 8D 4E 04 E8 14 37 FF FF 84 C0 74 0E";
+
+constexpr uintptr_t kManufacturerGroupUpdateBRva = 0x003085E0; // sub_3075E0
+const char kManufacturerGroupUpdateBSignature[] =
+    "56 8B F1 80 7E 20 00 74 39 8B 46 28 8B 88 FC F3 02 00 8B 51 04 80 BA E8 00 00 00 00 74 20 A1 C4 58 0C 01 50 8D 4E 04 E8 D4 31 FF FF 84 C0 74 0E";
+
+constexpr uintptr_t kManufacturerGroupGateContainsRva = 0x002FB7E0; // sub_2FA7E0
+const char kManufacturerGroupGateContainsSignature[] =
+    "51 0F B7 41 04 53 8B 5C 24 0C 56 8B 71 0C 57 C6 44 24 14 00 8B 4C 24 14 51 8D 54 24 10 52 8D 3C C6 57 56 89 5C 24 1C E8 F4 9B 01 00 83 C4 10 3B C7 74 17";
+
+// Return RVAs of the membership test calls inside the two update wrappers.
+constexpr uintptr_t kManufacturerGroupUpdateAGateReturnRva = 0x003080CC;
+constexpr uintptr_t kManufacturerGroupUpdateBGateReturnRva = 0x0030860C;
+
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
@@ -1053,6 +1074,20 @@ std::atomic<uint32_t> g_testVehicleFilterHits{0};
 using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t vehicleId, uint32_t condition);
 VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
 std::atomic<uint32_t> g_testVehicleAvailableHits{0};
+
+using ManufacturerGroupBuildFn = int (__thiscall*)(void* self);
+ManufacturerGroupBuildFn g_manufacturerGroupBuild = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupBuildHits{0};
+
+using ManufacturerGroupUpdateFn = void (__thiscall*)(void* self);
+ManufacturerGroupUpdateFn g_manufacturerGroupUpdateA = nullptr;
+ManufacturerGroupUpdateFn g_manufacturerGroupUpdateB = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupUpdateAHits{0};
+std::atomic<uint32_t> g_manufacturerGroupUpdateBHits{0};
+
+using ManufacturerGroupGateContainsFn = bool (__thiscall*)(void* self, uint32_t key);
+ManufacturerGroupGateContainsFn g_manufacturerGroupGateContains = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupGateHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1258,6 +1293,140 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
     return result;
 }
 
+void LogManufacturerGroupRefresh(const char* kind, const char* phase,
+                                 uint32_t hit, void* self, uintptr_t caller)
+{
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint8_t dirtyFlag = 0;
+    uint8_t stateFlag = 0;
+    bool dirtyReadable = false;
+    bool stateReadable = false;
+    uint32_t context = 0;
+    uint32_t managerBase = 0;
+    uint32_t managerContext = 0;
+    uint32_t stateObject = 0;
+    uint32_t globalKey = 0;
+
+    if (ReadableRange(object + 0x20, sizeof(dirtyFlag))) {
+        std::memcpy(&dirtyFlag, reinterpret_cast<const void*>(object + 0x20),
+                    sizeof(dirtyFlag));
+        dirtyReadable = true;
+    }
+    ReadU32(object + 0x04, context);
+    ReadU32(object + 0x28, managerBase);
+    ReadU32(0x010C58C4, globalKey);
+
+    if (managerBase &&
+        static_cast<uintptr_t>(managerBase) <=
+            std::numeric_limits<uintptr_t>::max() - 0x2F3FC &&
+        ReadU32(static_cast<uintptr_t>(managerBase) + 0x2F3FC, managerContext) &&
+        managerContext &&
+        ReadU32(static_cast<uintptr_t>(managerContext) + 0x04, stateObject) &&
+        stateObject &&
+        ReadableRange(static_cast<uintptr_t>(stateObject) + 0xE8, sizeof(stateFlag))) {
+        std::memcpy(&stateFlag,
+                    reinterpret_cast<const void*>(static_cast<uintptr_t>(stateObject) + 0xE8),
+                    sizeof(stateFlag));
+        stateReadable = true;
+    }
+
+    LOGF("[addon][manufacturer-refresh] kind=%s phase=%s hit=%u self=%p dirty20=%u dirtyRead=%u context=%08X managerBase=%08X managerContext=%08X state=%08X stateE8=%u stateRead=%u globalKey=%08X caller=%08X",
+         kind, phase, hit, self, static_cast<unsigned>(dirtyFlag),
+         dirtyReadable ? 1u : 0u, context, managerBase, managerContext,
+         stateObject, static_cast<unsigned>(stateFlag), stateReadable ? 1u : 0u,
+         globalKey, static_cast<uint32_t>(caller));
+}
+
+int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
+{
+    if (!g_manufacturerGroupBuild)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerGroupBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint8_t dirtyFlag = 0;
+    uint32_t context = 0, managerBase = 0;
+    if (ReadableRange(reinterpret_cast<uintptr_t>(self) + 0x20, sizeof(dirtyFlag))) {
+        std::memcpy(&dirtyFlag,
+                    reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(self) + 0x20),
+                    sizeof(dirtyFlag));
+    }
+    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x04, context);
+    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x28, managerBase);
+
+    if (hit <= 32) {
+        LOGF("[addon][manufacturer-build] phase=enter hit=%u self=%p dirty20=%u context=%08X managerBase=%08X caller=%08X",
+             hit, self, static_cast<unsigned>(dirtyFlag), context, managerBase,
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_manufacturerGroupBuild(self);
+    if (hit <= 32) {
+        LOGF("[addon][manufacturer-build] phase=exit hit=%u self=%p result=%d caller=%08X",
+             hit, self, result, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
+{
+    if (!g_manufacturerGroupUpdateA)
+        return;
+
+    const uint32_t hit =
+        g_manufacturerGroupUpdateAHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (hit <= 32)
+        LogManufacturerGroupRefresh("update-A", "before", hit, self, caller);
+
+    g_manufacturerGroupUpdateA(self);
+
+    if (hit <= 32)
+        LogManufacturerGroupRefresh("update-A", "after", hit, self, caller);
+}
+
+void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
+{
+    if (!g_manufacturerGroupUpdateB)
+        return;
+
+    const uint32_t hit =
+        g_manufacturerGroupUpdateBHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (hit <= 32)
+        LogManufacturerGroupRefresh("update-B", "before", hit, self, caller);
+
+    g_manufacturerGroupUpdateB(self);
+
+    if (hit <= 32)
+        LogManufacturerGroupRefresh("update-B", "after", hit, self, caller);
+}
+
+bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
+                                                      uint32_t key)
+{
+    if (!g_manufacturerGroupGateContains)
+        return false;
+
+    const bool result = g_manufacturerGroupGateContains(self, key);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller == imageBase + kManufacturerGroupUpdateAGateReturnRva ||
+        caller == imageBase + kManufacturerGroupUpdateBGateReturnRva) {
+        const uint32_t hit =
+            g_manufacturerGroupGateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t globalKey = 0;
+        ReadU32(0x010C58C4, globalKey);
+        if (hit <= 32) {
+            LOGF("[addon][manufacturer-gate] hit=%u self=%p requestedKey=%08X globalKey=%08X result=%u caller=%08X",
+                 hit, self, key, globalKey, result ? 1u : 0u,
+                 static_cast<uint32_t>(caller));
+        }
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1446,6 +1615,90 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] VehicleFilter IsVehicleAvailable signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)));
+    }
+
+    const lm_address_t groupBuildTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupBuildRva);
+    if (LM_SigScan(kManufacturerGroupBuildSignature, groupBuildTarget, 64) == groupBuildTarget) {
+        lm_address_t groupBuildTrampoline = 0;
+        if (LM_HookCode(groupBuildTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupBuild),
+                        &groupBuildTrampoline)) {
+            g_manufacturerGroupBuild =
+                reinterpret_cast<ManufacturerGroupBuildFn>(groupBuildTrampoline);
+            LOGF("[addon] ManufacturerGroup Build hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupBuildTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupBuildTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup Build hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupBuildTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup Build signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupBuildTarget)));
+    }
+
+    const lm_address_t groupUpdateATarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupUpdateARva);
+    if (LM_SigScan(kManufacturerGroupUpdateASignature, groupUpdateATarget, 64) == groupUpdateATarget) {
+        lm_address_t groupUpdateATrampoline = 0;
+        if (LM_HookCode(groupUpdateATarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupUpdateA),
+                        &groupUpdateATrampoline)) {
+            g_manufacturerGroupUpdateA =
+                reinterpret_cast<ManufacturerGroupUpdateFn>(groupUpdateATrampoline);
+            LOGF("[addon] ManufacturerGroup Update-A hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateATarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateATrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup Update-A hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateATarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup Update-A signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateATarget)));
+    }
+
+    const lm_address_t groupUpdateBTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupUpdateBRva);
+    if (LM_SigScan(kManufacturerGroupUpdateBSignature, groupUpdateBTarget, 64) == groupUpdateBTarget) {
+        lm_address_t groupUpdateBTrampoline = 0;
+        if (LM_HookCode(groupUpdateBTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupUpdateB),
+                        &groupUpdateBTrampoline)) {
+            g_manufacturerGroupUpdateB =
+                reinterpret_cast<ManufacturerGroupUpdateFn>(groupUpdateBTrampoline);
+            LOGF("[addon] ManufacturerGroup Update-B hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateBTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateBTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup Update-B hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateBTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup Update-B signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupUpdateBTarget)));
+    }
+
+    const lm_address_t groupGateTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupGateContainsRva);
+    if (LM_SigScan(kManufacturerGroupGateContainsSignature, groupGateTarget, 64) == groupGateTarget) {
+        lm_address_t groupGateTrampoline = 0;
+        if (LM_HookCode(groupGateTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupGateContains),
+                        &groupGateTrampoline)) {
+            g_manufacturerGroupGateContains =
+                reinterpret_cast<ManufacturerGroupGateContainsFn>(groupGateTrampoline);
+            LOGF("[addon] ManufacturerGroup gate hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupGateTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupGateTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup gate hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupGateTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup gate signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupGateTarget)));
     }
 
     lm_address_t trampoline = 0;
