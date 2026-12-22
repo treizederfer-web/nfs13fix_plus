@@ -291,22 +291,22 @@ bool ReadAsciiPreview(uintptr_t address, char* output, size_t capacity)
         char ch = 0;
         if (address > std::numeric_limits<uintptr_t>::max() - used ||
             !ReadableRange(address + used, 1)) {
-            output[used] = '\\0';
+            output[used] = '\0';
             return false;
         }
         std::memcpy(&ch, reinterpret_cast<const void*>(address + used), 1);
         if (!ch) {
-            output[used] = '\\0';
+            output[used] = '\0';
             return used != 0;
         }
         const unsigned char value = static_cast<unsigned char>(ch);
         if (value < 0x20 || value > 0x7E) {
-            output[0] = '\\0';
+            output[0] = '\0';
             return false;
         }
         output[used] = ch;
     }
-    output[used] = '\\0';
+    output[used] = '\0';
     return used != 0;
 }
 
@@ -317,6 +317,9 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
                               uintptr_t vehicleEntries, uint32_t donorIndex,
                               uint32_t vehicleCount)
 {
+    LOGF("[addon][manufacturer] probe started list=%p header=%p donorIndex=%u vehicleCount=%u",
+         reinterpret_cast<void*>(list), reinterpret_cast<void*>(header), donorIndex, vehicleCount);
+
     uint32_t manufacturerCount = 0;
     uint32_t manufacturerArray32 = 0;
     uint32_t headerVehicleCount = 0;
