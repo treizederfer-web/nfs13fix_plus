@@ -310,6 +310,39 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
              static_cast<int32_t>(raw));
     }
 
+    const auto logFloatField = [&](uintptr_t offset, const char* name) {
+        uint32_t raw = 0;
+        if (!ReadU32(entry + offset, raw)) {
+            LOGF("[addon][stats] field=%s offset=+%02X unreadable", name,
+                 static_cast<unsigned>(offset));
+            return;
+        }
+        float value = 0.0f;
+        std::memcpy(&value, &raw, sizeof(value));
+        LOGF("[addon][stats] field=%s offset=+%02X raw=%08X float=%g",
+             name, static_cast<unsigned>(offset), raw, static_cast<double>(value));
+    };
+    const auto logU16Field = [&](uintptr_t offset, const char* name) {
+        uint16_t value = 0;
+        if (!ReadableRange(entry + offset, sizeof(value))) {
+            LOGF("[addon][stats] field=%s offset=+%02X unreadable", name,
+                 static_cast<unsigned>(offset));
+            return;
+        }
+        std::memcpy(&value, reinterpret_cast<const void*>(entry + offset), sizeof(value));
+        LOGF("[addon][stats] field=%s offset=+%02X u16=%u (0x%04X)",
+             name, static_cast<unsigned>(offset), value, value);
+    };
+    // These offsets come from the VehicleListEntry field registration table.
+    // The following live code-window dump captures the registrations themselves
+    // so the field types/sizes can be checked against this runtime build.
+    logFloatField(0x38, "TopSpeed");
+    logFloatField(0x40, "Acceleration");
+    logFloatField(0x44, "Power");
+    logU16Field(0x68, "Tier");
+    logU16Field(0x6A, "PowerRPM");
+    logU16Field(0x6C, "Year");
+
     uint8_t bytes[0x70]{};
     if (ReadableRange(entry, sizeof(bytes))) {
         std::memcpy(bytes, reinterpret_cast<const void*>(entry), sizeof(bytes));
@@ -654,6 +687,7 @@ bool Ensure(void* vehicleManager)
     DumpRuntimeVehicleListFieldReferences(imageBase);
     DumpRuntimeCodeWindow(imageBase, "manager_ctor_417A50", 0x00417A50, 0xC0);
     DumpRuntimeCodeWindow(imageBase, "manufacturer_lookup_42AB70", 0x0042AB70, 0x220);
+    DumpRuntimeCodeWindow(imageBase, "vehiclelist_entry_field_registration_42ADE0", 0x0042ADE0, 0x400);
     DumpRuntimeCodeWindow(imageBase, "vehiclelist_init_42B920", 0x0042B920, 0xA0);
     DumpRuntimeCodeWindow(imageBase, "descriptor_add_42C3A0", 0x0042C3A0, 0xA0);
     DumpRuntimeCodeWindow(imageBase, "descriptor_data_42C450", 0x0042C450, 0x60);
