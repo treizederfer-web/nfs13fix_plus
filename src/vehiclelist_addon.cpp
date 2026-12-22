@@ -845,16 +845,50 @@ bool Ensure(void* vehicleManager)
         static_cast<size_t>(manufacturerCount) * kManufacturerSize;
     std::memcpy(newManufacturers, reinterpret_cast<const void*>(oldManufacturers),
                 oldManufacturerBytes);
+
+    // Every stock maker has a valid region string ID. Reuse the donor's region
+    // while leaving both logo references empty (the game has a stock row with
+    // no logos). A zero region ID would be an untested/unresolved LocalisedText ID.
+    uint32_t donorManufacturerId = 0;
+    uint32_t donorRegionStringId = 0;
+    bool donorManufacturerFound = false;
+    if (!ReadU32(donor + 0x14, donorManufacturerId)) {
+        LOGF("[addon] abort: cannot read donor ManufacturerId");
+        return false;
+    }
+    for (uint32_t i = 0; i < manufacturerCount; ++i) {
+        const uintptr_t maker = oldManufacturers + static_cast<uintptr_t>(i) * kManufacturerSize;
+        uint32_t makerId = 0;
+        if (!ReadU32(maker + 0x00, makerId)) {
+            LOGF("[addon] abort: cannot read ManufacturerList ID at index %u", i);
+            return false;
+        }
+        if (makerId == donorManufacturerId) {
+            if (!ReadU32(maker + 0x08, donorRegionStringId) || !donorRegionStringId) {
+                LOGF("[addon] abort: donor manufacturer %08X has no valid region string ID",
+                     donorManufacturerId);
+                return false;
+            }
+            donorManufacturerFound = true;
+            break;
+        }
+    }
+    if (!donorManufacturerFound) {
+        LOGF("[addon] abort: donor ManufacturerId %08X is absent from ManufacturerList",
+             donorManufacturerId);
+        return false;
+    }
+
     uint32_t* newManufacturerRecord = reinterpret_cast<uint32_t*>(
         reinterpret_cast<uint8_t*>(newManufacturers) + oldManufacturerBytes);
     const uint32_t manufacturerRecord[kManufacturerSize / sizeof(uint32_t)] = {
-        kAddonTestManufacturerId, kAddonManufacturerNameStringId, 0, 0, 0
+        kAddonTestManufacturerId, kAddonManufacturerNameStringId, donorRegionStringId, 0, 0
     };
     std::memcpy(newManufacturerRecord, manufacturerRecord, sizeof(manufacturerRecord));
 
-    LOGF("[addon][manufacturer] ADDON test manufacturer prepared id=%08X nameStringId=%u oldCount=%u newCount=%u array=%p",
-         kAddonTestManufacturerId, kAddonManufacturerNameStringId,
-         manufacturerCount, newManufacturerCount, newManufacturers);
+    LOGF("[addon][manufacturer] ADDON test manufacturer prepared id=%08X nameStringId=%u regionStringId=%u donorMaker=%08X oldCount=%u newCount=%u array=%p",
+         kAddonTestManufacturerId, kAddonManufacturerNameStringId, donorRegionStringId,
+         donorManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
     LOGF("[addon] ADDON test vehicle metadata prepared id=%u nameStringId=%u descriptionStringId=%u manufacturer=%08X",
          kAddonTestVehicleId, kAddonVehicleNameStringId,
          kAddonVehicleDescriptionStringId, kAddonTestManufacturerId);
