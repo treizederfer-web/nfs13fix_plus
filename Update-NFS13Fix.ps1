@@ -6,35 +6,109 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function ConvertTo-WindowsCommandLineArgument {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Argument)
+
+    # Quote one argument using the Windows CRT command-line escaping rules.
+    if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') {
+        return $Argument
+    }
+
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashes = 0
+
+    foreach ($character in $Argument.ToCharArray()) {
+        if ($character -eq [char]92) {
+            $backslashes++
+            continue
+        }
+
+        if ($character -eq '"') {
+            if ($backslashes -gt 0) {
+                [void]$builder.Append([string]::new([char]92, (2 * $backslashes + 1)))
+            }
+            else {
+                [void]$builder.Append([char]92)
+            }
+            [void]$builder.Append('"')
+        }
+        else {
+            if ($backslashes -gt 0) {
+                [void]$builder.Append([string]::new([char]92, $backslashes))
+            }
+            [void]$builder.Append($character)
+        }
+        $backslashes = 0
+    }
+
+    if ($backslashes -gt 0) {
+        [void]$builder.Append([string]::new([char]92, (2 * $backslashes)))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-GitProcess {
+    param([Parameter(Mandatory = $true)][string[]]$GitArgs)
+
+    # Do not invoke git with PowerShell's native-command pipeline: depending on
+    # the PowerShell version, stderr records can become terminating errors under
+    # ErrorActionPreference=Stop even when git exits successfully.
+    $gitCommand = Get-Command git -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $gitCommand.Source
+    $startInfo.WorkingDirectory = $RepoPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $quotedArgs = foreach ($argument in $GitArgs) {
+        ConvertTo-WindowsCommandLineArgument -Argument ([string]$argument)
+    }
+    $startInfo.Arguments = $quotedArgs -join ' '
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) {
+            throw 'Could not start git.exe.'
+        }
+
+        # Read both redirected streams asynchronously to avoid pipe deadlocks.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Output = $stdout.Trim()
+            Error = $stderr.Trim()
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Invoke-Git {
     param([Parameter(Mandatory = $true)][string[]]$GitArgs)
 
-    # Git writes normal fetch/push-style status messages to stderr even when it
-    # succeeds. Capture stderr separately so PowerShell does not turn it into a
-    # NativeCommandError when ErrorActionPreference is Stop.
-    $stderrFile = [System.IO.Path]::GetTempFileName()
-    try {
-        $output = & git -C $RepoPath @GitArgs 2> $stderrFile
-        $exitCode = $LASTEXITCODE
-        $stderr = ''
-        if (Test-Path -LiteralPath $stderrFile) {
-            $stderr = [System.IO.File]::ReadAllText($stderrFile).Trim()
-        }
-
-        if ($exitCode -ne 0) {
-            $rendered = $GitArgs -join ' '
-            $details = (@($output) + @($stderr) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) -join ' | '
-            throw ('git {0} failed (exit {1}): {2}' -f $rendered, $exitCode, $details)
-        }
-
-        if ($stderr) {
-            Write-Verbose $stderr
-        }
-        return (($output | Out-String).Trim())
+    $result = Invoke-GitProcess -GitArgs $GitArgs
+    if ($result.ExitCode -ne 0) {
+        $rendered = $GitArgs -join ' '
+        $details = (@($result.Output, $result.Error) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) -join ' | '
+        throw ('git {0} failed (exit {1}): {2}' -f $rendered, $result.ExitCode, $details)
     }
-    finally {
-        Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+
+    if ($result.Error) {
+        Write-Verbose $result.Error
     }
+    return $result.Output
 }
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -52,15 +126,16 @@ if ($origin -notmatch 'github\.com[:/]treizederfer-web/nfs13fix_plus(?:\.git)?$'
 
 # Refuse changes to tracked files, but allow unrelated untracked research scripts,
 # dumps and archives to remain in the working tree.
-$trackedDiff = & git -C $RepoPath diff --quiet HEAD --
-$trackedDiffExit = $LASTEXITCODE
+$trackedDiff = Invoke-GitProcess -GitArgs @('diff', '--quiet', 'HEAD', '--')
+$trackedDiffExit = $trackedDiff.ExitCode
 if ($trackedDiffExit -eq 1) {
     $trackedStatus = Invoke-Git -GitArgs @('status', '--short', '--untracked-files=no')
     Write-Host $trackedStatus -ForegroundColor Yellow
     throw 'Tracked local changes detected. Commit or stash them before updating; tracked work will not be overwritten.'
 }
 if ($trackedDiffExit -ne 0) {
-    throw ('git diff failed with exit code {0}.' -f $trackedDiffExit)
+    $details = $trackedDiff.Error
+    throw ('git diff failed with exit code {0}: {1}' -f $trackedDiffExit, $details)
 }
 
 $untrackedText = Invoke-Git -GitArgs @('ls-files', '--others', '--exclude-standard')
