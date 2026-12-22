@@ -103,10 +103,23 @@ const std::wstring* Lookup(const wchar_t* path, DWORD access, DWORD disposition)
     return FindOverride(key);
 }
 
+void LogAddonTestOverride(const wchar_t* requestedPath, const std::wstring* replacement)
+{
+    if (!requestedPath || !replacement)
+        return;
+
+    const std::wstring key = pathkey::Make(requestedPath, g_gameDir);
+    if (key.find(L"ui\\language\\") != std::wstring::npos ||
+        key.find(L"veh_2000000001_") != std::wstring::npos) {
+        LOGF("[mods][addon-test] %ls -> %ls", requestedPath, replacement->c_str());
+    }
+}
+
 HANDLE WINAPI HookedCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                 DWORD disposition, DWORD flags, HANDLE tmpl)
 {
     const std::wstring* to = Lookup(name, access, disposition);
+    LogAddonTestOverride(name, to);
     return g_realW(to ? to->c_str() : name, access, share, sa, disposition, flags, tmpl);
 }
 
@@ -116,8 +129,10 @@ HANDLE WINAPI HookedCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURI
     wchar_t wide[MAX_PATH * 2];
     if (name && MultiByteToWideChar(CP_ACP, 0, name, -1, wide, ARRAYSIZE(wide)) > 0) {
         // an override path may not survive a round trip through the ansi code page
-        if (const std::wstring* to = Lookup(wide, access, disposition))
+        if (const std::wstring* to = Lookup(wide, access, disposition)) {
+            LogAddonTestOverride(wide, to);
             return g_realW(to->c_str(), access, share, sa, disposition, flags, tmpl);
+        }
     }
     return g_realA(name, access, share, sa, disposition, flags, tmpl);
 }
