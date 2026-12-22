@@ -139,12 +139,14 @@ void TraceCall(const char* routine, UpdateFn original, void* self,
 
 UpdateFn WaitForOriginal(std::atomic<UpdateFn>& slot)
 {
-    for (unsigned spin = 0; spin < 10000; ++spin) {
+    // A hook can be reached in the few instructions between the detour being
+    // installed and LM_HookCode returning its trampoline to the installer thread.
+    // Yield until that thread publishes the original; never skip the game routine.
+    for (;;) {
         if (const UpdateFn original = slot.load(std::memory_order_acquire))
             return original;
-        YieldProcessor();
+        SwitchToThread();
     }
-    return slot.load(std::memory_order_acquire);
 }
 
 void __fastcall HookUpdaterA(void* self, void*)
