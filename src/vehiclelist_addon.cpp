@@ -114,6 +114,14 @@ bool ReadU8(uintptr_t address, uint8_t& value)
     return true;
 }
 
+bool ReadU16(uintptr_t address, uint16_t& value)
+{
+    if (!ReadableRange(address, sizeof(value)))
+        return false;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+    return true;
+}
+
 bool ReadPointer(uintptr_t address, uintptr_t& value)
 {
     uint32_t raw = 0;
@@ -121,6 +129,105 @@ bool ReadPointer(uintptr_t address, uintptr_t& value)
         return false;
     value = static_cast<uintptr_t>(raw);
     return value != 0;
+}
+
+void LogManufacturerResourceComponentCandidates(uintptr_t object,
+                                                 uint32_t selectedKey,
+                                                 uint32_t hit)
+{
+    uint32_t resourceBase32 = 0;
+    uint32_t resourceOffset = 0;
+    uint32_t resourceChunk32 = 0;
+    uint32_t entryArray32 = 0;
+    uint16_t entryCount = 0;
+
+    if (!ReadU32(object + 0x11C, resourceBase32) || !resourceBase32 ||
+        !ReadU32(object + 0x120, resourceOffset) ||
+        !ReadU32(static_cast<uintptr_t>(resourceBase32) + 0x28, resourceChunk32) ||
+        !resourceChunk32) {
+        LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X readable=0 reason=header",
+             hit, selectedKey);
+        return;
+    }
+
+    const uintptr_t resourceChunk = static_cast<uintptr_t>(resourceChunk32);
+    if (resourceChunk > std::numeric_limits<uintptr_t>::max() - resourceOffset - 0x18 ||
+        !ReadU16(resourceChunk + resourceOffset + 0x14, entryCount) ||
+        !ReadU32(resourceChunk + resourceOffset + 0x10, entryArray32) ||
+        !entryArray32) {
+        LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X readable=0 reason=entries",
+             hit, selectedKey);
+        return;
+    }
+
+    const uint32_t scanCount = entryCount > 128 ? 128 : entryCount;
+    uint32_t readableCount = 0;
+    uint32_t unreadableCount = 0;
+    uint32_t markerCount = 0;
+    LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X entryCount=%u scanCount=%u resource=%08X tableOffset=%08X chunk=%08X entries=%08X keyArray=%08X",
+         hit, selectedKey, static_cast<unsigned>(entryCount), scanCount,
+         resourceBase32, resourceOffset, resourceChunk32, entryArray32,
+         static_cast<uint32_t>(object + 0x134));
+
+    for (uint32_t i = 0; i < scanCount; ++i) {
+        uint32_t candidateKey = 0;
+        uint32_t entry32 = 0;
+        if (!ReadU32(object + 0x134 + i * sizeof(uint32_t), candidateKey) ||
+            !ReadU32(static_cast<uintptr_t>(entryArray32) + i * sizeof(uint32_t), entry32) ||
+            !entry32) {
+            ++unreadableCount;
+            continue;
+        }
+
+        const uintptr_t entry = static_cast<uintptr_t>(entry32);
+        uint32_t componentBase32 = 0;
+        uint32_t componentOffset = 0;
+        if (!ReadU32(entry + 0x28, componentBase32) ||
+            !ReadU32(entry + 0x04, componentOffset) ||
+            !componentBase32 ||
+            static_cast<uintptr_t>(componentBase32) >
+                std::numeric_limits<uintptr_t>::max() - componentOffset) {
+            ++unreadableCount;
+            continue;
+        }
+
+        uintptr_t node = static_cast<uintptr_t>(componentBase32) + componentOffset;
+        const uintptr_t root = node;
+        uint32_t nodeCount = 0;
+        uint32_t nodeTypes[8]{};
+        bool hasExpectedComponent = false;
+        bool nodeReadFailed = false;
+        for (; node && nodeCount < 32; ++nodeCount) {
+            uint32_t next = 0;
+            uint32_t nodeType = 0;
+            if (!ReadU32(node + 0x04, next) || !ReadU32(node + 0x14, nodeType)) {
+                nodeReadFailed = true;
+                break;
+            }
+            if (nodeCount < 8)
+                nodeTypes[nodeCount] = nodeType;
+            if (nodeType == 0x00045D55)
+                hasExpectedComponent = true;
+            node = static_cast<uintptr_t>(next);
+        }
+
+        ++readableCount;
+        if (hasExpectedComponent)
+            ++markerCount;
+
+        if (candidateKey == selectedKey || hasExpectedComponent) {
+            LOGF("[addon][manufacturer-resource-candidate] hit=%u index=%u key=%08X entry=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+                 hit, i, candidateKey, entry32, static_cast<uint32_t>(root),
+                 nodeCount, hasExpectedComponent ? 1u : 0u,
+                 node ? 1u : 0u, nodeReadFailed ? 1u : 0u,
+                 nodeTypes[0], nodeTypes[1], nodeTypes[2], nodeTypes[3],
+                 nodeTypes[4], nodeTypes[5], nodeTypes[6], nodeTypes[7]);
+        }
+    }
+
+    LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u entriesWith45D55=%u truncated=%u",
+         hit, scanCount, readableCount, unreadableCount, markerCount,
+         entryCount > scanCount ? 1u : 0u);
 }
 
 bool IsValidReadArray(uintptr_t address, uint32_t count, uint32_t stride)
@@ -1581,6 +1688,11 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     ReadU32(object + 0xF4, f4Before);
     ReadU32(object + 0xF8, f8Before);
 
+    // Enumerate this state's resource map once per early initialization so we can
+    // identify any sibling resource entry that carries the required 0x45D55 component.
+    if (hit <= 8)
+        LogManufacturerResourceComponentCandidates(object, key, hit);
+
     if (hit <= 128) {
         LOGF("[addon][manufacturer-state-init] phase=before hit=%u self=%p key=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
              hit, self, key, e4Before, dcBefore, static_cast<unsigned>(e8Before),
@@ -1660,6 +1772,8 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     uint8_t initializeFlag = 0, stateE8Before = 0, stateE9Before = 0;
     uint32_t stateObject = 0;
+    uint32_t contextIndex = 0;
+    ReadU32(object, contextIndex);
     ReadU8(object + 0x2E7F, initializeFlag);
     ReadU32(object + 0x04, stateObject);
     if (stateObject) {
@@ -1668,8 +1782,8 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
     }
 
     if (hit <= 96) {
-        LOGF("[addon][manufacturer-context] phase=before hit=%u self=%p key=%08X init2E7F=%u state=%08X stateE8=%u stateE9=%u caller=%08X",
-             hit, self, key, static_cast<unsigned>(initializeFlag), stateObject,
+        LOGF("[addon][manufacturer-context] phase=before hit=%u self=%p contextIndex=%08X key=%08X init2E7F=%u state=%08X stateE8=%u stateE9=%u caller=%08X",
+             hit, self, contextIndex, key, static_cast<unsigned>(initializeFlag), stateObject,
              static_cast<unsigned>(stateE8Before), static_cast<unsigned>(stateE9Before),
              static_cast<uint32_t>(caller));
     }
@@ -1682,8 +1796,8 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
         ReadU8(static_cast<uintptr_t>(stateObject) + 0xE9, stateE9After);
     }
     if (hit <= 96) {
-        LOGF("[addon][manufacturer-context] phase=after hit=%u self=%p key=%08X state=%08X stateE8=%u stateE9=%u result=%08X caller=%08X",
-             hit, self, key, stateObject, static_cast<unsigned>(stateE8After),
+        LOGF("[addon][manufacturer-context] phase=after hit=%u self=%p contextIndex=%08X key=%08X state=%08X stateE8=%u stateE9=%u result=%08X caller=%08X",
+             hit, self, contextIndex, key, stateObject, static_cast<unsigned>(stateE8After),
              static_cast<unsigned>(stateE9After), static_cast<uint32_t>(result),
              static_cast<uint32_t>(caller));
     }
