@@ -280,6 +280,56 @@ bool ValidateExistingLayout(
 }
 
 
+
+std::atomic<bool> g_vehicleStatsDumped{false};
+
+// Dump the complete tail of the cloned donor entry so we can identify the
+// three UI-performance fractions and their representation before editing them.
+// No values are changed here.
+void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count)
+{
+    if (g_vehicleStatsDumped.exchange(true, std::memory_order_acq_rel))
+        return;
+    if (!entries || donorIndex >= count)
+        return;
+
+    const uintptr_t entry = entries + static_cast<uintptr_t>(donorIndex) * kEntrySize;
+    LOGF("[addon][stats] donor id-index=%u entry=%p", donorIndex,
+         reinterpret_cast<void*>(entry));
+
+    for (uintptr_t offset = 0x34; offset <= 0x6C; offset += 4) {
+        uint32_t raw = 0;
+        if (!ReadU32(entry + offset, raw)) {
+            LOGF("[addon][stats] +%02X unreadable", static_cast<unsigned>(offset));
+            continue;
+        }
+        float asFloat = 0.0f;
+        std::memcpy(&asFloat, &raw, sizeof(asFloat));
+        LOGF("[addon][stats] +%02X raw=%08X float=%g signed=%d",
+             static_cast<unsigned>(offset), raw, static_cast<double>(asFloat),
+             static_cast<int32_t>(raw));
+    }
+
+    uint8_t bytes[0x70]{};
+    if (ReadableRange(entry, sizeof(bytes))) {
+        std::memcpy(bytes, reinterpret_cast<const void*>(entry), sizeof(bytes));
+        char line[3 * 16 + 1]{};
+        for (uintptr_t offset = 0; offset < sizeof(bytes); offset += 16) {
+            size_t used = 0;
+            for (uintptr_t i = offset; i < offset + 16; ++i) {
+                const int n = std::snprintf(line + used, sizeof(line) - used,
+                                            "%02X%s", bytes[i],
+                                            (i + 1 < offset + 16) ? " " : "");
+                if (n <= 0)
+                    break;
+                used += static_cast<size_t>(n);
+            }
+            LOGF("[addon][stats] entry+%02X %s",
+                 static_cast<unsigned>(offset), line);
+        }
+    }
+}
+
 std::atomic<bool> g_metadataDumped{false};
 
 // Read-only probe. The resource header reports the manufacturer count and array
@@ -598,6 +648,7 @@ bool Ensure(void* vehicleManager)
 
     if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
         DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
+    DumpVehicleListStats(oldEntries, donorIndex, entryCount);
 
     const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     DumpRuntimeVehicleListFieldReferences(imageBase);
