@@ -336,7 +336,8 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
     // These offsets come from the VehicleListEntry field registration table.
     // The following live code-window dump captures the registrations themselves
     // so the field types/sizes can be checked against this runtime build.
-    logFloatField(0x38, "TopSpeed");
+    logFloatField(0x38, "TopSpeed_registered");
+    logFloatField(0x3C, "Speed_0x3C_runtime_candidate");
     logFloatField(0x40, "Acceleration");
     logFloatField(0x44, "Power");
     logU16Field(0x68, "Tier");
