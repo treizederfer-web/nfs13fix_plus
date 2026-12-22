@@ -31,11 +31,21 @@ if ($origin -notmatch 'github\.com[:/]treizederfer-web/nfs13fix_plus(?:\.git)?$'
     throw ('The origin remote does not point to treizederfer-web/nfs13fix_plus: {0}' -f $origin)
 }
 
-$status = Invoke-Git -GitArgs @('status', '--porcelain')
-if ($status) {
-    Write-Host $status -ForegroundColor Yellow
-    throw 'Local changes detected. Commit or stash them before updating; this script will not overwrite local work.'
+# Refuse changes to tracked files, but allow unrelated untracked research scripts,
+# dumps and archives to remain in the working tree.
+$trackedDiff = & git -C $RepoPath diff --quiet HEAD --
+$trackedDiffExit = $LASTEXITCODE
+if ($trackedDiffExit -eq 1) {
+    $trackedStatus = Invoke-Git -GitArgs @('status', '--short', '--untracked-files=no')
+    Write-Host $trackedStatus -ForegroundColor Yellow
+    throw 'Tracked local changes detected. Commit or stash them before updating; tracked work will not be overwritten.'
 }
+if ($trackedDiffExit -ne 0) {
+    throw ('git diff failed with exit code {0}.' -f $trackedDiffExit)
+}
+
+$untrackedText = Invoke-Git -GitArgs @('ls-files', '--others', '--exclude-standard')
+$untrackedPaths = @($untrackedText -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
 Write-Host ('Repository: {0}' -f $repoRoot) -ForegroundColor Cyan
 Write-Host ('Remote:     {0}' -f $origin) -ForegroundColor Cyan
@@ -53,6 +63,37 @@ $head = Invoke-Git -GitArgs @('rev-parse', 'HEAD')
 $base = Invoke-Git -GitArgs @('merge-base', 'HEAD', $remoteName)
 if ($base -ne $head) {
     throw 'Local branch has commits not present on origin or has diverged. This updater only performs safe fast-forward updates.'
+}
+
+# Only stop for an untracked path if an incoming tracked path would occupy the
+# same path, or a parent/child path that cannot coexist in the filesystem.
+$incomingText = Invoke-Git -GitArgs @('diff', '--name-only', 'HEAD', $remoteName)
+$incomingPaths = @($incomingText -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$conflicts = @()
+
+foreach ($localPath in $untrackedPaths) {
+    $localNormalized = $localPath.Replace('\', '/').TrimEnd('/')
+    foreach ($incomingPath in $incomingPaths) {
+        $incomingNormalized = $incomingPath.Replace('\', '/').TrimEnd('/')
+        if (
+            [string]::Equals($localNormalized, $incomingNormalized, [StringComparison]::OrdinalIgnoreCase) -or
+            $incomingNormalized.StartsWith($localNormalized + '/', [StringComparison]::OrdinalIgnoreCase) -or
+            $localNormalized.StartsWith($incomingNormalized + '/', [StringComparison]::OrdinalIgnoreCase)
+        ) {
+            $conflicts += $localPath
+            break
+        }
+    }
+}
+
+if ($conflicts.Count -gt 0) {
+    Write-Host 'These untracked files conflict with incoming repository paths:' -ForegroundColor Yellow
+    $conflicts | Sort-Object -Unique | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor Yellow }
+    throw 'Move or rename only the conflicting files above, then run the updater again. No local files were deleted.'
+}
+
+if ($untrackedPaths.Count -gt 0) {
+    Write-Host ('Preserving {0} unrelated untracked file(s).' -f $untrackedPaths.Count) -ForegroundColor DarkCyan
 }
 
 Invoke-Git -GitArgs @('merge', '--ff-only', $remoteName) | Out-Null
