@@ -163,16 +163,17 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         return;
     }
 
-    // sub_2EF6D0 uses the direct list at entry+0x28 for state+0xE8.
-    // sub_2E64F0 checks a second list using *( *(DWORD*)entry + 0x28 ).
-    // Trace both independently; their component presence is not interchangeable.
+    // This reproduces sub_2EF6D0 exactly:
+    // entryObject = *(DWORD *)(chunk + resourceOffset)
+    // componentRoot = *(DWORD *)(entryObject + 0x28)
+    //               + *(DWORD *)(chunk + resourceOffset + 4)
+    // This is the list passed to sub_6C44C0 when state+0xE8 is initialized.
     const uint32_t scanCount = entryCount;
     uint32_t readableCount = 0;
     uint32_t unreadableCount = 0;
-    uint32_t directMarkerCount = 0;
-    uint32_t indirectMarkerCount = 0;
-    uint32_t directUnreadableCount = 0;
-    uint32_t indirectUnreadableCount = 0;
+    uint32_t markerCount = 0;
+    uint32_t componentReadFailedCount = 0;
+    bool selectedFound = false;
 
     LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X entryCount=%u scanCount=%u resource=%08X tableOffset=%08X chunk=%08X entries=%08X keyArray=%08X",
          hit, selectedKey, static_cast<unsigned>(entryCount), scanCount,
@@ -191,102 +192,70 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
 
         ++readableCount;
         const uintptr_t entry = static_cast<uintptr_t>(entry32);
-        uint32_t entryKey18 = 0;
-        ReadU32(entry + 0x18, entryKey18);
-
-        auto traceChain = [](uintptr_t root,
-                             uint32_t& nodeCount,
-                             uint32_t* nodeTypes,
-                             bool& hasExpected,
-                             bool& readFailed,
-                             bool& truncated) {
-            uintptr_t node = root;
-            for (; node && nodeCount < 32; ++nodeCount) {
-                uint32_t next = 0;
-                uint32_t nodeType = 0;
-                if (!ReadU32(node + 0x04, next) || !ReadU32(node + 0x14, nodeType)) {
-                    readFailed = true;
-                    break;
-                }
-                if (nodeCount < 8)
-                    nodeTypes[nodeCount] = nodeType;
-                if (nodeType == 0x00045D55)
-                    hasExpected = true;
-                node = static_cast<uintptr_t>(next);
-            }
-            if (node && !readFailed)
-                truncated = true;
-        };
-
-        // Exact expression in sub_2EF6D0:
-        // ECX = *(DWORD *)(entry + 0x28) + *(DWORD *)(entry + 4)
-        uint32_t directBase32 = 0;
+        uintptr_t entryObject = 0;
+        uint32_t componentBase32 = 0;
         uint32_t componentOffset = 0;
-        bool directFieldsReadable =
-            ReadU32(entry + 0x28, directBase32) &&
+        uint32_t entryKey18 = 0;
+
+        const bool fieldsReadable =
+            ReadU32(entry + 0x18, entryKey18) &&
+            ReadPointer(entry, entryObject) &&
+            entryObject <= maxAddress - 0x28 &&
+            ReadU32(entryObject + 0x28, componentBase32) &&
             ReadU32(entry + 0x04, componentOffset) &&
-            static_cast<uintptr_t>(directBase32) <= maxAddress - componentOffset;
-        const uintptr_t directRoot = directFieldsReadable
-            ? static_cast<uintptr_t>(directBase32) + componentOffset : 0;
-        uint32_t directNodes = 0;
-        uint32_t directTypes[8]{};
-        bool directHas45D55 = false;
-        bool directReadFailed = false;
-        bool directTruncated = false;
-        if (directFieldsReadable && directRoot)
-            traceChain(directRoot, directNodes, directTypes,
-                       directHas45D55, directReadFailed, directTruncated);
-        else if (!directFieldsReadable)
-            directReadFailed = true;
+            static_cast<uintptr_t>(componentBase32) <= maxAddress - componentOffset;
 
-        if (directHas45D55)
-            ++directMarkerCount;
-        if (directReadFailed)
-            ++directUnreadableCount;
+        uintptr_t node = 0;
+        if (fieldsReadable)
+            node = static_cast<uintptr_t>(componentBase32) + componentOffset;
 
-        // Exact expression used by sub_2E64F0 for its separate component test:
-        // ECX = *(DWORD *)(*(DWORD *)entry + 0x28) + *(DWORD *)(entry + 4)
-        uintptr_t entryHeader = 0;
-        uint32_t indirectBase32 = 0;
-        bool indirectFieldsReadable =
-            ReadPointer(entry + 0x00, entryHeader) &&
-            entryHeader <= maxAddress - 0x28 &&
-            ReadU32(entryHeader + 0x28, indirectBase32) &&
-            ReadU32(entry + 0x04, componentOffset) &&
-            static_cast<uintptr_t>(indirectBase32) <= maxAddress - componentOffset;
-        const uintptr_t indirectRoot = indirectFieldsReadable
-            ? static_cast<uintptr_t>(indirectBase32) + componentOffset : 0;
-        uint32_t indirectNodes = 0;
-        uint32_t indirectTypes[8]{};
-        bool indirectHas45D55 = false;
-        bool indirectReadFailed = false;
-        bool indirectTruncated = false;
-        if (indirectFieldsReadable && indirectRoot)
-            traceChain(indirectRoot, indirectNodes, indirectTypes,
-                       indirectHas45D55, indirectReadFailed, indirectTruncated);
-        else if (!indirectFieldsReadable)
-            indirectReadFailed = true;
+        const uintptr_t root = node;
+        uint32_t nodeCount = 0;
+        uint32_t nodeTypes[8]{};
+        bool hasExpectedComponent = false;
+        bool nodeReadFailed = !fieldsReadable;
+        bool chainTruncated = false;
 
-        if (indirectHas45D55)
-            ++indirectMarkerCount;
-        if (indirectReadFailed)
-            ++indirectUnreadableCount;
+        for (; node && fieldsReadable && nodeCount < 32; ++nodeCount) {
+            uint32_t next = 0;
+            uint32_t nodeType = 0;
+            if (!ReadU32(node + 0x04, next) || !ReadU32(node + 0x14, nodeType)) {
+                nodeReadFailed = true;
+                break;
+            }
+            if (nodeCount < 8)
+                nodeTypes[nodeCount] = nodeType;
+            if (nodeType == 0x00045D55)
+                hasExpectedComponent = true;
+            node = static_cast<uintptr_t>(next);
+        }
+        if (node && !nodeReadFailed)
+            chainTruncated = true;
 
-        if (candidateKey == selectedKey || directHas45D55) {
-            LOGF("[addon][manufacturer-resource-direct] hit=%u index=%u mapKey=%08X entryKey18=%08X entry=%08X base=%08X offset=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
-                 hit, i, candidateKey, entryKey18, entry32,
-                 directBase32, componentOffset, static_cast<uint32_t>(directRoot),
-                 directNodes, directHas45D55 ? 1u : 0u,
-                 directTruncated ? 1u : 0u, directReadFailed ? 1u : 0u,
-                 directTypes[0], directTypes[1], directTypes[2], directTypes[3],
-                 directTypes[4], directTypes[5], directTypes[6], directTypes[7]);
+        if (nodeReadFailed)
+            ++componentReadFailedCount;
+        if (hasExpectedComponent)
+            ++markerCount;
+
+        const bool isSelected = candidateKey == selectedKey;
+        if (isSelected)
+            selectedFound = true;
+
+        // Always print the selected resource entry, even when it lacks 0x45D55.
+        if (isSelected || hasExpectedComponent) {
+            LOGF("[addon][manufacturer-state-component] hit=%u index=%u selected=%u mapKey=%08X entryKey18=%08X entry=%08X entryObject=%08X componentBase=%08X componentOffset=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+                 hit, i, isSelected ? 1u : 0u, candidateKey, entryKey18, entry32,
+                 static_cast<uint32_t>(entryObject), componentBase32, componentOffset,
+                 static_cast<uint32_t>(root), nodeCount, hasExpectedComponent ? 1u : 0u,
+                 chainTruncated ? 1u : 0u, nodeReadFailed ? 1u : 0u,
+                 nodeTypes[0], nodeTypes[1], nodeTypes[2], nodeTypes[3],
+                 nodeTypes[4], nodeTypes[5], nodeTypes[6], nodeTypes[7]);
         }
     }
 
-    LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u direct45D55=%u directReadFailed=%u indirect45D55=%u indirectReadFailed=%u truncated=%u",
-         hit, scanCount, readableCount, unreadableCount,
-         directMarkerCount, directUnreadableCount,
-         indirectMarkerCount, indirectUnreadableCount,
+    LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u stateComponent45D55=%u componentReadFailed=%u selectedFound=%u truncated=%u",
+         hit, scanCount, readableCount, unreadableCount, markerCount,
+         componentReadFailedCount, selectedFound ? 1u : 0u,
          entryCount > scanCount ? 1u : 0u);
 }
 
