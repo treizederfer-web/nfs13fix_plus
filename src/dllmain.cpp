@@ -12,6 +12,7 @@
 #include "upscaling.h"
 #include "volume.h"
 #include "vehiclelist_addon.h"
+#include "rollout_trace.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
@@ -26,6 +27,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
             modloader::Init();
             vehiclelist_addon::Init();
         }
+        if (cfg.rolloutTrace && cfg.log)
+            rollout_trace::Init();
         if (cfg.borderless)
             borderless::Init();
         if (cfg.sdlInput)
