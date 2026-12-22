@@ -1553,8 +1553,7 @@ bool LogManufacturerGroupRefresh(const char* kind, const char* phase,
             }
 
             if (siblingStateObject &&
-                ReadableRange(static_cast<uintptr_t>(siblingStateObject) + 0xE9,
-                              sizeof(siblingStateFlagE9))) {
+                ReadableRange(static_cast<uintptr_t>(siblingStateObject) + 0xE8, 2)) {
                 const uintptr_t sibling = static_cast<uintptr_t>(siblingStateObject);
                 std::memcpy(&siblingStateFlag,
                             reinterpret_cast<const void*>(sibling + 0xE8),
