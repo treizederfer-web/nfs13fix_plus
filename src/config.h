@@ -16,6 +16,7 @@ struct Settings {
     int sharpness = 0;      // fsr sharpening, percent
     int dlssPreset = 0;     // ngx render preset hint, 0 = the dlss default
     bool log = false;       // NFS13Fix.log and NFS13Upscaler.log
+    bool rolloutTrace = false; // diagnostic RolloutManager availability-mask hooks
 };
 
 const Settings& Load(HMODULE self);
