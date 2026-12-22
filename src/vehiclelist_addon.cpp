@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <atomic>
 #include <mutex>
 #include <limits>
