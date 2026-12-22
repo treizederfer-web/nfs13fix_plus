@@ -362,6 +362,41 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
                  static_cast<unsigned>(offset), line);
         }
     }
+
+    // One concise row per vanilla vehicle. This lets us establish the ranges
+    // and determine whether the candidate performance fields are normalized,
+    // absolute values, or a mixture before enabling any addon overrides.
+    for (uint32_t i = 0; i < count; ++i) {
+        const uintptr_t row = entries + static_cast<uintptr_t>(i) * kEntrySize;
+        uint32_t id = 0, manufacturer = 0;
+        uint32_t rawTop38 = 0, rawSpeed3C = 0, rawAccel40 = 0, rawPower44 = 0;
+        uint16_t tier = 0, powerRpm = 0, year = 0;
+        if (!ReadU32(row + 0x00, id) ||
+            !ReadU32(row + 0x14, manufacturer) ||
+            !ReadU32(row + 0x38, rawTop38) ||
+            !ReadU32(row + 0x3C, rawSpeed3C) ||
+            !ReadU32(row + 0x40, rawAccel40) ||
+            !ReadU32(row + 0x44, rawPower44) ||
+            !ReadableRange(row + 0x68, 8)) {
+            LOGF("[addon][stats][row] index=%u unreadable", i);
+            continue;
+        }
+        std::memcpy(&tier, reinterpret_cast<const void*>(row + 0x68), sizeof(tier));
+        std::memcpy(&powerRpm, reinterpret_cast<const void*>(row + 0x6A), sizeof(powerRpm));
+        std::memcpy(&year, reinterpret_cast<const void*>(row + 0x6C), sizeof(year));
+        float top38 = 0.0f, speed3C = 0.0f, accel40 = 0.0f, power44 = 0.0f;
+        std::memcpy(&top38, &rawTop38, sizeof(top38));
+        std::memcpy(&speed3C, &rawSpeed3C, sizeof(speed3C));
+        std::memcpy(&accel40, &rawAccel40, sizeof(accel40));
+        std::memcpy(&power44, &rawPower44, sizeof(power44));
+        LOGF("[addon][stats][row] index=%u id=%u manufacturer=%08X top38=%g(0x%08X) speed3C=%g(0x%08X) accel40=%g(0x%08X) power44=%g(0x%08X) tier=%u powerRPM=%u year=%u",
+             i, id, manufacturer,
+             static_cast<double>(top38), rawTop38,
+             static_cast<double>(speed3C), rawSpeed3C,
+             static_cast<double>(accel40), rawAccel40,
+             static_cast<double>(power44), rawPower44,
+             tier, powerRpm, year);
+    }
 }
 
 std::atomic<bool> g_metadataDumped{false};
