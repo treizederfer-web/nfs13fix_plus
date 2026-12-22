@@ -1011,6 +1011,14 @@ constexpr uintptr_t kManufacturerFindIndexByIdRva = 0x0002ABF0; // IDA VA 0x0042
 const char kManufacturerFindIndexByIdSignature[] =
     "8B 51 04 33 C0 56 85 D2 7E 12 8B 09 8B 74 24 08 39 31 74 0B 40 83 C1 14 3B C2 7C F4 83 C8 FF 5E C2 04 00";
 
+constexpr uintptr_t kVehicleFindIndexByIdRva = 0x0002E110; // runtime VA 0x0042E110
+const char kVehicleFindIndexByIdSignature[] =
+    "51 8B 81 00 01 00 00 8B 14 C1 53 56 8B B1 04 01 00 00 57 8B B9 08 21 00 00 8D 1C C1 8B 42 28 8B 53 04 03 FE 6B FF 70 03 7C 10 0C";
+constexpr uintptr_t kVehicleFindEntryByIdRva = 0x0002E1B0; // runtime VA 0x0042E1B0
+const char kVehicleFindEntryByIdSignature[] =
+    "51 8B 81 00 01 00 00 8D 14 C1 8B 81 04 01 00 00 53 8B 5A 04 56 8B 32 57 8B 7E 28 8B B1 08 21 00 00 03 F0 6B C0 70 6B F6 70 03 74 1F 0C C6 44 24";
+
+
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
 
@@ -1020,6 +1028,12 @@ using ManufacturerFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t m
 ManufacturerFindIndexByIdFn g_manufacturerFindIndexById = nullptr;
 std::atomic<uint32_t> g_testManufacturerLookupHits{0};
 std::atomic<uint32_t> g_testManufacturerIndexHits{0};
+using VehicleFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t vehicleId);
+VehicleFindIndexByIdFn g_vehicleFindIndexById = nullptr;
+using VehicleFindEntryByIdFn = void* (__thiscall*)(void* self, uint32_t vehicleId);
+VehicleFindEntryByIdFn g_vehicleFindEntryById = nullptr;
+std::atomic<uint32_t> g_testVehicleIndexLookupHits{0};
+std::atomic<uint32_t> g_testVehicleEntryLookupHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1059,6 +1073,103 @@ int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
     }
     return result;
 }
+
+bool ResolveVehicleEntryForLookup(uintptr_t list, int32_t index,
+                                  uintptr_t& entry, uint32_t& descriptorIndex,
+                                  uint32_t& localIndex)
+{
+    entry = 0;
+    descriptorIndex = UINT32_MAX;
+    localIndex = UINT32_MAX;
+    if (!list || index < 0 || static_cast<uint32_t>(index) >= kMaxMappings)
+        return false;
+
+    const uintptr_t mapping = list + kMappingTableOffset +
+        static_cast<uintptr_t>(index) * sizeof(MappingPair);
+    if (!ReadU32(mapping, descriptorIndex) ||
+        descriptorIndex >= kMaxDescriptors ||
+        !ReadU32(mapping + 4, localIndex))
+        return false;
+
+    const uintptr_t descriptor = list +
+        static_cast<uintptr_t>(descriptorIndex) * sizeof(MappingPair);
+    uint32_t sourceObject32 = 0;
+    uint32_t sourceOffset = 0;
+    if (!ReadU32(descriptor, sourceObject32) || !sourceObject32 ||
+        !ReadU32(descriptor + 4, sourceOffset))
+        return false;
+
+    uintptr_t resourceBase = 0;
+    if (!ReadPointer(static_cast<uintptr_t>(sourceObject32) + 0x28, resourceBase))
+        return false;
+    const uintptr_t header = resourceBase + sourceOffset;
+    uintptr_t entries = 0;
+    if (!ReadPointer(header + 0x0C, entries))
+        return false;
+
+    const uint64_t entryOffset = static_cast<uint64_t>(localIndex) * kEntrySize;
+    if (entryOffset > std::numeric_limits<uintptr_t>::max() - entries)
+        return false;
+    entry = entries + static_cast<uintptr_t>(entryOffset);
+    return ReadableRange(entry, kEntrySize);
+}
+
+void* __fastcall HookedVehicleFindEntryById(void* self, void* edx, uint32_t vehicleId)
+{
+    if (!g_vehicleFindEntryById)
+        return nullptr;
+
+    void* result = g_vehicleFindEntryById(self, vehicleId);
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_testVehicleEntryLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t mappingCount = 0, returnedId = 0, liveryRef = 0;
+        uint32_t nameStringId = 0, manufacturerId = 0;
+        ReadU32(reinterpret_cast<uintptr_t>(self) + kMappingCountOffset, mappingCount);
+        if (result) {
+            const uintptr_t entry = reinterpret_cast<uintptr_t>(result);
+            ReadU32(entry + 0x00, returnedId);
+            ReadU32(entry + 0x04, liveryRef);
+            ReadU32(entry + 0x08, nameStringId);
+            ReadU32(entry + 0x14, manufacturerId);
+        }
+        LOGF("[addon][vehicle-lookup] hit=%u list=%p mappingCount=%u requested=%u result=%p returnedId=%u liveryRef=%08X nameStringId=%u manufacturer=%08X",
+             hit, self, mappingCount, vehicleId, result, returnedId,
+             liveryRef, nameStringId, manufacturerId);
+    }
+    return result;
+}
+
+int32_t __fastcall HookedVehicleFindIndexById(void* self, void* edx, uint32_t vehicleId)
+{
+    if (!g_vehicleFindIndexById)
+        return -1;
+
+    const int32_t result = g_vehicleFindIndexById(self, vehicleId);
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_testVehicleIndexLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t mappingCount = 0, returnedId = 0, liveryRef = 0;
+        uint32_t nameStringId = 0, manufacturerId = 0;
+        uint32_t descriptorIndex = UINT32_MAX, localIndex = UINT32_MAX;
+        uintptr_t entry = 0;
+        ReadU32(reinterpret_cast<uintptr_t>(self) + kMappingCountOffset, mappingCount);
+        if (result >= 0 &&
+            ResolveVehicleEntryForLookup(reinterpret_cast<uintptr_t>(self), result,
+                                         entry, descriptorIndex, localIndex)) {
+            ReadU32(entry + 0x00, returnedId);
+            ReadU32(entry + 0x04, liveryRef);
+            ReadU32(entry + 0x08, nameStringId);
+            ReadU32(entry + 0x14, manufacturerId);
+        }
+        LOGF("[addon][vehicle-index] hit=%u list=%p mappingCount=%u requested=%u result=%d descriptor=%u local=%u entry=%p returnedId=%u liveryRef=%08X nameStringId=%u manufacturer=%08X",
+             hit, self, mappingCount, vehicleId, result, descriptorIndex,
+             localIndex, reinterpret_cast<void*>(entry), returnedId, liveryRef,
+             nameStringId, manufacturerId);
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1161,6 +1272,48 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] ManufacturerList FindIndexById signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerIndexTarget)));
+    }
+
+    const lm_address_t vehicleFindIndexTarget =
+        static_cast<lm_address_t>(module.base + kVehicleFindIndexByIdRva);
+    if (LM_SigScan(kVehicleFindIndexByIdSignature, vehicleFindIndexTarget, 64) == vehicleFindIndexTarget) {
+        lm_address_t vehicleFindIndexTrampoline = 0;
+        if (LM_HookCode(vehicleFindIndexTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleFindIndexById),
+                        &vehicleFindIndexTrampoline)) {
+            g_vehicleFindIndexById =
+                reinterpret_cast<VehicleFindIndexByIdFn>(vehicleFindIndexTrampoline);
+            LOGF("[addon] VehicleList FindVehicleIndexById hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindIndexTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindIndexTrampoline)));
+        } else {
+            LOGF("[addon] VehicleList FindVehicleIndexById hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindIndexTarget)));
+        }
+    } else {
+        LOGF("[addon] VehicleList FindVehicleIndexById signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindIndexTarget)));
+    }
+
+    const lm_address_t vehicleFindEntryTarget =
+        static_cast<lm_address_t>(module.base + kVehicleFindEntryByIdRva);
+    if (LM_SigScan(kVehicleFindEntryByIdSignature, vehicleFindEntryTarget, 64) == vehicleFindEntryTarget) {
+        lm_address_t vehicleFindEntryTrampoline = 0;
+        if (LM_HookCode(vehicleFindEntryTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleFindEntryById),
+                        &vehicleFindEntryTrampoline)) {
+            g_vehicleFindEntryById =
+                reinterpret_cast<VehicleFindEntryByIdFn>(vehicleFindEntryTrampoline);
+            LOGF("[addon] VehicleList FindVehicleEntryById hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindEntryTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindEntryTrampoline)));
+        } else {
+            LOGF("[addon] VehicleList FindVehicleEntryById hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindEntryTarget)));
+        }
+    } else {
+        LOGF("[addon] VehicleList FindVehicleEntryById signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindEntryTarget)));
     }
 
     lm_address_t trampoline = 0;
