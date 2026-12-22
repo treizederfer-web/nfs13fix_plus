@@ -1215,6 +1215,12 @@ constexpr uintptr_t kManufacturerContextUpdateRva = 0x00301CB0; // sub_300CB0
 const char kManufacturerContextUpdateSignature[] =
     "83 EC 20 53 56 8B F1 33 DB 57 38 9E 7F 2E 00 00 75 0D 8B 44 24 30 8B 4E 04 50 E8 ?? ?? ?? ?? 8B 06 8B 88 54 F4 02 00 8B 91 0C 4B 00 00 8B 88 CC F3 02 00 52 83 C1 58 E8 ?? ?? ?? ??";
 
+// Trace keys passed through sub_2E64F0, which selects an auxiliary resource
+// entry for the current vehicle/menu context.
+constexpr uintptr_t kManufacturerResourceSelectRva = 0x002E74F0; // sub_2E64F0
+const char kManufacturerResourceSelectSignature[] =
+    "8B 44 24 ? 56 8B F1 85 C0 89 86";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -1282,6 +1288,10 @@ std::atomic<uint32_t> g_manufacturerStateInitializeHits{0};
 
 using ManufacturerContextUpdateFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
+
+using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
+ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
+std::atomic<uint32_t> g_manufacturerResourceSelectHits{0};
 
 using ResourceComponentFindFn = char (__thiscall*)(void* self, const void* componentType);
 ResourceComponentFindFn g_resourceComponentFind = nullptr;
@@ -1892,6 +1902,49 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
     return result;
 }
 
+int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
+                                                  uint32_t key, uint32_t mode)
+{
+    if (!g_manufacturerResourceSelect)
+        return 0;
+
+    const int result = g_manufacturerResourceSelect(self, key, mode);
+    const uint32_t hit =
+        g_manufacturerResourceSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+
+    uint32_t storedKey = 0, selectedHeader = 0, selectedOffset = 0;
+    uint32_t resourceContext = 0;
+    ReadU32(object + 0x2CE4, storedKey);
+    ReadU32(object + 0x2D10, selectedHeader);
+    ReadU32(object + 0x2D14, selectedOffset);
+    ReadU32(object + 0x04, resourceContext);
+
+    // Emit the first calls and every new (context, key, caller, mode) combination.
+    // This keeps the log useful during menu transitions without dumping every frame.
+    static std::mutex logMutex;
+    static std::unordered_set<uint64_t> loggedSelections;
+    const uint64_t signature =
+        (static_cast<uint64_t>(object >> 4) * 0x9E3779B185EBCA87ull) ^
+        (static_cast<uint64_t>(key) << 17) ^
+        (static_cast<uint64_t>(mode) << 9) ^
+        static_cast<uint32_t>(caller);
+    bool shouldLog = hit <= 32;
+    if (!shouldLog) {
+        std::lock_guard<std::mutex> lock(logMutex);
+        if (loggedSelections.size() < 512)
+            shouldLog = loggedSelections.insert(signature).second;
+    }
+
+    if (shouldLog) {
+        LOGF("[addon][manufacturer-resource-select] hit=%u self=%p inputKey=%08X mode=%u storedKey=%08X result=%d selectedHeader=%08X selectedOffset=%08X resourceContext=%08X caller=%08X",
+             hit, self, key, mode, storedKey, result, selectedHeader,
+             selectedOffset, resourceContext, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -2252,6 +2305,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Manufacturer context-update signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTarget)));
+    }
+
+    const lm_address_t manufacturerResourceSelectTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerResourceSelectRva);
+    if (LM_SigScan(kManufacturerResourceSelectSignature,
+                   manufacturerResourceSelectTarget, 64) == manufacturerResourceSelectTarget) {
+        lm_address_t manufacturerResourceSelectTrampoline = 0;
+        if (LM_HookCode(manufacturerResourceSelectTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerResourceSelect),
+                        &manufacturerResourceSelectTrampoline)) {
+            g_manufacturerResourceSelect =
+                reinterpret_cast<ManufacturerResourceSelectFn>(manufacturerResourceSelectTrampoline);
+            LOGF("[addon] Manufacturer resource-select hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSelectTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSelectTrampoline)));
+        } else {
+            LOGF("[addon] Manufacturer resource-select hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSelectTarget)));
+        }
+    } else {
+        LOGF("[addon] Manufacturer resource-select signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSelectTarget)));
     }
 
     const lm_address_t resourceComponentFindTarget =
