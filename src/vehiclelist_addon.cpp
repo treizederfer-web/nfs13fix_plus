@@ -1025,6 +1025,10 @@ constexpr uintptr_t kVehicleFilterContainsVehicleIdRva = 0x00288F60;
 const char kVehicleFilterContainsVehicleIdSignature[] =
     "51 8B 41 04 8B 49 0C 56 8D 34 C8 C6 44 24 04 00 8B 54 24 04 52 8D 4C 24 10 51 56 50 E8 BF 12 01 00 83 C4 10 3B C6 5E 74 11 8B 10 3B 54 24 08 75 09 B8 01 00 00 00 59 C2 04 00";
 
+constexpr uintptr_t kVehicleFilterIsVehicleAvailableRva = 0x0028CC30;
+const char kVehicleFilterIsVehicleAvailableSignature[] =
+    "51 57 8B F9 80 7F 2C 00 74 16 8B 44 24 10 8B 4C 24 0C 50 51 8B CF E8 55 C3 FF FF 5F 59 C2 08 00 8B 47 04 8B 57 0C 53 56 8D 1C D0 C6 44 24 0C 00 8B 4C 24 0C 51 8D 54 24 18 52 53 50 E8 CF D5 00 00";
+
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
@@ -1045,6 +1049,10 @@ std::atomic<uint32_t> g_testVehicleEntryLookupHits{0};
 using VehicleFilterContainsFn = BOOL (__thiscall*)(void* self, uint32_t vehicleId);
 VehicleFilterContainsFn g_vehicleFilterContains = nullptr;
 std::atomic<uint32_t> g_testVehicleFilterHits{0};
+
+using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t vehicleId, uint32_t condition);
+VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
+std::atomic<uint32_t> g_testVehicleAvailableHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1191,20 +1199,61 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
         const uint32_t hit =
             g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t array = 0, count = 0, firstId = 0, lastId = 0;
+        uint32_t object08 = 0, object2C = 0, donorIndex = UINT32_MAX, donorMeta = 0;
         const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
         ReadU32(filter + 0x04, array);
+        ReadU32(filter + 0x08, object08);
         ReadU32(filter + 0x0C, count);
+        ReadU32(filter + 0x2C, object2C);
         if (array && count > 0 && count <= kMaxMappings) {
             ReadU32(array, firstId);
             ReadU32(static_cast<uintptr_t>(array) +
                     static_cast<uintptr_t>(count - 1) * 8, lastId);
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t candidateId = 0;
+                const uintptr_t record = static_cast<uintptr_t>(array) +
+                                         static_cast<uintptr_t>(i) * 8;
+                if (ReadU32(record, candidateId) && candidateId == kAddonTestDonorId) {
+                    donorIndex = i;
+                    ReadU32(record + 4, donorMeta);
+                    break;
+                }
+            }
         }
 
         const uintptr_t caller =
             reinterpret_cast<uintptr_t>(_ReturnAddress());
-        LOGF("[addon][vehicle-filter] hit=%u filter=%p requested=%u result=%d array=%08X count=%u firstId=%u lastId=%u caller=%08X",
+        // Diagnostic bypass: let only TEST CAR pass the ID allowlist so the next
+        // availability check and UI manufacturer-list construction can be observed.
+        LOGF("[addon][vehicle-filter] hit=%u filter=%p requested=%u original=%d forced=1 array=%08X count=%u firstId=%u lastId=%u object08=%08X object2C=%08X donorIndex=%u donorMeta=%08X caller=%08X",
              hit, self, vehicleId, static_cast<int>(result), array, count,
-             firstId, lastId, static_cast<uint32_t>(caller));
+             firstId, lastId, object08, object2C, donorIndex, donorMeta,
+             static_cast<uint32_t>(caller));
+        return TRUE;
+    }
+    return result;
+}
+
+uint8_t __fastcall HookedVehicleFilterIsAvailable(
+    void* self, void* edx, uint32_t vehicleId, uint32_t condition)
+{
+    if (!g_vehicleFilterIsAvailable)
+        return 0;
+
+    const uint8_t result = g_vehicleFilterIsAvailable(self, vehicleId, condition);
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_testVehicleAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t object2C = 0, array = 0, count = 0;
+        const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
+        ReadU32(filter + 0x04, array);
+        ReadU32(filter + 0x0C, count);
+        ReadU32(filter + 0x2C, object2C);
+        const uintptr_t caller =
+            reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][vehicle-available] hit=%u filter=%p requested=%u condition=%u result=%u array=%08X count=%u object2C=%08X caller=%08X",
+             hit, self, vehicleId, condition, static_cast<unsigned>(result),
+             array, count, object2C, static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -1375,6 +1424,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] VehicleFilter ContainsVehicleId signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTarget)));
+    }
+
+    const lm_address_t vehicleFilterAvailableTarget =
+        static_cast<lm_address_t>(module.base + kVehicleFilterIsVehicleAvailableRva);
+    if (LM_SigScan(kVehicleFilterIsVehicleAvailableSignature,
+                   vehicleFilterAvailableTarget, 64) == vehicleFilterAvailableTarget) {
+        lm_address_t vehicleFilterAvailableTrampoline = 0;
+        if (LM_HookCode(vehicleFilterAvailableTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleFilterIsAvailable),
+                        &vehicleFilterAvailableTrampoline)) {
+            g_vehicleFilterIsAvailable =
+                reinterpret_cast<VehicleFilterIsAvailableFn>(vehicleFilterAvailableTrampoline);
+            LOGF("[addon] VehicleFilter IsVehicleAvailable hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTrampoline)));
+        } else {
+            LOGF("[addon] VehicleFilter IsVehicleAvailable hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)));
+        }
+    } else {
+        LOGF("[addon] VehicleFilter IsVehicleAvailable signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)));
     }
 
     lm_address_t trampoline = 0;
