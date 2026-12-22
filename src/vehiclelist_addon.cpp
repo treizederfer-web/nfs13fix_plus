@@ -1021,7 +1021,7 @@ const char kVehicleFindEntryByIdSignature[] =
 
 // Runtime VehicleFilter allowlist used by the menu builders at 0x00689060.
 // This is distinct from the main VehicleList table and stores sorted 8-byte ID records.
-constexpr uintptr_t kVehicleFilterContainsVehicleIdRva = 0x00289060;
+constexpr uintptr_t kVehicleFilterContainsVehicleIdRva = 0x00288F60;
 const char kVehicleFilterContainsVehicleIdSignature[] =
     "51 8B 41 04 8B 49 0C 56 8D 34 C8 C6 44 24 04 00 8B 54 24 04 52 8D 4C 24 10 51 56 50 E8 BF 12 01 00 83 C4 10 3B C6 5E 74 11 8B 10 3B 54 24 08 75 09 B8 01 00 00 00 59 C2 04 00";
 
