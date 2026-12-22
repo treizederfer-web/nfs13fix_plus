@@ -165,6 +165,7 @@ def scan_text(runtime_start, runtime_end, delta):
     offset = 0
     while offset < total_size:
         # Read three extra bytes so a disp32 split at a chunk boundary is visible.
+        owned_size = min(CHUNK_SIZE, total_size - offset)
         read_size = min(CHUNK_SIZE + 3, total_size - offset)
         read_start = runtime_start + offset
         try:
@@ -186,7 +187,7 @@ def scan_text(runtime_start, runtime_end, delta):
             pos = 0
             while True:
                 pos = data.find(needle, pos)
-                if pos < 0:
+                if pos < 0 or pos >= owned_size:
                     break
                 runtime_ea = read_start + pos
                 if runtime_ea not in seen_hits[disp]:
