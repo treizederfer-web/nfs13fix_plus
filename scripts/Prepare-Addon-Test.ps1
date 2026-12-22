@@ -32,6 +32,25 @@ foreach ($kind in @('HI', 'LO')) {
     Write-Host ("{0} -> {1}" -f $source.FullName, $destination)
 }
 
+# Add distinct localized labels for TEST MANUFACTURER and TEST CAR. The patcher
+# writes only below mods; the original UI\LANGUAGE bundles are left untouched.
+$LanguagePatcher = Join-Path $PSScriptRoot 'Patch-AddonLanguage.py'
+if (-not (Test-Path -LiteralPath $LanguagePatcher -PathType Leaf)) {
+    throw "Patcher de langue introuvable : $LanguagePatcher"
+}
+$Python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $Python) {
+    throw 'Python 3 est requis pour modifier les bundles LocalisedText.'
+}
+
+& $Python.Source $LanguagePatcher --game-dir $GameDir --mods-dir $ModsDir --addon-folder (Split-Path -Leaf $TargetDir)
+if ($LASTEXITCODE -ne 0) {
+    throw "Échec de préparation des chaînes de langue (exit code $LASTEXITCODE)."
+}
+
 Write-Host ''
-Write-Host "ADDON test bundle pair prepared for ID $AddonId."
-Write-Host "This is a cloned model proof: the in-game name/icon/metadata will still match donor $DonorId."
+Write-Host "ADDON test bundle pair and language overrides prepared for ID $AddonId."
+Write-Host "Vehicle model donor: $DonorId"
+Write-Host "Vehicle label: TEST CAR"
+Write-Host "Manufacturer label: TEST MANUFACTURER"
+Write-Host 'Original game bundles were not modified.'
