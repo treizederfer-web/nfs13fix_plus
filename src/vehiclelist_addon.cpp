@@ -1693,20 +1693,6 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     ReadU32(object + 0xF4, f4Before);
     ReadU32(object + 0xF8, f8Before);
 
-    uint32_t selectedEntry32 = 0, selectedChunk32 = 0;
-    uint32_t selectedEntryKey18 = 0, selectedAuxKey140 = 0;
-    if (f4Before && f8Before <= std::numeric_limits<uintptr_t>::max() - 0x28 &&
-        ReadU32(static_cast<uintptr_t>(f4Before) + 0x28, selectedChunk32) &&
-        selectedChunk32 &&
-        static_cast<uintptr_t>(selectedChunk32) <=
-            std::numeric_limits<uintptr_t>::max() - static_cast<uintptr_t>(f8Before) - 0x144) {
-        const uintptr_t selectedEntry =
-            static_cast<uintptr_t>(selectedChunk32) + static_cast<uintptr_t>(f8Before);
-        ReadU32(selectedEntry + 0x18, selectedEntryKey18);
-        ReadU32(selectedEntry + 0x140, selectedAuxKey140);
-        selectedEntry32 = static_cast<uint32_t>(selectedEntry);
-    }
-
     // Enumerate this state's resource map once per early initialization so we can
     // identify any sibling resource entry that carries the required 0x45D55 component.
     if (hit <= 8)
@@ -1732,11 +1718,12 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
 
     uint32_t selectedEntry32 = 0, selectedChunk32 = 0;
     uint32_t selectedEntryKey18 = 0, selectedAuxKey140 = 0;
-    if (f4After && f8After <= std::numeric_limits<uintptr_t>::max() - 0x28 &&
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+    if (f4After && static_cast<uintptr_t>(f4After) <= maxAddress - 0x28 &&
         ReadU32(static_cast<uintptr_t>(f4After) + 0x28, selectedChunk32) &&
-        selectedChunk32 &&
+        selectedChunk32 && static_cast<uintptr_t>(f8After) <= maxAddress - 0x144 &&
         static_cast<uintptr_t>(selectedChunk32) <=
-            std::numeric_limits<uintptr_t>::max() - static_cast<uintptr_t>(f8After) - 0x144) {
+            maxAddress - static_cast<uintptr_t>(f8After) - 0x144) {
         const uintptr_t selectedEntry =
             static_cast<uintptr_t>(selectedChunk32) + static_cast<uintptr_t>(f8After);
         selectedEntry32 = static_cast<uint32_t>(selectedEntry);
