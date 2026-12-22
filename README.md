@@ -94,3 +94,23 @@ Run `fetch_deps.ps1`, then `build.ps1`. Use `build.ps1 -Deploy -GameDir <path>` 
 ## License
 
 NFS13Fix is licensed under the AGPL-3.0, as it links [libmem](https://github.com/rdbo/libmem).
+
+## RolloutManager diagnostics (development)
+
+The research build includes an opt-in trace for the two routines that rebuild the
+vehicle-availability mask used by the vehicle category list. It records the
+VehicleList mapping count, selected category, selected count, and the mask bits for
+the donor vehicle at index 35 and the test ADDON at index 110. The hooks read these
+values before and after the original routines; they do not intentionally change
+game data.
+
+Enable the trace in the NFS13Fix.ini file:
+
+    [Fix]
+    Log=1
+    RolloutTrace=1
+
+Then launch the game and use EasyDrive > Change Car. Inspect NFS13Fix.log for
+lines beginning with [rollout]. Disable it again with RolloutTrace=0 after
+the diagnostic pass. This is development instrumentation, not a feature intended
+for a release build.
