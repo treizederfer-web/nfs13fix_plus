@@ -281,35 +281,6 @@ bool ValidateExistingLayout(
 
 std::atomic<bool> g_metadataDumped{false};
 
-bool ReadAsciiPreview(uintptr_t address, char* output, size_t capacity)
-{
-    if (!address || !output || capacity < 2)
-        return false;
-
-    size_t used = 0;
-    for (; used + 1 < capacity; ++used) {
-        char ch = 0;
-        if (address > std::numeric_limits<uintptr_t>::max() - used ||
-            !ReadableRange(address + used, 1)) {
-            output[used] = '\0';
-            return false;
-        }
-        std::memcpy(&ch, reinterpret_cast<const void*>(address + used), 1);
-        if (!ch) {
-            output[used] = '\0';
-            return used != 0;
-        }
-        const unsigned char value = static_cast<unsigned char>(ch);
-        if (value < 0x20 || value > 0x7E) {
-            output[0] = '\0';
-            return false;
-        }
-        output[used] = ch;
-    }
-    output[used] = '\0';
-    return used != 0;
-}
-
 // Read-only probe. The resource header reports the manufacturer count and array
 // pointer, but we have not yet proven the record stride/field layout. Dump candidate
 // 0x14-byte records as raw DWORDs rather than guessing which DWORD is the ID/name.
@@ -347,12 +318,7 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
         LOGF("[addon][manufacturer] donorEntry[%u] id=%08X livery=%08X nameField=%08X descriptionField=%08X shortNameField=%08X manufacturerId=%08X categoryField=%08X",
              donorIndex, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]);
 
-        const char* labels[3] = {"name", "description", "shortName"};
-        for (unsigned i = 0; i < 3; ++i) {
-            char preview[80]{};
-            if (ReadAsciiPreview(static_cast<uintptr_t>(fields[2 + i]), preview, sizeof(preview)))
-                LOGF("[addon][manufacturer] donor.%s stringCandidate=%s", labels[i], preview);
-        }
+        LOGF("[addon][manufacturer] donor field values are resource/string identifiers, not dereferenceable char pointers");
     }
 
     const uintptr_t manufacturers = static_cast<uintptr_t>(manufacturerArray32);
@@ -361,8 +327,9 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
         return;
     }
 
-    // 0x14 is only a stride hypothesis from the preliminary reverse-engineering.
-    // Log the raw fields and any safely readable ASCII candidates for every row.
+    // Runtime evidence confirms 0x14 stride: VehicleListEntry+0x14 (donor ManufacturerId)
+    // matches the first DWORD of exactly one row (Nissan, row 16). Remaining DWORDs
+    // are opaque resource/localization identifiers until their consumers are mapped.
     constexpr uintptr_t kCandidateManufacturerStride = 0x14;
     const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     const uintptr_t dumpBytes = static_cast<uintptr_t>(manufacturerCount) * kCandidateManufacturerStride;
@@ -386,16 +353,10 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
             continue;
         }
 
-        LOGF("[addon][manufacturer] candidate[%u] at %p dwords={%08X,%08X,%08X,%08X,%08X}",
-             i, reinterpret_cast<void*>(record),
+        const bool donorMatch = fields[0] == 0x0001EDD2;
+        LOGF("[addon][manufacturer] candidate[%u]%s at %p dwords={%08X,%08X,%08X,%08X,%08X}",
+             i, donorMatch ? " [NISSAN MATCH]" : "", reinterpret_cast<void*>(record),
              fields[0], fields[1], fields[2], fields[3], fields[4]);
-
-        for (unsigned j = 0; j < 5; ++j) {
-            char preview[80]{};
-            if (ReadAsciiPreview(static_cast<uintptr_t>(fields[j]), preview, sizeof(preview)))
-                LOGF("[addon][manufacturer] candidate[%u].dword[%u] asciiCandidate=%s",
-                     i, j, preview);
-        }
     }
 }
 
