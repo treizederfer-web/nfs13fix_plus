@@ -1213,7 +1213,7 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
                 uint32_t candidateId = 0;
                 const uintptr_t record = static_cast<uintptr_t>(array) +
                                          static_cast<uintptr_t>(i) * 8;
-                if (ReadU32(record, candidateId) && candidateId == kAddonTestDonorId) {
+                if (ReadU32(record, candidateId) && candidateId == kDonorVehicleId) {
                     donorIndex = i;
                     ReadU32(record + 4, donorMeta);
                     break;
