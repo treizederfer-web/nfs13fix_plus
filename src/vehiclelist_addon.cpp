@@ -1429,7 +1429,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     const lm_address_t vehicleFilterAvailableTarget =
         static_cast<lm_address_t>(module.base + kVehicleFilterIsVehicleAvailableRva);
     if (LM_SigScan(kVehicleFilterIsVehicleAvailableSignature,
-                   vehicleFilterAvailableTarget, 65) == vehicleFilterAvailableTarget) {
+                   vehicleFilterAvailableTarget, 66) == vehicleFilterAvailableTarget) {
         lm_address_t vehicleFilterAvailableTrampoline = 0;
         if (LM_HookCode(vehicleFilterAvailableTarget,
                         reinterpret_cast<lm_address_t>(&HookedVehicleFilterIsAvailable),
