@@ -141,8 +141,10 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
     uint32_t entryArray32 = 0;
     uint16_t entryCount = 0;
 
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     if (!ReadU32(object + 0x11C, resourceBase32) || !resourceBase32 ||
         !ReadU32(object + 0x120, resourceOffset) ||
+        static_cast<uintptr_t>(resourceBase32) > maxAddress - 0x28 ||
         !ReadU32(static_cast<uintptr_t>(resourceBase32) + 0x28, resourceChunk32) ||
         !resourceChunk32) {
         LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X readable=0 reason=header",
@@ -151,7 +153,8 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
     }
 
     const uintptr_t resourceChunk = static_cast<uintptr_t>(resourceChunk32);
-    if (resourceChunk > std::numeric_limits<uintptr_t>::max() - resourceOffset - 0x18 ||
+    if (resourceOffset > maxAddress - 0x18 ||
+        resourceChunk > maxAddress - static_cast<uintptr_t>(resourceOffset) - 0x18 ||
         !ReadU16(resourceChunk + resourceOffset + 0x14, entryCount) ||
         !ReadU32(resourceChunk + resourceOffset + 0x10, entryArray32) ||
         !entryArray32) {
