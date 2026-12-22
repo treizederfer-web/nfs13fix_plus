@@ -10,6 +10,7 @@
 #include <mutex>
 #include <unordered_set>
 #include <limits>
+#include <intrin.h>
 
 namespace vehiclelist_addon {
 namespace {
@@ -1018,6 +1019,12 @@ constexpr uintptr_t kVehicleFindEntryByIdRva = 0x0002E1B0; // runtime VA 0x0042E
 const char kVehicleFindEntryByIdSignature[] =
     "51 8B 81 00 01 00 00 8D 14 C1 8B 81 04 01 00 00 53 8B 5A 04 56 8B 32 57 8B 7E 28 8B B1 08 21 00 00 03 F0 6B C0 70 6B F6 70 03 74 1F 0C C6 44 24";
 
+// Runtime VehicleFilter allowlist used by the menu builders at 0x00689060.
+// This is distinct from the main VehicleList table and stores sorted 8-byte ID records.
+constexpr uintptr_t kVehicleFilterContainsVehicleIdRva = 0x00289060;
+const char kVehicleFilterContainsVehicleIdSignature[] =
+    "51 8B 41 04 8B 49 0C 56 8D 34 C8 C6 44 24 04 00 8B 54 24 04 52 8D 4C 24 10 51 56 50 E8 BF 12 01 00 83 C4 10 3B C6 5E 74 11 8B 10 3B 54 24 08 75 09 B8 01 00 00 00 59 C2 04 00";
+
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
@@ -1034,6 +1041,10 @@ using VehicleFindEntryByIdFn = void* (__thiscall*)(void* self, uint32_t vehicleI
 VehicleFindEntryByIdFn g_vehicleFindEntryById = nullptr;
 std::atomic<uint32_t> g_testVehicleIndexLookupHits{0};
 std::atomic<uint32_t> g_testVehicleEntryLookupHits{0};
+
+using VehicleFilterContainsFn = BOOL (__thiscall*)(void* self, uint32_t vehicleId);
+VehicleFilterContainsFn g_vehicleFilterContains = nullptr;
+std::atomic<uint32_t> g_testVehicleFilterHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1166,6 +1177,34 @@ int32_t __fastcall HookedVehicleFindIndexById(void* self, void* edx, uint32_t ve
              hit, self, mappingCount, vehicleId, result, descriptorIndex,
              localIndex, reinterpret_cast<void*>(entry), returnedId, liveryRef,
              nameStringId, manufacturerId);
+    }
+    return result;
+}
+
+BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehicleId)
+{
+    if (!g_vehicleFilterContains)
+        return FALSE;
+
+    const BOOL result = g_vehicleFilterContains(self, vehicleId);
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t array = 0, count = 0, firstId = 0, lastId = 0;
+        const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
+        ReadU32(filter + 0x04, array);
+        ReadU32(filter + 0x0C, count);
+        if (array && count > 0 && count <= kMaxMappings) {
+            ReadU32(array, firstId);
+            ReadU32(static_cast<uintptr_t>(array) +
+                    static_cast<uintptr_t>(count - 1) * 8, lastId);
+        }
+
+        const uintptr_t caller =
+            reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][vehicle-filter] hit=%u filter=%p requested=%u result=%d array=%08X count=%u firstId=%u lastId=%u caller=%08X",
+             hit, self, vehicleId, static_cast<int>(result), array, count,
+             firstId, lastId, static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -1314,6 +1353,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] VehicleList FindVehicleEntryById signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFindEntryTarget)));
+    }
+
+    const lm_address_t vehicleFilterContainsTarget =
+        static_cast<lm_address_t>(module.base + kVehicleFilterContainsVehicleIdRva);
+    if (LM_SigScan(kVehicleFilterContainsVehicleIdSignature,
+                   vehicleFilterContainsTarget, 64) == vehicleFilterContainsTarget) {
+        lm_address_t vehicleFilterContainsTrampoline = 0;
+        if (LM_HookCode(vehicleFilterContainsTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleFilterContains),
+                        &vehicleFilterContainsTrampoline)) {
+            g_vehicleFilterContains =
+                reinterpret_cast<VehicleFilterContainsFn>(vehicleFilterContainsTrampoline);
+            LOGF("[addon] VehicleFilter ContainsVehicleId hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTrampoline)));
+        } else {
+            LOGF("[addon] VehicleFilter ContainsVehicleId hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTarget)));
+        }
+    } else {
+        LOGF("[addon] VehicleFilter ContainsVehicleId signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTarget)));
     }
 
     lm_address_t trampoline = 0;
