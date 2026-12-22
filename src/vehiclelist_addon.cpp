@@ -374,6 +374,44 @@ void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
 }
 
 
+
+void DumpRuntimeCodeWindow(uintptr_t imageBase, const char* label,
+                           uintptr_t preferredVa, size_t byteCount)
+{
+    if (!byteCount || byteCount > 0x400)
+        return;
+    if (preferredVa < 0x00400000)
+        return;
+
+    const uintptr_t address = imageBase + (preferredVa - 0x00400000);
+    if (!ReadableRange(address, byteCount)) {
+        LOGF("[addon][manufacturer][codewin] %s unreadable address=%p size=%zu",
+             label, reinterpret_cast<void*>(address), byteCount);
+        return;
+    }
+
+    const auto* bytes = reinterpret_cast<const uint8_t*>(address);
+    LOGF("[addon][manufacturer][codewin] %s VA=%08X runtime=%p size=%zu",
+         label, static_cast<uint32_t>(preferredVa),
+         reinterpret_cast<void*>(address), byteCount);
+
+    for (size_t offset = 0; offset < byteCount; offset += 16) {
+        char hex[16 * 3 + 1]{};
+        size_t used = 0;
+        const size_t limit = (offset + 16 < byteCount) ? offset + 16 : byteCount;
+        for (size_t i = offset; i < limit; ++i) {
+            const int n = std::snprintf(hex + used, sizeof(hex) - used,
+                                        "%02X%s", bytes[i],
+                                        (i + 1 < limit) ? " " : "");
+            if (n <= 0)
+                break;
+            used += static_cast<size_t>(n);
+        }
+        LOGF("[addon][manufacturer][codewin] %s+%03X %s",
+             label, static_cast<unsigned>(offset), hex);
+    }
+}
+
 std::atomic<bool> g_codeReferenceScanDone{false};
 
 // Scan the live executable .text section rather than IDB/file bytes. The game
@@ -561,7 +599,16 @@ bool Ensure(void* vehicleManager)
     if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
         DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
 
-    DumpRuntimeVehicleListFieldReferences(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    DumpRuntimeVehicleListFieldReferences(imageBase);
+    DumpRuntimeCodeWindow(imageBase, "manager_ctor_417A50", 0x00417A50, 0xC0);
+    DumpRuntimeCodeWindow(imageBase, "manufacturer_lookup_42AB70", 0x0042AB70, 0x220);
+    DumpRuntimeCodeWindow(imageBase, "vehiclelist_init_42B920", 0x0042B920, 0xA0);
+    DumpRuntimeCodeWindow(imageBase, "descriptor_add_42C3A0", 0x0042C3A0, 0xA0);
+    DumpRuntimeCodeWindow(imageBase, "descriptor_data_42C450", 0x0042C450, 0x60);
+    DumpRuntimeCodeWindow(imageBase, "vehiclelist_accessor_598270", 0x00598270, 0x60);
+    DumpRuntimeCodeWindow(imageBase, "lookup_caller_720120", 0x00720120, 0x160);
+    DumpRuntimeCodeWindow(imageBase, "lookup_caller_73B6F0", 0x0073B6F0, 0x160);
 
     const uint32_t newCount = entryCount + 1;
     const uint64_t allocationBytes64 = static_cast<uint64_t>(newCount) * kEntrySize;
