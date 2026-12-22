@@ -278,6 +278,117 @@ bool ValidateExistingLayout(
     return true;
 }
 
+
+std::atomic<bool> g_metadataDumped{false};
+
+bool ReadAsciiPreview(uintptr_t address, char* output, size_t capacity)
+{
+    if (!address || !output || capacity < 2)
+        return false;
+
+    size_t used = 0;
+    for (; used + 1 < capacity; ++used) {
+        char ch = 0;
+        if (!ReadableRange(address + used, 1)) {
+            output[used] = '\\0';
+            return false;
+        }
+        std::memcpy(&ch, reinterpret_cast<const void*>(address + used), 1);
+        if (!ch) {
+            output[used] = '\\0';
+            return used != 0;
+        }
+        const unsigned char value = static_cast<unsigned char>(ch);
+        if (value < 0x20 || value > 0x7E) {
+            output[0] = '\\0';
+            return false;
+        }
+        output[used] = ch;
+    }
+    output[used] = '\\0';
+    return used != 0;
+}
+
+// Read-only probe. The resource header reports the manufacturer count and array
+// pointer, but we have not yet proven the record stride/field layout. Dump candidate
+// 0x14-byte records as raw DWORDs rather than guessing which DWORD is the ID/name.
+void DumpManufacturerMetadata(uintptr_t list, uintptr_t header,
+                              uintptr_t vehicleEntries, uint32_t donorIndex,
+                              uint32_t vehicleCount)
+{
+    uint32_t manufacturerCount = 0;
+    uint32_t manufacturerArray32 = 0;
+    uint32_t headerVehicleCount = 0;
+    uint32_t listManufacturerPtr = 0;
+    uint32_t listManufacturerCount = 0;
+
+    ReadU32(header + 0x04, headerVehicleCount);
+    ReadU32(header + 0x08, manufacturerCount);
+    ReadU32(header + 0x10, manufacturerArray32);
+    ReadU32(list + 0x2100, listManufacturerPtr);
+    ReadU32(list + 0x2104, listManufacturerCount);
+
+    LOGF("[addon][manufacturer] header=%p vehicleCount=%u suppliedVehicleCount=%u manufacturerCount=%u manufacturerArray=%p list+2100=%08X list+2104=%u",
+         reinterpret_cast<void*>(header), headerVehicleCount, vehicleCount,
+         manufacturerCount, reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerArray32)),
+         listManufacturerPtr, listManufacturerCount);
+
+    if (vehicleEntries && donorIndex < vehicleCount) {
+        const uintptr_t donor = vehicleEntries + static_cast<uintptr_t>(donorIndex) * kEntrySize;
+        uint32_t fields[7]{};
+        const uint32_t offsets[7] = {0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18};
+        for (unsigned i = 0; i < 7; ++i)
+            ReadU32(donor + offsets[i], fields[i]);
+
+        LOGF("[addon][manufacturer] donorEntry[%u] id=%08X livery=%08X nameField=%08X descriptionField=%08X shortNameField=%08X manufacturerId=%08X categoryField=%08X",
+             donorIndex, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]);
+
+        const char* labels[3] = {"name", "description", "shortName"};
+        for (unsigned i = 0; i < 3; ++i) {
+            char preview[80]{};
+            if (ReadAsciiPreview(static_cast<uintptr_t>(fields[2 + i]), preview, sizeof(preview)))
+                LOGF("[addon][manufacturer] donor.%s stringCandidate=%s", labels[i], preview);
+        }
+    }
+
+    const uintptr_t manufacturers = static_cast<uintptr_t>(manufacturerArray32);
+    if (!manufacturers || !manufacturerCount || manufacturerCount > 128) {
+        LOGF("[addon][manufacturer] manufacturer dump skipped: invalid pointer/count");
+        return;
+    }
+
+    // 0x14 is only a stride hypothesis from the preliminary reverse-engineering.
+    // Log the raw fields and any safely readable ASCII candidates for every row.
+    constexpr uintptr_t kCandidateManufacturerStride = 0x14;
+    for (uint32_t i = 0; i < manufacturerCount; ++i) {
+        const uintptr_t record = manufacturers + static_cast<uintptr_t>(i) * kCandidateManufacturerStride;
+        uint32_t fields[5]{};
+        bool readable = true;
+        for (unsigned j = 0; j < 5; ++j) {
+            if (!ReadU32(record + j * 4, fields[j])) {
+                readable = false;
+                break;
+            }
+        }
+        if (!readable) {
+            LOGF("[addon][manufacturer] candidate[%u] at %p unreadable (stride=0x14)",
+                 i, reinterpret_cast<void*>(record));
+            continue;
+        }
+
+        LOGF("[addon][manufacturer] candidate[%u] at %p dwords={%08X,%08X,%08X,%08X,%08X}",
+             i, reinterpret_cast<void*>(record),
+             fields[0], fields[1], fields[2], fields[3], fields[4]);
+
+        for (unsigned j = 0; j < 5; ++j) {
+            char preview[80]{};
+            if (ReadAsciiPreview(static_cast<uintptr_t>(fields[j]), preview, sizeof(preview)))
+                LOGF("[addon][manufacturer] candidate[%u].dword[%u] asciiCandidate=%s",
+                     i, j, preview);
+        }
+    }
+}
+
 } // namespace
 
 bool Ensure(void* vehicleManager)
@@ -305,6 +416,9 @@ bool Ensure(void* vehicleManager)
     uintptr_t oldEntries = 0;
     if (!ValidateExistingLayout(list, header, entryCount, mappingCount, oldEntries, donorIndex))
         return false;
+
+    if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
+        DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
 
     const uint32_t newCount = entryCount + 1;
     const uint64_t allocationBytes64 = static_cast<uint64_t>(newCount) * kEntrySize;
