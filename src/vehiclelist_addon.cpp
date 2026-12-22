@@ -1046,6 +1046,15 @@ constexpr uintptr_t kManufacturerGroupGateContainsRva = 0x002FB7E0; // sub_2FA7E
 const char kManufacturerGroupGateContainsSignature[] =
     "51 0F B7 41 04 53 8B 5C 24 0C 56 8B 71 0C 57 C6 44 24 14 00 8B 4C 24 14 51 8D 54 24 10 52 8D 3C C6 57 56 89 5C 24 1C E8 F4 9B 01 00 83 C4 10 3B C7 74 17";
 
+// Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
+constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
+const char kManufacturerGroupDirtyConditionalSignature[] =
+    "56 8B 74 24 08 8B 06 8B 50 2C 57 8B F9 8B CE FF D2 83 F8 03";
+
+constexpr uintptr_t kManufacturerGroupDirtySetRva = 0x002E23F0; // sub_2E13F0
+const char kManufacturerGroupDirtySetSignature[] =
+    "C6 41 20 01 C3 CC CC CC CC CC CC CC CC CC CC CC 8B 41 28 8B 88 54 F4 02 00";
+
 // Return RVAs of the membership test calls inside the two update wrappers.
 constexpr uintptr_t kManufacturerGroupUpdateAGateReturnRva = 0x003080CC;
 constexpr uintptr_t kManufacturerGroupUpdateBGateReturnRva = 0x0030860C;
@@ -1088,6 +1097,14 @@ std::atomic<uint32_t> g_manufacturerGroupUpdateBHits{0};
 using ManufacturerGroupGateContainsFn = bool (__thiscall*)(void* self, uint32_t key);
 ManufacturerGroupGateContainsFn g_manufacturerGroupGateContains = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupGateHits{0};
+
+using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
+ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
+
+using ManufacturerGroupDirtySetFn = void (__thiscall*)(void* self);
+ManufacturerGroupDirtySetFn g_manufacturerGroupDirtySet = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupDirtySetHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
 {
@@ -1427,6 +1444,52 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
     return result;
 }
 
+int __fastcall HookedManufacturerGroupDirtyConditional(void* self, void* edx,
+                                                         void* state)
+{
+    if (!g_manufacturerGroupDirtyConditional)
+        return 0;
+
+    const int result = g_manufacturerGroupDirtyConditional(self, state);
+    const uint32_t hit =
+        g_manufacturerGroupDirtyConditionalHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        uint8_t dirtyFlag = 0;
+        uint32_t stateVtable = 0;
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        if (ReadableRange(object + 0x20, sizeof(dirtyFlag)))
+            std::memcpy(&dirtyFlag, reinterpret_cast<const void*>(object + 0x20),
+                        sizeof(dirtyFlag));
+        ReadU32(reinterpret_cast<uintptr_t>(state), stateVtable);
+        const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][manufacturer-dirty] kind=conditional hit=%u self=%p dirty20=%u state=%p stateVtable=%08X result=%d caller=%08X",
+             hit, self, static_cast<unsigned>(dirtyFlag), state, stateVtable,
+             result, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+void __fastcall HookedManufacturerGroupDirtySet(void* self, void* edx)
+{
+    if (!g_manufacturerGroupDirtySet)
+        return;
+
+    g_manufacturerGroupDirtySet(self);
+    const uint32_t hit =
+        g_manufacturerGroupDirtySetHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        uint8_t dirtyFlag = 0;
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        if (ReadableRange(object + 0x20, sizeof(dirtyFlag)))
+            std::memcpy(&dirtyFlag, reinterpret_cast<const void*>(object + 0x20),
+                        sizeof(dirtyFlag));
+        const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][manufacturer-dirty] kind=set hit=%u self=%p dirty20=%u caller=%08X",
+             hit, self, static_cast<unsigned>(dirtyFlag),
+             static_cast<uint32_t>(caller));
+    }
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -1699,6 +1762,50 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] ManufacturerGroup gate signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(groupGateTarget)));
+    }
+
+    const lm_address_t groupDirtyConditionalTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupDirtyConditionalRva);
+    if (LM_SigScan(kManufacturerGroupDirtyConditionalSignature,
+                   groupDirtyConditionalTarget, 64) == groupDirtyConditionalTarget) {
+        lm_address_t groupDirtyConditionalTrampoline = 0;
+        if (LM_HookCode(groupDirtyConditionalTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtyConditional),
+                        &groupDirtyConditionalTrampoline)) {
+            g_manufacturerGroupDirtyConditional =
+                reinterpret_cast<ManufacturerGroupDirtyConditionalFn>(groupDirtyConditionalTrampoline);
+            LOGF("[addon] ManufacturerGroup conditional-dirty hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtyConditionalTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtyConditionalTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup conditional-dirty hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtyConditionalTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup conditional-dirty signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtyConditionalTarget)));
+    }
+
+    const lm_address_t groupDirtySetTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerGroupDirtySetRva);
+    if (LM_SigScan(kManufacturerGroupDirtySetSignature,
+                   groupDirtySetTarget, 64) == groupDirtySetTarget) {
+        lm_address_t groupDirtySetTrampoline = 0;
+        if (LM_HookCode(groupDirtySetTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtySet),
+                        &groupDirtySetTrampoline)) {
+            g_manufacturerGroupDirtySet =
+                reinterpret_cast<ManufacturerGroupDirtySetFn>(groupDirtySetTrampoline);
+            LOGF("[addon] ManufacturerGroup dirty-set hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTrampoline)));
+        } else {
+            LOGF("[addon] ManufacturerGroup dirty-set hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTarget)));
+        }
+    } else {
+        LOGF("[addon] ManufacturerGroup dirty-set signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(groupDirtySetTarget)));
     }
 
     lm_address_t trampoline = 0;
