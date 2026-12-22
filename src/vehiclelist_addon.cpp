@@ -1499,12 +1499,22 @@ bool LogManufacturerGroupRefresh(const char* kind, const char* phase,
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint8_t dirtyFlag = 0;
     uint8_t stateFlag = 0;
+    uint8_t siblingStateFlag = 0;
+    uint8_t siblingStateFlagE9 = 0;
+    uint8_t contextInitFlag = 0;
+    uint8_t contextTransitionFlag = 0;
     bool dirtyReadable = false;
     bool stateReadable = false;
+    bool siblingStateReadable = false;
     uint32_t context = 0;
     uint32_t managerBase = 0;
     uint32_t managerContext = 0;
     uint32_t stateObject = 0;
+    uint32_t siblingStateObject = 0;
+    uint32_t stateKey = 0;
+    uint32_t siblingStateKey = 0;
+    uint32_t contextKey = 0;
+    uint32_t contextStateMachine = 0;
     uint32_t globalKey = 0;
 
     if (ReadableRange(object + 0x20, sizeof(dirtyFlag))) {
@@ -1521,21 +1531,54 @@ bool LogManufacturerGroupRefresh(const char* kind, const char* phase,
             std::numeric_limits<uintptr_t>::max() - 0x2F3FC &&
         ReadU32(static_cast<uintptr_t>(managerBase) + 0x2F3FC, managerContext) &&
         managerContext &&
-        ReadU32(static_cast<uintptr_t>(managerContext) + 0x04, stateObject) &&
-        stateObject &&
-        ReadableRange(static_cast<uintptr_t>(stateObject) + 0xE8, sizeof(stateFlag))) {
-        std::memcpy(&stateFlag,
-                    reinterpret_cast<const void*>(static_cast<uintptr_t>(stateObject) + 0xE8),
-                    sizeof(stateFlag));
-        stateReadable = true;
+        static_cast<uintptr_t>(managerContext) <=
+            std::numeric_limits<uintptr_t>::max() - 0x2E7F) {
+        const uintptr_t manager = static_cast<uintptr_t>(managerContext);
+        ReadU8(manager + 0x2E7E, contextTransitionFlag);
+        ReadU8(manager + 0x2E7F, contextInitFlag);
+        ReadU32(manager + 0x2CE4, contextKey);
+        ReadU32(manager + 0x2D0C, contextStateMachine);
+
+        if (ReadableRange(manager + 0x04, 8)) {
+            ReadU32(manager + 0x04, stateObject);
+            ReadU32(manager + 0x08, siblingStateObject);
+
+            if (stateObject &&
+                ReadableRange(static_cast<uintptr_t>(stateObject) + 0xE8, sizeof(stateFlag))) {
+                std::memcpy(&stateFlag,
+                            reinterpret_cast<const void*>(static_cast<uintptr_t>(stateObject) + 0xE8),
+                            sizeof(stateFlag));
+                ReadU32(static_cast<uintptr_t>(stateObject) + 0xE4, stateKey);
+                stateReadable = true;
+            }
+
+            if (siblingStateObject &&
+                ReadableRange(static_cast<uintptr_t>(siblingStateObject) + 0xE9,
+                              sizeof(siblingStateFlagE9))) {
+                const uintptr_t sibling = static_cast<uintptr_t>(siblingStateObject);
+                std::memcpy(&siblingStateFlag,
+                            reinterpret_cast<const void*>(sibling + 0xE8),
+                            sizeof(siblingStateFlag));
+                std::memcpy(&siblingStateFlagE9,
+                            reinterpret_cast<const void*>(sibling + 0xE9),
+                            sizeof(siblingStateFlagE9));
+                ReadU32(sibling + 0xE4, siblingStateKey);
+                siblingStateReadable = true;
+            }
+        }
     }
 
     const bool active = dirtyFlag != 0 || stateFlag != 0;
     if (forceLog || active) {
-        LOGF("[addon][manufacturer-refresh] kind=%s phase=%s hit=%u self=%p dirty20=%u dirtyRead=%u context=%08X managerBase=%08X managerContext=%08X state=%08X stateE8=%u stateRead=%u globalKey=%08X caller=%08X",
+        LOGF("[addon][manufacturer-refresh] kind=%s phase=%s hit=%u self=%p dirty20=%u dirtyRead=%u context=%08X managerBase=%08X managerContext=%08X state=%08X stateKey=%08X stateE8=%u stateRead=%u siblingState=%08X siblingKey=%08X siblingE8=%u siblingE9=%u siblingRead=%u contextKey=%08X contextInit=%u contextTransition=%u contextSM=%08X globalKey=%08X caller=%08X",
              kind, phase, hit, self, static_cast<unsigned>(dirtyFlag),
              dirtyReadable ? 1u : 0u, context, managerBase, managerContext,
-             stateObject, static_cast<unsigned>(stateFlag), stateReadable ? 1u : 0u,
+             stateObject, stateKey, static_cast<unsigned>(stateFlag),
+             stateReadable ? 1u : 0u, siblingStateObject, siblingStateKey,
+             static_cast<unsigned>(siblingStateFlag),
+             static_cast<unsigned>(siblingStateFlagE9), siblingStateReadable ? 1u : 0u,
+             contextKey, static_cast<unsigned>(contextInitFlag),
+             static_cast<unsigned>(contextTransitionFlag), contextStateMachine,
              globalKey, static_cast<uint32_t>(caller));
     }
 
