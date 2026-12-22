@@ -39,7 +39,10 @@ const char kDefaults[] =
     "DLSSPreset=0\r\n"
     "\r\n"
     "; write NFS13Fix.log\r\n"
-    "Log=0\r\n";
+    "Log=0\r\n"
+    "\r\n"
+    "; trace RolloutManager availability masks (requires Log=1)\r\n"
+    "RolloutTrace=0\r\n";
 
 // writes the ini in the current layout when it is missing or lacks a current key, keeping the
 // user's values and any keys the layout does not know
@@ -110,6 +113,7 @@ const Settings& Load(HMODULE self)
     const char letter = static_cast<char>(toupper(static_cast<unsigned char>(preset[0])));
     g_settings.dlssPreset = letter >= 'J' && letter <= 'M' && !preset[1] ? letter - 'A' + 1 : 0;
     g_settings.log = get("Log", 0) != 0;
+    g_settings.rolloutTrace = get("RolloutTrace", 0) != 0;
     return g_settings;
 }
 
