@@ -1079,6 +1079,12 @@ constexpr uintptr_t kManufacturerContextUpdateRva = 0x00301CB0; // sub_300CB0
 const char kManufacturerContextUpdateSignature[] =
     "83 EC 20 53 56 8B F1 33 DB 57 38 9E 7F 2E 00 00 75 0D 8B 44 24 30 8B 4E 04 50 E8 ?? ?? ?? ?? 8B 06 8B 88 54 F4 02 00 8B 91 0C 4B 00 00 8B 88 CC F3 02 00 52 83 C1 58 E8 ?? ?? ?? ??";
 
+// Trace the component-list lookup performed by sub_2EF6D0.
+constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
+const char kResourceComponentFindSignature[] =
+    "8B 44 24 04 39 41 14 74 13 8D A4 24 00 00 00 00 8B 49 04 85 C9 74 0A 39 41 14 75 F4 B0 01 C2 04 00 32 C0 C2 04 00";
+constexpr uintptr_t kManufacturerStateComponentFindReturnRva = 0x002F071F;
+
 // Return RVAs of the membership test calls inside the two update wrappers.
 constexpr uintptr_t kManufacturerGroupUpdateAGateReturnRva = 0x003080CC;
 constexpr uintptr_t kManufacturerGroupUpdateBGateReturnRva = 0x0030860C;
@@ -1140,6 +1146,10 @@ std::atomic<uint32_t> g_manufacturerStateInitializeHits{0};
 
 using ManufacturerContextUpdateFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
+
+using ResourceComponentFindFn = char (__thiscall*)(void* self, const void* componentType);
+ResourceComponentFindFn g_resourceComponentFind = nullptr;
+std::atomic<uint32_t> g_manufacturerComponentFindHits{0};
 std::atomic<uint32_t> g_manufacturerContextUpdateHits{0};
 
 void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manufacturerId)
@@ -1598,6 +1608,47 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     return result;
 }
 
+char __fastcall HookedResourceComponentFind(void* self, void* edx,
+                                               const void* componentType)
+{
+    if (!g_resourceComponentFind)
+        return 0;
+
+    const char result = g_resourceComponentFind(self, componentType);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller != imageBase + kManufacturerStateComponentFindReturnRva)
+        return result;
+
+    const uint32_t hit =
+        g_manufacturerComponentFindHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t expectedType = reinterpret_cast<uintptr_t>(componentType);
+    uintptr_t node = reinterpret_cast<uintptr_t>(self);
+    uint32_t nodeCount = 0;
+    LOGF("[addon][manufacturer-component] hit=%u root=%p expectedType=%08X result=%u caller=%08X",
+         hit, self, static_cast<uint32_t>(expectedType),
+         static_cast<unsigned>(static_cast<uint8_t>(result)),
+         static_cast<uint32_t>(caller));
+
+    for (; node && nodeCount < 32; ++nodeCount) {
+        uint32_t next = 0;
+        uint32_t nodeType = 0;
+        if (!ReadU32(node + 0x04, next) || !ReadU32(node + 0x14, nodeType)) {
+            LOGF("[addon][manufacturer-component-node] hit=%u index=%u node=%08X unreadable=1",
+                 hit, nodeCount, static_cast<uint32_t>(node));
+            node = 0;
+            break;
+        }
+        LOGF("[addon][manufacturer-component-node] hit=%u index=%u node=%08X type=%08X next=%08X",
+             hit, nodeCount, static_cast<uint32_t>(node), nodeType, next);
+        node = static_cast<uintptr_t>(next);
+    }
+
+    LOGF("[addon][manufacturer-component] hit=%u nodeCount=%u truncated=%u",
+         hit, nodeCount, node ? 1u : 0u);
+    return result;
+}
+
 int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t key)
 {
     if (!g_manufacturerContextUpdate)
@@ -1999,6 +2050,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Manufacturer context-update signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerContextUpdateTarget)));
+    }
+
+    const lm_address_t resourceComponentFindTarget =
+        static_cast<lm_address_t>(module.base + kResourceComponentFindRva);
+    if (LM_SigScan(kResourceComponentFindSignature,
+                   resourceComponentFindTarget, 64) == resourceComponentFindTarget) {
+        lm_address_t resourceComponentFindTrampoline = 0;
+        if (LM_HookCode(resourceComponentFindTarget,
+                        reinterpret_cast<lm_address_t>(&HookedResourceComponentFind),
+                        &resourceComponentFindTrampoline)) {
+            g_resourceComponentFind =
+                reinterpret_cast<ResourceComponentFindFn>(resourceComponentFindTrampoline);
+            LOGF("[addon] Resource component-find hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(resourceComponentFindTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(resourceComponentFindTrampoline)));
+        } else {
+            LOGF("[addon] Resource component-find hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(resourceComponentFindTarget)));
+        }
+    } else {
+        LOGF("[addon] Resource component-find signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(resourceComponentFindTarget)));
     }
 
     const lm_address_t groupStateEnableTarget =
