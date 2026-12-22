@@ -283,9 +283,9 @@ bool ValidateExistingLayout(
 
 std::atomic<bool> g_vehicleStatsDumped{false};
 
-// Dump the complete tail of the cloned donor entry so we can identify the
-// three UI-performance fractions and their representation before editing them.
-// No values are changed here.
+// Dump the typed PC retail 1017 VehicleListEntry performance fields.
+// The format layout is cross-checked against the live runtime record dump;
+// this probe remains read-only and does not change any original vehicle.
 void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count)
 {
     if (g_vehicleStatsDumped.exchange(true, std::memory_order_acq_rel))
@@ -297,19 +297,6 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
     LOGF("[addon][stats] donor id-index=%u entry=%p", donorIndex,
          reinterpret_cast<void*>(entry));
 
-    for (uintptr_t offset = 0x34; offset <= 0x6C; offset += 4) {
-        uint32_t raw = 0;
-        if (!ReadU32(entry + offset, raw)) {
-            LOGF("[addon][stats] +%02X unreadable", static_cast<unsigned>(offset));
-            continue;
-        }
-        float asFloat = 0.0f;
-        std::memcpy(&asFloat, &raw, sizeof(asFloat));
-        LOGF("[addon][stats] +%02X raw=%08X float=%g signed=%d",
-             static_cast<unsigned>(offset), raw, static_cast<double>(asFloat),
-             static_cast<int32_t>(raw));
-    }
-
     const auto logFloatField = [&](uintptr_t offset, const char* name) {
         uint32_t raw = 0;
         if (!ReadU32(entry + offset, raw)) {
@@ -319,8 +306,18 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
         }
         float value = 0.0f;
         std::memcpy(&value, &raw, sizeof(value));
-        LOGF("[addon][stats] field=%s offset=+%02X raw=%08X float=%g",
+        LOGF("[addon][stats] field=%s offset=+%02X raw=%08X value=%g",
              name, static_cast<unsigned>(offset), raw, static_cast<double>(value));
+    };
+    const auto logU32Field = [&](uintptr_t offset, const char* name) {
+        uint32_t value = 0;
+        if (!ReadU32(entry + offset, value)) {
+            LOGF("[addon][stats] field=%s offset=+%02X unreadable", name,
+                 static_cast<unsigned>(offset));
+            return;
+        }
+        LOGF("[addon][stats] field=%s offset=+%02X u32=%u (0x%08X)",
+             name, static_cast<unsigned>(offset), value, value);
     };
     const auto logU16Field = [&](uintptr_t offset, const char* name) {
         uint16_t value = 0;
@@ -333,16 +330,26 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
         LOGF("[addon][stats] field=%s offset=+%02X u16=%u (0x%04X)",
              name, static_cast<unsigned>(offset), value, value);
     };
-    // These offsets come from the VehicleListEntry field registration table.
-    // The following live code-window dump captures the registrations themselves
-    // so the field types/sizes can be checked against this runtime build.
-    logFloatField(0x38, "TopSpeed_registered");
-    logFloatField(0x3C, "Speed_0x3C_runtime_candidate");
-    logFloatField(0x40, "Acceleration");
-    logFloatField(0x44, "Power");
-    logU16Field(0x68, "Tier");
-    logU16Field(0x6A, "PowerRPM");
-    logU16Field(0x6C, "Year");
+
+    // PC retail VehicleList version 1017:
+    // +38/+3C speed values in mph; +40 0-60 mph seconds; +44 integer hp.
+    // +48..+5C are six float ratings. +68/+6E remain unknown 16-bit fields.
+    logFloatField(0x38, "top_speed_mph");
+    logFloatField(0x3C, "top_speed_2_mph");
+    logFloatField(0x40, "zero_to_60_mph_seconds");
+    logU32Field(0x44, "power_hp");
+    logFloatField(0x48, "rating_acceleration");
+    logFloatField(0x4C, "rating_top_speed");
+    logFloatField(0x50, "rating_handling");
+    logFloatField(0x54, "rating_strength");
+    logFloatField(0x58, "rating_5_unidentified");
+    logFloatField(0x5C, "rating_6_unidentified");
+    logU32Field(0x60, "unknown_60");
+    logU32Field(0x64, "flags");
+    logU16Field(0x68, "unknown_68");
+    logU16Field(0x6A, "redline_rpm");
+    logU16Field(0x6C, "year");
+    logU16Field(0x6E, "unknown_6e");
 
     uint8_t bytes[0x70]{};
     if (ReadableRange(entry, sizeof(bytes))) {
@@ -363,39 +370,50 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
         }
     }
 
-    // One concise row per vanilla vehicle. This lets us establish the ranges
-    // and determine whether the candidate performance fields are normalized,
-    // absolute values, or a mixture before enabling any addon overrides.
+    // One concise row per vanilla vehicle: typed UI/catalog values plus all six
+    // rating floats, so we can compare the ratings before assigning semantic names.
     for (uint32_t i = 0; i < count; ++i) {
         const uintptr_t row = entries + static_cast<uintptr_t>(i) * kEntrySize;
-        uint32_t id = 0, manufacturer = 0;
-        uint32_t rawTop38 = 0, rawSpeed3C = 0, rawAccel40 = 0, rawPower44 = 0;
-        uint16_t tier = 0, powerRpm = 0, year = 0;
+        uint32_t id = 0, manufacturer = 0, powerHp = 0;
+        uint32_t flags = 0;
+        uint16_t unknown68 = 0, redlineRpm = 0, year = 0, unknown6e = 0;
+        float topSpeed = 0.0f, topSpeed2 = 0.0f, zeroTo60 = 0.0f;
+        float ratingAcceleration = 0.0f, ratingTopSpeed = 0.0f;
+        float ratingHandling = 0.0f, ratingStrength = 0.0f;
+        float rating5 = 0.0f, rating6 = 0.0f;
+
         if (!ReadU32(row + 0x00, id) ||
             !ReadU32(row + 0x14, manufacturer) ||
-            !ReadU32(row + 0x38, rawTop38) ||
-            !ReadU32(row + 0x3C, rawSpeed3C) ||
-            !ReadU32(row + 0x40, rawAccel40) ||
-            !ReadU32(row + 0x44, rawPower44) ||
+            !ReadU32(row + 0x44, powerHp) ||
+            !ReadU32(row + 0x64, flags) ||
+            !ReadableRange(row + 0x38, 0x28) ||
             !ReadableRange(row + 0x68, 8)) {
             LOGF("[addon][stats][row] index=%u unreadable", i);
             continue;
         }
-        std::memcpy(&tier, reinterpret_cast<const void*>(row + 0x68), sizeof(tier));
-        std::memcpy(&powerRpm, reinterpret_cast<const void*>(row + 0x6A), sizeof(powerRpm));
-        std::memcpy(&year, reinterpret_cast<const void*>(row + 0x6C), sizeof(year));
-        float top38 = 0.0f, speed3C = 0.0f, accel40 = 0.0f, power44 = 0.0f;
-        std::memcpy(&top38, &rawTop38, sizeof(top38));
-        std::memcpy(&speed3C, &rawSpeed3C, sizeof(speed3C));
-        std::memcpy(&accel40, &rawAccel40, sizeof(accel40));
-        std::memcpy(&power44, &rawPower44, sizeof(power44));
-        LOGF("[addon][stats][row] index=%u id=%u manufacturer=%08X top38=%g(0x%08X) speed3C=%g(0x%08X) accel40=%g(0x%08X) power44=%g(0x%08X) tier=%u powerRPM=%u year=%u",
+
+        std::memcpy(&topSpeed, reinterpret_cast<const void*>(row + 0x38), sizeof(float));
+        std::memcpy(&topSpeed2, reinterpret_cast<const void*>(row + 0x3C), sizeof(float));
+        std::memcpy(&zeroTo60, reinterpret_cast<const void*>(row + 0x40), sizeof(float));
+        std::memcpy(&ratingAcceleration, reinterpret_cast<const void*>(row + 0x48), sizeof(float));
+        std::memcpy(&ratingTopSpeed, reinterpret_cast<const void*>(row + 0x4C), sizeof(float));
+        std::memcpy(&ratingHandling, reinterpret_cast<const void*>(row + 0x50), sizeof(float));
+        std::memcpy(&ratingStrength, reinterpret_cast<const void*>(row + 0x54), sizeof(float));
+        std::memcpy(&rating5, reinterpret_cast<const void*>(row + 0x58), sizeof(float));
+        std::memcpy(&rating6, reinterpret_cast<const void*>(row + 0x5C), sizeof(float));
+        std::memcpy(&unknown68, reinterpret_cast<const void*>(row + 0x68), sizeof(uint16_t));
+        std::memcpy(&redlineRpm, reinterpret_cast<const void*>(row + 0x6A), sizeof(uint16_t));
+        std::memcpy(&year, reinterpret_cast<const void*>(row + 0x6C), sizeof(uint16_t));
+        std::memcpy(&unknown6e, reinterpret_cast<const void*>(row + 0x6E), sizeof(uint16_t));
+
+        LOGF("[addon][stats][row] index=%u id=%u manufacturer=%08X top38_mph=%g top3C_mph=%g zero_to_60=%g power_hp=%u ratings={accel:%g,top:%g,handling:%g,strength:%g,r5:%g,r6:%g} flags=%08X u68=%u redline=%u year=%u u6e=%u",
              i, id, manufacturer,
-             static_cast<double>(top38), rawTop38,
-             static_cast<double>(speed3C), rawSpeed3C,
-             static_cast<double>(accel40), rawAccel40,
-             static_cast<double>(power44), rawPower44,
-             tier, powerRpm, year);
+             static_cast<double>(topSpeed), static_cast<double>(topSpeed2),
+             static_cast<double>(zeroTo60), powerHp,
+             static_cast<double>(ratingAcceleration), static_cast<double>(ratingTopSpeed),
+             static_cast<double>(ratingHandling), static_cast<double>(ratingStrength),
+             static_cast<double>(rating5), static_cast<double>(rating6),
+             flags, unknown68, redlineRpm, year, unknown6e);
     }
 }
 
