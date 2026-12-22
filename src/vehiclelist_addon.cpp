@@ -1319,8 +1319,9 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
     return result;
 }
 
-void LogManufacturerGroupRefresh(const char* kind, const char* phase,
-                                 uint32_t hit, void* self, uintptr_t caller)
+bool LogManufacturerGroupRefresh(const char* kind, const char* phase,
+                                  uint32_t hit, void* self, uintptr_t caller,
+                                  bool forceLog)
 {
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint8_t dirtyFlag = 0;
@@ -1356,11 +1357,16 @@ void LogManufacturerGroupRefresh(const char* kind, const char* phase,
         stateReadable = true;
     }
 
-    LOGF("[addon][manufacturer-refresh] kind=%s phase=%s hit=%u self=%p dirty20=%u dirtyRead=%u context=%08X managerBase=%08X managerContext=%08X state=%08X stateE8=%u stateRead=%u globalKey=%08X caller=%08X",
-         kind, phase, hit, self, static_cast<unsigned>(dirtyFlag),
-         dirtyReadable ? 1u : 0u, context, managerBase, managerContext,
-         stateObject, static_cast<unsigned>(stateFlag), stateReadable ? 1u : 0u,
-         globalKey, static_cast<uint32_t>(caller));
+    const bool active = dirtyFlag != 0 || stateFlag != 0;
+    if (forceLog || active) {
+        LOGF("[addon][manufacturer-refresh] kind=%s phase=%s hit=%u self=%p dirty20=%u dirtyRead=%u context=%08X managerBase=%08X managerContext=%08X state=%08X stateE8=%u stateRead=%u globalKey=%08X caller=%08X",
+             kind, phase, hit, self, static_cast<unsigned>(dirtyFlag),
+             dirtyReadable ? 1u : 0u, context, managerBase, managerContext,
+             stateObject, static_cast<unsigned>(stateFlag), stateReadable ? 1u : 0u,
+             globalKey, static_cast<uint32_t>(caller));
+    }
+
+    return active;
 }
 
 int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
@@ -1381,14 +1387,14 @@ int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
     ReadU32(reinterpret_cast<uintptr_t>(self) + 0x04, context);
     ReadU32(reinterpret_cast<uintptr_t>(self) + 0x28, managerBase);
 
-    if (hit <= 32) {
+    if (hit <= 64) {
         LOGF("[addon][manufacturer-build] phase=enter hit=%u self=%p dirty20=%u context=%08X managerBase=%08X caller=%08X",
              hit, self, static_cast<unsigned>(dirtyFlag), context, managerBase,
              static_cast<uint32_t>(caller));
     }
 
     const int result = g_manufacturerGroupBuild(self);
-    if (hit <= 32) {
+    if (hit <= 64) {
         LOGF("[addon][manufacturer-build] phase=exit hit=%u self=%p result=%d caller=%08X",
              hit, self, result, static_cast<uint32_t>(caller));
     }
@@ -1403,13 +1409,13 @@ void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerGroupUpdateAHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    if (hit <= 32)
-        LogManufacturerGroupRefresh("update-A", "before", hit, self, caller);
+    const bool beforeActive =
+        LogManufacturerGroupRefresh("update-A", "before", hit, self, caller, hit <= 32);
 
     g_manufacturerGroupUpdateA(self);
 
-    if (hit <= 32)
-        LogManufacturerGroupRefresh("update-A", "after", hit, self, caller);
+    LogManufacturerGroupRefresh("update-A", "after", hit, self, caller,
+                                hit <= 32 || beforeActive);
 }
 
 void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
@@ -1420,13 +1426,13 @@ void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerGroupUpdateBHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    if (hit <= 32)
-        LogManufacturerGroupRefresh("update-B", "before", hit, self, caller);
+    const bool beforeActive =
+        LogManufacturerGroupRefresh("update-B", "before", hit, self, caller, hit <= 32);
 
     g_manufacturerGroupUpdateB(self);
 
-    if (hit <= 32)
-        LogManufacturerGroupRefresh("update-B", "after", hit, self, caller);
+    LogManufacturerGroupRefresh("update-B", "after", hit, self, caller,
+                                hit <= 32 || beforeActive);
 }
 
 bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
