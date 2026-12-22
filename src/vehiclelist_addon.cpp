@@ -163,7 +163,9 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         return;
     }
 
-    const uint32_t scanCount = entryCount > 128 ? 128 : entryCount;
+    // sub_2E64F0 iterates the complete resource descriptor table. Scan all
+    // entries here as well; the selected key is not guaranteed to be in the first 128.
+    const uint32_t scanCount = entryCount;
     uint32_t readableCount = 0;
     uint32_t unreadableCount = 0;
     uint32_t markerCount = 0;
@@ -183,11 +185,18 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         }
 
         const uintptr_t entry = static_cast<uintptr_t>(entry32);
+        uint32_t entryHeader32 = 0;
         uint32_t componentBase32 = 0;
         uint32_t componentOffset = 0;
         uint32_t entryKey18 = 0;
+        // Exact layout from sub_2E64F0:
+        // nodeRoot = *(DWORD *)(*(DWORD *)entry + 0x28) + *(DWORD *)(entry + 4)
+        // The +0x28 field belongs to the object pointed to by entry[0], not entry itself.
         if (!ReadU32(entry + 0x18, entryKey18) ||
-            !ReadU32(entry + 0x28, componentBase32) ||
+            !ReadPointer(entry + 0x00, reinterpret_cast<uintptr_t&>(entryHeader32)) ||
+            static_cast<uintptr_t>(entryHeader32) >
+                std::numeric_limits<uintptr_t>::max() - 0x28 ||
+            !ReadU32(static_cast<uintptr_t>(entryHeader32) + 0x28, componentBase32) ||
             !ReadU32(entry + 0x04, componentOffset) ||
             !componentBase32 ||
             static_cast<uintptr_t>(componentBase32) >
@@ -1717,25 +1726,26 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     ReadU32(object + 0xF8, f8After);
 
     uint32_t selectedEntry32 = 0, selectedChunk32 = 0;
-    uint32_t selectedEntryKey18 = 0, selectedAuxKey140 = 0;
+    uint32_t selectedEntryKey18 = 0, selectedAuxKey08C = 0;
     const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     if (f4After && static_cast<uintptr_t>(f4After) <= maxAddress - 0x28 &&
         ReadU32(static_cast<uintptr_t>(f4After) + 0x28, selectedChunk32) &&
-        selectedChunk32 && static_cast<uintptr_t>(f8After) <= maxAddress - 0x144 &&
+        selectedChunk32 && static_cast<uintptr_t>(f8After) <= maxAddress - 0x90 &&
         static_cast<uintptr_t>(selectedChunk32) <=
-            maxAddress - static_cast<uintptr_t>(f8After) - 0x144) {
+            maxAddress - static_cast<uintptr_t>(f8After) - 0x90) {
         const uintptr_t selectedEntry =
             static_cast<uintptr_t>(selectedChunk32) + static_cast<uintptr_t>(f8After);
         selectedEntry32 = static_cast<uint32_t>(selectedEntry);
         ReadU32(selectedEntry + 0x18, selectedEntryKey18);
-        ReadU32(selectedEntry + 0x140, selectedAuxKey140);
+        // sub_30BAA0 reads selectedEntry + 140 decimal (= 0x8C), not +0x140.
+        ReadU32(selectedEntry + 0x8C, selectedAuxKey08C);
     }
 
     if (hit <= 128) {
-        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X entry=%08X entryKey18=%08X auxKey140=%08X caller=%08X",
+        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X entry=%08X entryKey18=%08X auxKey08C=%08X caller=%08X",
              hit, self, key, static_cast<uint32_t>(result), e4After, dcAfter,
              static_cast<unsigned>(e8After), static_cast<unsigned>(e9After),
-             f4After, f8After, selectedEntry32, selectedEntryKey18, selectedAuxKey140,
+             f4After, f8After, selectedEntry32, selectedEntryKey18, selectedAuxKey08C,
              static_cast<uint32_t>(caller));
     }
     return result;
