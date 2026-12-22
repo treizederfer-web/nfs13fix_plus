@@ -397,7 +397,9 @@ const char kVehicleListLoaderSignature[] =
 
 using VehicleListLoaderFn = char(__fastcall*)(void* self, void* edx);
 VehicleListLoaderFn g_vehicleListLoader = nullptr;
-std::atomic<bool> g_injectionAttempted{false};
+std::atomic<bool> g_injectionInProgress{false};
+std::atomic<bool> g_injectionComplete{false};
+std::atomic<uint32_t> g_injectionAttempts{0};
 
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
@@ -405,10 +407,24 @@ char __fastcall HookedVehicleListLoader(void* self, void* edx)
         return 0;
 
     const char result = g_vehicleListLoader(self, edx);
-    if (result && !g_injectionAttempted.exchange(true, std::memory_order_acq_rel)) {
-        LOGF("[addon] VehicleList resource state reached ready; installing test ADDON row");
-        if (!Ensure(self))
-            LOGF("[addon] test ADDON row was not installed; see preceding validation messages");
+    if (result && !g_injectionComplete.load(std::memory_order_acquire)) {
+        bool expected = false;
+        if (g_injectionInProgress.compare_exchange_strong(
+                expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            const uint32_t attempt = g_injectionAttempts.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (attempt == 1)
+                LOGF("[addon] VehicleList resource state reached ready; installing test ADDON row");
+
+            const bool installed = Ensure(self);
+            if (installed) {
+                g_injectionComplete.store(true, std::memory_order_release);
+            } else if (attempt >= 8) {
+                LOGF("[addon] test ADDON row was not installed after %u attempts; automatic retries stopped",
+                     attempt);
+                g_injectionComplete.store(true, std::memory_order_release);
+            }
+            g_injectionInProgress.store(false, std::memory_order_release);
+        }
     }
     return result;
 }
@@ -416,16 +432,24 @@ char __fastcall HookedVehicleListLoader(void* self, void* edx)
 DWORD WINAPI InstallVehicleListHook(LPVOID)
 {
     lm_module_t module{};
-    if (!FindGameModule(&module)) {
-        LOGF("[addon] cannot resolve main game module; VehicleList hook disabled");
-        return 0;
+    lm_address_t target = 0;
+    bool signatureMatched = false;
+
+    // NFS13.exe code can be unpacked/decrypted after the ASI is loaded. Mirror the
+    // existing stand-in hook's bounded wait rather than disabling ADDON immediately.
+    for (unsigned attempt = 0; attempt < 120; ++attempt) {
+        if (FindGameModule(&module)) {
+            target = static_cast<lm_address_t>(module.base + kVehicleListLoaderRva);
+            if (LM_SigScan(kVehicleListLoaderSignature, target, 64) == target) {
+                signatureMatched = true;
+                break;
+            }
+        }
+        Sleep(500);
     }
 
-    const lm_address_t target =
-        static_cast<lm_address_t>(module.base + kVehicleListLoaderRva);
-    if (LM_SigScan(kVehicleListLoaderSignature, target, 64) != target) {
-        LOGF("[addon] VehicleList loader signature mismatch at %p; refusing to hook this game build",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    if (!signatureMatched) {
+        LOGF("[addon] VehicleList loader signature was not found after 60 seconds; hook disabled");
         return 0;
     }
 
