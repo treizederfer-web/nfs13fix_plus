@@ -1213,7 +1213,7 @@ const char kEasyDriveContextRefreshSignature[] =
     "83 EC 08 56 8B F1 8B 4E 04 57 BF 02 00 00 00 39 B9 E0 00 00 00 74 07 E8 ?? ?? ?? ?? EB 15";
 
 // Trace the resource-selection phase called by sub_30C580.
-constexpr uintptr_t kManufacturerResourceBuildRva = 0x0030DAA0; // sub_30BAA0
+constexpr uintptr_t kManufacturerResourceBuildRva = 0x0030CAA0; // sub_30BAA0
 const char kManufacturerResourceBuildSignature[] =
     "81 EC 20 01 00 00 53 56 8B F1 C6 86 79 2E 00 00 00 8B 0D ?? ?? ?? ?? 57 E8 ?? ?? ?? ?? 89 86 A4 2E 00 00 8B 46 04 80 B8 E8 00 00 00 00 74 36";
 
