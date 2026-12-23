@@ -1398,6 +1398,12 @@ constexpr uintptr_t kVehicleLoadSchedulerRva = 0x00137DC0;
 const char kVehicleLoadSchedulerSignature[] =
     "53 55 56 33 DB 57 8B F1 83 CD FF EB 03 8D 49 00 8B 86 C4 00 00 00 2B C3 74 0F 48 74 58 48 0F 85 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 7E 18 8B CF E8 ?? ?? ?? ??";
 
+// Passive probe for sub_6DA450, the resource-manager finalization state machine.
+// IDA EA 0x6DA450 + .text RVA 0x1000 = PE RVA 0x006DB450.
+constexpr uintptr_t kVehicleResourceManagerFinalizeRva = 0x006DB450;
+const char kVehicleResourceManagerFinalizeSignature[] =
+    "56 8B F1 8B 46 ?? 83 C0 FE";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2499,6 +2505,13 @@ using VehicleLoadSchedulerFn = char (__fastcall*)(void* self, void* edx);
 VehicleLoadSchedulerFn g_vehicleLoadScheduler = nullptr;
 std::atomic<uint32_t> g_vehicleLoadSchedulerHits{0};
 
+using VehicleResourceManagerFinalizeFn =
+    uint32_t (__thiscall*)(void* self, int arg1, int arg2, int arg3, int arg4);
+VehicleResourceManagerFinalizeFn g_vehicleResourceManagerFinalize = nullptr;
+std::atomic<uint32_t> g_vehicleResourceManagerFinalizeHits{0};
+std::atomic<uintptr_t> g_addonTestResourceManager{0};
+std::atomic<uintptr_t> g_addonTestPairAddress{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2533,6 +2546,14 @@ int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const bool trace = slot == 0 ||
                        vehicleId == static_cast<int32_t>(kAddonTestVehicleId);
+    if (vehicleId == static_cast<int32_t>(kAddonTestVehicleId) &&
+        slot >= 0 && slot < 16 && resourceManager) {
+        g_addonTestResourceManager.store(
+            reinterpret_cast<uintptr_t>(resourceManager), std::memory_order_relaxed);
+        g_addonTestPairAddress.store(
+            object + 0x428 + static_cast<uintptr_t>(slot) * 8,
+            std::memory_order_relaxed);
+    }
     const uint32_t hit = trace
         ? g_vehicleResourceRequestHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
@@ -2768,6 +2789,118 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
              static_cast<unsigned>(after.descriptorState),
              static_cast<unsigned>(after.descriptorStateRead));
     }
+    return result;
+}
+
+void LogVehicleResourceManagerFinalizeSnapshot(
+    uintptr_t object, const char* phase, uint32_t hit)
+{
+    uint32_t managerState = 0;
+    uint32_t stage = 0;
+    uint32_t childHead = 0;
+    uint32_t childTail = 0;
+    uint32_t requestHead = 0;
+    uint32_t requestTail = 0;
+    uint32_t requestCount = 0;
+    uint8_t childActive = 0;
+    uint32_t fallback0 = 0;
+    uint32_t fallback1 = 0;
+
+    const bool managerStateRead = ReadU32(object + 0x04, managerState);
+    const bool stageRead = ReadU32(object + 0x60, stage);
+    const bool childHeadRead = ReadU32(object + 0x64, childHead);
+    const bool childTailRead = ReadU32(object + 0x68, childTail);
+    const bool requestHeadRead = ReadU32(object + 0x6C, requestHead);
+    const bool requestTailRead = ReadU32(object + 0x70, requestTail);
+    const bool requestCountRead = ReadU32(object + 0x78, requestCount);
+    const bool childActiveRead = ReadU8(object + 0x7C, childActive);
+    const bool fallback0Read = ReadU32(0x011A2754, fallback0);
+    const bool fallback1Read = ReadU32(0x011A2758, fallback1);
+
+    const uintptr_t expectedPair =
+        g_addonTestPairAddress.load(std::memory_order_relaxed);
+    uint32_t expected0 = 0;
+    uint32_t expected1 = 0;
+    const bool expectedPairRead = expectedPair &&
+        ReadU32(expectedPair, expected0) &&
+        ReadU32(expectedPair + 4, expected1);
+
+    LOGF("[addon][vehicle-resource-finalize] phase=%s hit=%u self=%p state=%u stateRead=%u stage=%u stageRead=%u childHead=%08X childHeadRead=%u childTail=%08X childTailRead=%u childActive=%u childActiveRead=%u requestHead=%08X requestHeadRead=%u requestTail=%08X requestTailRead=%u requestCount=%u requestCountRead=%u expectedPair=%08X expectedValue={%08X,%08X} expectedPairRead=%u fallback={%08X,%08X} fallbackRead={%u,%u}",
+         phase, hit, reinterpret_cast<void*>(object),
+         managerState, static_cast<unsigned>(managerStateRead),
+         stage, static_cast<unsigned>(stageRead),
+         childHead, static_cast<unsigned>(childHeadRead),
+         childTail, static_cast<unsigned>(childTailRead),
+         static_cast<unsigned>(childActive), static_cast<unsigned>(childActiveRead),
+         requestHead, static_cast<unsigned>(requestHeadRead),
+         requestTail, static_cast<unsigned>(requestTailRead),
+         requestCount, static_cast<unsigned>(requestCountRead),
+         static_cast<uint32_t>(expectedPair), expected0, expected1,
+         static_cast<unsigned>(expectedPairRead),
+         fallback0, fallback1,
+         static_cast<unsigned>(fallback0Read),
+         static_cast<unsigned>(fallback1Read));
+
+    uint32_t node32 = requestHead;
+    for (uint32_t index = 0; node32 && index < 8; ++index) {
+        const uintptr_t node = static_cast<uintptr_t>(node32);
+        if (!ReadableRange(node, 0x1C)) {
+            LOGF("[addon][vehicle-resource-finalize-node] phase=%s hit=%u index=%u node=%08X readable=0",
+                 phase, hit, index, node32);
+            break;
+        }
+
+        uint32_t status = 0;
+        uint32_t callback0 = 0;
+        uint32_t callback1 = 0;
+        uint32_t statusOutput = 0;
+        uint32_t pairOutput = 0;
+        uint32_t next = 0;
+        ReadU32(node + 0x00, status);
+        ReadU32(node + 0x04, callback0);
+        ReadU32(node + 0x08, callback1);
+        ReadU32(node + 0x0C, statusOutput);
+        ReadU32(node + 0x10, pairOutput);
+        ReadU32(node + 0x18, next);
+
+        uint32_t pair0 = 0;
+        uint32_t pair1 = 0;
+        const bool pairRead = pairOutput &&
+            ReadU32(static_cast<uintptr_t>(pairOutput), pair0) &&
+            ReadU32(static_cast<uintptr_t>(pairOutput) + 4, pair1);
+
+        LOGF("[addon][vehicle-resource-finalize-node] phase=%s hit=%u index=%u node=%08X status=%u callback={%08X,%08X} statusOutput=%08X pairOutput=%08X pair={%08X,%08X} pairRead=%u expectedMatch=%u next=%08X",
+             phase, hit, index, node32, status, callback0, callback1,
+             statusOutput, pairOutput, pair0, pair1,
+             static_cast<unsigned>(pairRead),
+             static_cast<unsigned>(pairOutput == static_cast<uint32_t>(expectedPair)),
+             next);
+        node32 = next;
+    }
+}
+
+uint32_t __fastcall HookedVehicleResourceManagerFinalize(
+    void* self, void* edx, int arg1, int arg2, int arg3, int arg4)
+{
+    if (!g_vehicleResourceManagerFinalize)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t target =
+        g_addonTestResourceManager.load(std::memory_order_relaxed);
+    const bool trace = target && object == target;
+    const uint32_t hit = trace
+        ? g_vehicleResourceManagerFinalizeHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+
+    if (trace && hit <= 64)
+        LogVehicleResourceManagerFinalizeSnapshot(object, "before", hit);
+
+    const uint32_t result =
+        g_vehicleResourceManagerFinalize(self, arg1, arg2, arg3, arg4);
+
+    if (trace && hit <= 64)
+        LogVehicleResourceManagerFinalizeSnapshot(object, "after", hit);
     return result;
 }
 
@@ -3476,6 +3609,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
+    }
+
+    const lm_address_t vehicleResourceManagerFinalizeTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceManagerFinalizeRva);
+    if (LM_SigScan(kVehicleResourceManagerFinalizeSignature,
+                   vehicleResourceManagerFinalizeTarget, 64) ==
+        vehicleResourceManagerFinalizeTarget) {
+        lm_address_t vehicleResourceManagerFinalizeTrampoline = 0;
+        if (LM_HookCode(vehicleResourceManagerFinalizeTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceManagerFinalize),
+                        &vehicleResourceManagerFinalizeTrampoline)) {
+            g_vehicleResourceManagerFinalize =
+                reinterpret_cast<VehicleResourceManagerFinalizeFn>(
+                    vehicleResourceManagerFinalizeTrampoline);
+            LOGF("[addon] vehicle resource-manager-finalize probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceManagerFinalizeTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceManagerFinalizeTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-manager-finalize probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceManagerFinalizeTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-manager-finalize probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceManagerFinalizeTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
