@@ -1578,19 +1578,25 @@ void* __fastcall HookedVehicleFindEntryById(void* self, void* edx, uint32_t vehi
     if (vehicleId == kAddonTestVehicleId) {
         const uint32_t hit =
             g_testVehicleEntryLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        uint32_t mappingCount = 0, returnedId = 0, liveryRef = 0;
-        uint32_t nameStringId = 0, manufacturerId = 0;
-        ReadU32(reinterpret_cast<uintptr_t>(self) + kMappingCountOffset, mappingCount);
-        if (result) {
-            const uintptr_t entry = reinterpret_cast<uintptr_t>(result);
-            ReadU32(entry + 0x00, returnedId);
-            ReadU32(entry + 0x04, liveryRef);
-            ReadU32(entry + 0x08, nameStringId);
-            ReadU32(entry + 0x14, manufacturerId);
+        // This lookup can run every frame while a vehicle card is selected.
+        // Keep enough samples to identify its caller, but never let diagnostics
+        // flood the log or interfere with the game loop.
+        if (hit <= 32) {
+            uint32_t mappingCount = 0, returnedId = 0, liveryRef = 0;
+            uint32_t nameStringId = 0, manufacturerId = 0;
+            ReadU32(reinterpret_cast<uintptr_t>(self) + kMappingCountOffset, mappingCount);
+            if (result) {
+                const uintptr_t entry = reinterpret_cast<uintptr_t>(result);
+                ReadU32(entry + 0x00, returnedId);
+                ReadU32(entry + 0x04, liveryRef);
+                ReadU32(entry + 0x08, nameStringId);
+                ReadU32(entry + 0x14, manufacturerId);
+            }
+            const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+            LOGF("[addon][vehicle-lookup] hit=%u list=%p mappingCount=%u requested=%u result=%p returnedId=%u liveryRef=%08X nameStringId=%u manufacturer=%08X caller=%08X",
+                 hit, self, mappingCount, vehicleId, result, returnedId,
+                 liveryRef, nameStringId, manufacturerId, static_cast<uint32_t>(caller));
         }
-        LOGF("[addon][vehicle-lookup] hit=%u list=%p mappingCount=%u requested=%u result=%p returnedId=%u liveryRef=%08X nameStringId=%u manufacturer=%08X",
-             hit, self, mappingCount, vehicleId, result, returnedId,
-             liveryRef, nameStringId, manufacturerId);
     }
     return result;
 }
@@ -1732,6 +1738,11 @@ bool LogManufacturerGroupRefresh(const char* kind, const char* phase,
                                   uint32_t hit, void* self, uintptr_t caller,
                                   bool forceLog)
 {
+    // The active state remains set across thousands of idle update ticks.
+    // These are diagnostic snapshots, so capture only the first sample window.
+    if (!forceLog)
+        return false;
+
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint8_t dirtyFlag = 0;
     uint8_t stateFlag = 0;
@@ -2462,9 +2473,9 @@ char __fastcall HookedManufacturerResourceSlotActive(void* self, void* edx,
     const uint32_t hit =
         g_manufacturerResourceSlotActiveHits.fetch_add(1, std::memory_order_relaxed) + 1;
 
-    // 0x0070D6FE is the return address of sub_30C580's call to sub_373F70.
-    // Log all such EasyDrive checks, plus a small sample of other callers.
-    if (caller == 0x0070D6FE || hit <= 16) {
+    // sub_30C580 calls this continuously while the menu is active.
+    // A bounded sample is enough to capture the slot layout without log flooding.
+    if (hit <= 64) {
         LOGF("[addon][manufacturer-resource-active] hit=%u self=%p caller=%08X requested=%08X result=%u matchingSlot=%u readableMask=%03X slots={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
              hit, self, static_cast<uint32_t>(caller),
              static_cast<uint32_t>(slotIndex),
