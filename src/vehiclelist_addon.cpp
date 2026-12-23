@@ -1413,6 +1413,12 @@ constexpr uintptr_t kVehicleResourceDispatchRva = 0x006DC050; // sub_6DB050
 const char kVehicleResourceDispatchSignature[] =
     "83 EC 24 53 55 56 8B F1 8A 96 54 03 00 00";
 
+// Passive probe for the primary callback method reached through the resource
+// dispatcher's callback vtable. IDA EA 0x6D6640 -> PE RVA 0x006D7640.
+constexpr uintptr_t kVehicleResourceCallbackRva = 0x006D7640;
+const char kVehicleResourceCallbackSignature[] =
+    "8B 54 24 04 55 56 8B F1 8B 4C 24 18 8B 46 18 8B 04 88 8B 48 38";
+
 // Passive trace of sub_6DC1F0. IDA EA 0x6DC1F0 maps to PE RVA 0x006DD1F0.
 constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
@@ -2564,6 +2570,12 @@ std::atomic<uint32_t> g_vehicleResourceLookupHits{0};
 using VehicleResourceDispatchFn = int (__fastcall*)(void* self, void* edx);
 VehicleResourceDispatchFn g_vehicleResourceDispatch = nullptr;
 std::atomic<uint32_t> g_vehicleResourceDispatchHits{0};
+using VehicleResourceCallbackFn =
+    void (__thiscall*)(void* self, const uint32_t* descriptor,
+                       uint32_t descriptorSize, uint32_t owner, uint32_t slot);
+VehicleResourceCallbackFn g_vehicleResourceCallback = nullptr;
+std::atomic<uintptr_t> g_addonTestResourceCallback{0};
+std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
 
 using VehicleResourceStateMachineFn = uint32_t (__fastcall*)(void* self, void* edx);
 VehicleResourceStateMachineFn g_vehicleResourceStateMachine = nullptr;
@@ -3776,15 +3788,26 @@ int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
     const bool secondaryMethodRead = secondaryVtable &&
         ReadU32(static_cast<uintptr_t>(secondaryVtable), secondaryMethod);
 
+    const bool isAddonTarget =
+        std::strstr(path, "VEH_2000000001_") != nullptr;
     const uint32_t hit =
         g_vehicleResourceDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uintptr_t previousTargetCallback = 0;
+    if (isAddonTarget) {
+        previousTargetCallback =
+            g_addonTestResourceCallback.exchange(
+                static_cast<uintptr_t>(callbackObject), std::memory_order_relaxed);
+    }
     const int result = g_vehicleResourceDispatch(self, edx);
+    if (isAddonTarget) {
+        g_addonTestResourceCallback.store(previousTargetCallback,
+                                          std::memory_order_relaxed);
+    }
 
     uint32_t resourceObjectAfter = 0;
     uint32_t resourceOffsetAfter = 0;
     ReadU32(object + 0x3A8, resourceObjectAfter);
     ReadU32(object + 0x3AC, resourceOffsetAfter);
-    const bool isAddonTarget = std::strstr(path, "VEH_2000000001_") != nullptr;
     if (hit <= 128 || isAddonTarget) {
         LOGF("[addon][vehicle-resource-dispatch] hit=%u self=%p mode=%u pathReadable=%u path=%s callback={object:%08X,context:%08X,vtable:%08X,method:%08X,secondary:%08X,secondaryVtable:%08X,secondaryMethod:%08X,reads:%u%u%u%u%u} resourceBefore={%08X,%08X} resourceIndex=%u resourceAfter={%08X,%08X} result=%d",
              hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
@@ -3800,6 +3823,127 @@ int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
              resourceObjectAfter, resourceOffsetAfter, result);
     }
     return result;
+}
+
+void __fastcall HookedVehicleResourceCallback(
+    void* self, void* edx, const uint32_t* descriptor,
+    uint32_t descriptorSize, uint32_t owner, uint32_t slot)
+{
+    if (!g_vehicleResourceCallback)
+        return;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t targetCallback =
+        g_addonTestResourceCallback.load(std::memory_order_relaxed);
+    if (!targetCallback || object != targetCallback) {
+        g_vehicleResourceCallback(self, descriptor, descriptorSize, owner, slot);
+        return;
+    }
+
+    uint32_t words[8]{};
+    uint32_t wordsReadMask = 0;
+    const uintptr_t descriptorAddress =
+        reinterpret_cast<uintptr_t>(descriptor);
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (ReadU32(descriptorAddress + i * sizeof(uint32_t), words[i]))
+            wordsReadMask |= (1u << i);
+    }
+
+    uint32_t table = 0;
+    uint32_t expectedCount = 0;
+    uint32_t completedBefore = 0;
+    uint32_t stateBefore = 0;
+    const bool tableRead = ReadU32(object + 0x18, table);
+    const bool expectedCountRead = ReadU32(object + 0x20, expectedCount);
+    const bool completedBeforeRead = ReadU32(object + 0x24, completedBefore);
+    const bool stateBeforeRead = ReadU32(object + 0x1C, stateBefore);
+
+    uint32_t slotEntry = 0;
+    bool slotEntryRead = false;
+    if (tableRead && table && slot < expectedCount)
+        slotEntryRead = ReadU32(static_cast<uintptr_t>(table) + slot * 4,
+                                slotEntry);
+
+    uint32_t scalarDestination = 0;
+    uint32_t pairDestination = 0;
+    uint32_t indexDestination = 0;
+    bool scalarDestinationRead = false;
+    bool pairDestinationRead = false;
+    bool indexDestinationRead = false;
+    if (slotEntryRead && slotEntry) {
+        scalarDestinationRead =
+            ReadU32(static_cast<uintptr_t>(slotEntry) + 0x38,
+                    scalarDestination);
+        pairDestinationRead =
+            ReadU32(static_cast<uintptr_t>(slotEntry) + 0x48,
+                    pairDestination);
+        indexDestinationRead =
+            ReadU32(static_cast<uintptr_t>(slotEntry) + 0x4C,
+                    indexDestination);
+    }
+
+    uint32_t scalarBefore = 0;
+    uint32_t pairLowBefore = 0;
+    uint32_t pairHighBefore = 0;
+    uint32_t indexBefore = 0;
+    const bool scalarBeforeRead = scalarDestination &&
+        ReadU32(static_cast<uintptr_t>(scalarDestination), scalarBefore);
+    const bool pairLowBeforeRead = pairDestination &&
+        ReadU32(static_cast<uintptr_t>(pairDestination), pairLowBefore);
+    const bool pairHighBeforeRead = pairDestination &&
+        ReadU32(static_cast<uintptr_t>(pairDestination) + 4, pairHighBefore);
+    const bool indexBeforeRead = indexDestination &&
+        ReadU32(static_cast<uintptr_t>(indexDestination), indexBefore);
+
+    const uint32_t hit =
+        g_vehicleResourceCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_vehicleResourceCallback(self, descriptor, descriptorSize, owner, slot);
+
+    uint32_t scalarAfter = 0;
+    uint32_t pairLowAfter = 0;
+    uint32_t pairHighAfter = 0;
+    uint32_t indexAfter = 0;
+    uint32_t expectedCountAfter = 0;
+    uint32_t completedAfter = 0;
+    uint32_t stateAfter = 0;
+    const bool scalarAfterRead = scalarDestination &&
+        ReadU32(static_cast<uintptr_t>(scalarDestination), scalarAfter);
+    const bool pairLowAfterRead = pairDestination &&
+        ReadU32(static_cast<uintptr_t>(pairDestination), pairLowAfter);
+    const bool pairHighAfterRead = pairDestination &&
+        ReadU32(static_cast<uintptr_t>(pairDestination) + 4, pairHighAfter);
+    const bool indexAfterRead = indexDestination &&
+        ReadU32(static_cast<uintptr_t>(indexDestination), indexAfter);
+    const bool expectedCountAfterRead =
+        ReadU32(object + 0x20, expectedCountAfter);
+    const bool completedAfterRead = ReadU32(object + 0x24, completedAfter);
+    const bool stateAfterRead = ReadU32(object + 0x1C, stateAfter);
+
+    LOGF("[addon][vehicle-resource-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} table={%08X,%u,%u->%u,state:%u->%u,reads:%u%u%u%u} slotEntry={%08X,read:%u} destinations={scalar:%08X,pair:%08X,index:%08X,reads:%u%u%u} valuesBefore={%08X,{%08X,%08X},%08X} valuesAfter={%08X,{%08X,%08X},%08X} valueReads={%u%u%u%u,%u%u%u%u}",
+         hit, self, descriptor, descriptorSize, owner, slot,
+         wordsReadMask, words[0], words[1], words[2], words[3],
+         words[4], words[5], words[6], words[7],
+         table, expectedCount, completedBefore, completedAfter,
+         stateBefore, stateAfter,
+         static_cast<unsigned>(tableRead),
+         static_cast<unsigned>(expectedCountRead),
+         static_cast<unsigned>(completedBeforeRead),
+         static_cast<unsigned>(stateBeforeRead),
+         slotEntry, static_cast<unsigned>(slotEntryRead),
+         scalarDestination, pairDestination, indexDestination,
+         static_cast<unsigned>(scalarDestinationRead),
+         static_cast<unsigned>(pairDestinationRead),
+         static_cast<unsigned>(indexDestinationRead),
+         scalarBefore, pairLowBefore, pairHighBefore, indexBefore,
+         scalarAfter, pairLowAfter, pairHighAfter, indexAfter,
+         static_cast<unsigned>(scalarBeforeRead),
+         static_cast<unsigned>(pairLowBeforeRead),
+         static_cast<unsigned>(pairHighBeforeRead),
+         static_cast<unsigned>(indexBeforeRead),
+         static_cast<unsigned>(scalarAfterRead),
+         static_cast<unsigned>(pairLowAfterRead),
+         static_cast<unsigned>(pairHighAfterRead),
+         static_cast<unsigned>(indexAfterRead));
 }
 
 uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
@@ -4783,6 +4927,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-dispatch probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
+    }
+
+    const lm_address_t vehicleResourceCallbackTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceCallbackRva);
+    if (LM_SigScan(kVehicleResourceCallbackSignature,
+                   vehicleResourceCallbackTarget, 64) ==
+        vehicleResourceCallbackTarget) {
+        lm_address_t vehicleResourceCallbackTrampoline = 0;
+        if (LM_HookCode(vehicleResourceCallbackTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceCallback),
+                        &vehicleResourceCallbackTrampoline)) {
+            g_vehicleResourceCallback =
+                reinterpret_cast<VehicleResourceCallbackFn>(
+                    vehicleResourceCallbackTrampoline);
+            LOGF("[addon] vehicle resource-callback probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-callback probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-callback probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
     }
 
     const lm_address_t vehicleResourceStateMachineTarget =
