@@ -1206,6 +1206,12 @@ const char kManufacturerGroupDirtySetSignature[] =
     "C6 41 20 01 C3 CC CC CC CC CC CC CC CC CC CC CC 8B 41 28 8B 88 54 F4 02 00";
 
 // The second refresh gate reads this->+0xE8; this method sets that byte to 1.
+// Trace the EasyDrive context state scheduler (sub_30C580).
+// The RVA includes the .text offset 0x1000, matching the other hooks below.
+constexpr uintptr_t kEasyDriveContextRefreshRva = 0x0030D580; // sub_30C580
+const char kEasyDriveContextRefreshSignature[] =
+    "83 EC 08 56 8B F1 8B 4E 04 57 BF 02 00 00 00 39 B9 E0 00 00 00 74 07 E8 ?? ?? ?? ?? EB 15";
+
 constexpr uintptr_t kManufacturerGroupStateEnableRva = 0x0033A240; // sub_339240
 const char kManufacturerGroupStateEnableSignature[] =
     "C6 81 E8 00 00 00 01 C3";
@@ -1307,6 +1313,10 @@ std::atomic<uint32_t> g_manufacturerGroupDirtySetHits{0};
 using ManufacturerGroupStateEnableFn = void (__thiscall*)(void* self);
 ManufacturerGroupStateEnableFn g_manufacturerGroupStateEnable = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupStateEnableHits{0};
+
+using EasyDriveContextRefreshFn = char (__thiscall*)(void* self);
+EasyDriveContextRefreshFn g_easyDriveContextRefresh = nullptr;
+std::atomic<uint32_t> g_easyDriveContextRefreshHits{0};
 
 using ManufacturerStateInitializeFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerStateInitializeFn g_manufacturerStateInitialize = nullptr;
@@ -2075,6 +2085,141 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
     return result;
 }
 
+char __fastcall HookedEasyDriveContextRefresh(void* self, void* edx)
+{
+    if (!g_easyDriveContextRefresh)
+        return 0;
+
+    struct StateSnapshot {
+        uint32_t pointer = 0;
+        uint32_t d8 = 0;
+        uint32_t dc = 0;
+        uint32_t e0 = 0;
+        uint32_t e4 = 0;
+        uint32_t f4 = 0;
+        uint32_t f8 = 0;
+        uint8_t e8 = 0;
+        uint8_t e9 = 0;
+    };
+
+    struct ContextSnapshot {
+        uint32_t contextIndex = 0;
+        uint32_t mainKey = 0;
+        uint32_t selectedKey = 0;
+        uint32_t resourceIndex = 0;
+        uint32_t selectedHeader = 0;
+        uint32_t selectedOffset = 0;
+        uint32_t stateMachine = 0;
+        uint8_t transitionFlag = 0;
+        uint8_t initFlag = 0;
+        StateSnapshot stateA;
+        StateSnapshot stateB;
+    };
+
+    const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
+    const auto captureState = [](uint32_t pointer) {
+        StateSnapshot state{};
+        state.pointer = pointer;
+        if (!pointer)
+            return state;
+
+        const uintptr_t object = static_cast<uintptr_t>(pointer);
+        ReadU32(object + 0xD8, state.d8);
+        ReadU32(object + 0xDC, state.dc);
+        ReadU32(object + 0xE0, state.e0);
+        ReadU32(object + 0xE4, state.e4);
+        ReadU8(object + 0xE8, state.e8);
+        ReadU8(object + 0xE9, state.e9);
+        ReadU32(object + 0xF4, state.f4);
+        ReadU32(object + 0xF8, state.f8);
+        return state;
+    };
+    const auto captureContext = [&](uintptr_t object) {
+        ContextSnapshot snapshot{};
+        uint32_t stateA = 0, stateB = 0;
+        ReadU32(object, snapshot.contextIndex);
+        ReadU32(object + 0x2CE0, snapshot.mainKey);
+        ReadU32(object + 0x2CE4, snapshot.selectedKey);
+        ReadU32(object + 0x2CFC, snapshot.resourceIndex);
+        ReadU32(object + 0x2D0C, snapshot.stateMachine);
+        ReadU32(object + 0x2D10, snapshot.selectedHeader);
+        ReadU32(object + 0x2D14, snapshot.selectedOffset);
+        ReadU8(object + 0x2E7E, snapshot.transitionFlag);
+        ReadU8(object + 0x2E7F, snapshot.initFlag);
+        ReadU32(object + 0x04, stateA);
+        ReadU32(object + 0x08, stateB);
+        snapshot.stateA = captureState(stateA);
+        snapshot.stateB = captureState(stateB);
+        return snapshot;
+    };
+
+    const ContextSnapshot before = captureContext(manager);
+    const char result = g_easyDriveContextRefresh(self);
+    const ContextSnapshot after = captureContext(manager);
+
+    const uint32_t hit =
+        g_easyDriveContextRefreshHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    // Log the first calls and every new before/after state combination, rather
+    // than emitting a line on every frame while the menu remains idle.
+    uint64_t signature = 1469598103934665603ull;
+    const auto mix = [&signature](uint32_t value) {
+        signature ^= value;
+        signature *= 1099511628211ull;
+    };
+    mix(static_cast<uint32_t>(manager));
+    const auto mixState = [&mix](const StateSnapshot& state) {
+        mix(state.pointer); mix(state.d8); mix(state.dc); mix(state.e0); mix(state.e4);
+        mix(state.e8); mix(state.e9); mix(state.f4); mix(state.f8);
+    };
+    const auto mixContext = [&mix, &mixState](const ContextSnapshot& snapshot) {
+        mix(snapshot.contextIndex); mix(snapshot.mainKey); mix(snapshot.selectedKey);
+        mix(snapshot.resourceIndex); mix(snapshot.selectedHeader); mix(snapshot.selectedOffset);
+        mix(snapshot.stateMachine); mix(snapshot.transitionFlag); mix(snapshot.initFlag);
+        mixState(snapshot.stateA); mixState(snapshot.stateB);
+    };
+    mixContext(before);
+    mixContext(after);
+
+    bool shouldLog = hit <= 24;
+    if (!shouldLog) {
+        static std::mutex logMutex;
+        static std::unordered_set<uint64_t> loggedSnapshots;
+        std::lock_guard<std::mutex> lock(logMutex);
+        if (loggedSnapshots.size() < 512)
+            shouldLog = loggedSnapshots.insert(signature).second;
+    }
+
+    if (shouldLog) {
+        const auto logState = [](const char* label, const StateSnapshot& state) {
+            LOGF("[addon][easy-drive-context-tick] %s ptr=%08X d8=%08X dc=%08X e0=%08X e4=%08X e8=%u e9=%u f4=%08X f8=%08X",
+                 label, state.pointer, state.d8, state.dc, state.e0, state.e4,
+                 static_cast<unsigned>(state.e8), static_cast<unsigned>(state.e9),
+                 state.f4, state.f8);
+        };
+
+        LOGF("[addon][easy-drive-context-tick] hit=%u phase=before self=%p contextIndex=%08X mainKey=%08X selectedKey=%08X resourceIndex=%08X stateMachine=%08X transition=%u init=%u selectedHeader=%08X selectedOffset=%08X",
+             hit, self, before.contextIndex, before.mainKey, before.selectedKey,
+             before.resourceIndex, before.stateMachine,
+             static_cast<unsigned>(before.transitionFlag),
+             static_cast<unsigned>(before.initFlag),
+             before.selectedHeader, before.selectedOffset);
+        logState("before-A", before.stateA);
+        logState("before-B", before.stateB);
+
+        LOGF("[addon][easy-drive-context-tick] hit=%u phase=after result=%d self=%p contextIndex=%08X mainKey=%08X selectedKey=%08X resourceIndex=%08X stateMachine=%08X transition=%u init=%u selectedHeader=%08X selectedOffset=%08X",
+             hit, static_cast<int>(result), self, after.contextIndex, after.mainKey,
+             after.selectedKey, after.resourceIndex, after.stateMachine,
+             static_cast<unsigned>(after.transitionFlag),
+             static_cast<unsigned>(after.initFlag),
+             after.selectedHeader, after.selectedOffset);
+        logState("after-A", after.stateA);
+        logState("after-B", after.stateB);
+    }
+
+    return result;
+}
+
 char __fastcall HookedVehicleListLoader(void* self, void* edx)
 {
     if (!g_vehicleListLoader)
@@ -2330,6 +2475,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Change Car selection signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
+    }
+
+    const lm_address_t easyDriveContextRefreshTarget =
+        static_cast<lm_address_t>(module.base + kEasyDriveContextRefreshRva);
+    if (LM_SigScan(kEasyDriveContextRefreshSignature,
+                   easyDriveContextRefreshTarget, 64) == easyDriveContextRefreshTarget) {
+        lm_address_t easyDriveContextRefreshTrampoline = 0;
+        if (LM_HookCode(easyDriveContextRefreshTarget,
+                        reinterpret_cast<lm_address_t>(&HookedEasyDriveContextRefresh),
+                        &easyDriveContextRefreshTrampoline)) {
+            g_easyDriveContextRefresh =
+                reinterpret_cast<EasyDriveContextRefreshFn>(easyDriveContextRefreshTrampoline);
+            LOGF("[addon] EasyDrive context-refresh hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveContextRefreshTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveContextRefreshTrampoline)));
+        } else {
+            LOGF("[addon] EasyDrive context-refresh hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveContextRefreshTarget)));
+        }
+    } else {
+        LOGF("[addon] EasyDrive context-refresh signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveContextRefreshTarget)));
     }
 
     const lm_address_t groupBuildTarget =
