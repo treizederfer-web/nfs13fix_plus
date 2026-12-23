@@ -3366,7 +3366,7 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
 
     g_vehicleResourceQueue3Consume(self);
 
-    if (traceThisCall && hit <= 256) {
+    if (traceThisCall) {
         uint32_t state = 0;
         uint32_t activeDescriptor = 0;
         uint32_t pendingCommands = 0;
@@ -3439,7 +3439,7 @@ void __fastcall HookedVehicleResourceQueuePump(
 
     g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
 
-    if (logThisCall && (traceArmed || hit <= 256)) {
+    if (logThisCall && (traceThisManager || hit <= 256)) {
         const VehicleResourceQueueSnapshot after = ReadVehicleResourceQueue3(manager);
         LogVehicleResourceQueue3Snapshot(
             "after", hit, manager, targetManager, traceArmed,
