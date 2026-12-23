@@ -2661,31 +2661,37 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
 struct VehicleLoadSchedulerSnapshot {
     uint32_t stage = 0xFFFFFFFFu;
     uint32_t currentIndex = 0xFFFFFFFFu;
+    uint32_t rowCount = 0xFFFFFFFFu;
     uint32_t managerState = 0xFFFFFFFFu;
     uint32_t pendingCount = 0xFFFFFFFFu;
+    uint32_t arg0 = 0xFFFFFFFFu;
     uint32_t vehicleId = 0xFFFFFFFFu;
-    uint32_t resourceKey = 0xFFFFFFFFu;
-    uint32_t auxiliary = 0xFFFFFFFFu;
+    uint32_t arg2 = 0xFFFFFFFFu;
     uint8_t descriptorState = 0xFFu;
     bool descriptorStateRead = false;
 };
 
-VehicleLoadSchedulerSnapshot ReadVehicleLoadSchedulerSnapshot(uintptr_t object)
+VehicleLoadSchedulerSnapshot ReadVehicleLoadSchedulerSnapshot(
+    uintptr_t object, uint32_t forcedIndex = 0xFFFFFFFFu)
 {
     VehicleLoadSchedulerSnapshot snapshot{};
     uint32_t descriptorArray = 0;
     ReadU32(object + 0xC4, snapshot.stage);
     ReadU32(object + 0xD0, snapshot.currentIndex);
+    ReadU32(object + 0x10, snapshot.rowCount);
     ReadU32(object + 0x1C, snapshot.managerState);
     ReadU32(object + 0xE4, snapshot.pendingCount);
-    if (snapshot.currentIndex < 16 &&
+
+    const uint32_t rowIndex =
+        forcedIndex < snapshot.rowCount ? forcedIndex : snapshot.currentIndex;
+    if (rowIndex < snapshot.rowCount &&
         ReadU32(object + 0x0C, descriptorArray) && descriptorArray) {
         const uintptr_t row =
             static_cast<uintptr_t>(descriptorArray) +
-            static_cast<uintptr_t>(snapshot.currentIndex) * 16;
-        ReadU32(row + 0x00, snapshot.vehicleId);
-        ReadU32(row + 0x04, snapshot.resourceKey);
-        ReadU32(row + 0x08, snapshot.auxiliary);
+            static_cast<uintptr_t>(rowIndex) * 16;
+        ReadU32(row + 0x00, snapshot.arg0);
+        ReadU32(row + 0x04, snapshot.vehicleId);
+        ReadU32(row + 0x08, snapshot.arg2);
         snapshot.descriptorStateRead = ReadU8(row + 0x0C, snapshot.descriptorState);
     }
     return snapshot;
@@ -2699,6 +2705,8 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const VehicleLoadSchedulerSnapshot before =
         ReadVehicleLoadSchedulerSnapshot(object);
+    // sub_136DC0 forwards row[0], row[1], row[2] as its first three
+    // arguments. For this callback, row[0] is the mode and row[1] is VehicleId.
     const bool trace = before.vehicleId == kAddonTestVehicleId;
 
     const uint32_t hit = trace
@@ -2706,10 +2714,11 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
         : 0;
 
     if (trace && hit <= 128) {
-        LOGF("[addon][vehicle-load-scheduler] phase=before hit=%u self=%p id=%u key=%08X aux=%08X stage=%u index=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
-             hit, self, before.vehicleId, before.resourceKey, before.auxiliary,
-             before.stage, before.currentIndex, before.managerState,
-             before.pendingCount, static_cast<unsigned>(before.descriptorState),
+        LOGF("[addon][vehicle-load-scheduler] phase=before hit=%u self=%p arg0=%u vehicleId=%u arg2=%u stage=%u index=%u rowCount=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
+             hit, self, before.arg0, before.vehicleId, before.arg2,
+             before.stage, before.currentIndex, before.rowCount,
+             before.managerState, before.pendingCount,
+             static_cast<unsigned>(before.descriptorState),
              static_cast<unsigned>(before.descriptorStateRead));
     }
 
@@ -2717,10 +2726,10 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
 
     if (trace && hit <= 128) {
         const VehicleLoadSchedulerSnapshot after =
-            ReadVehicleLoadSchedulerSnapshot(object);
-        LOGF("[addon][vehicle-load-scheduler] phase=after hit=%u result=%d id=%u key=%08X aux=%08X stage=%u index=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
-             hit, static_cast<int>(result), after.vehicleId, after.resourceKey,
-             after.auxiliary, after.stage, after.currentIndex,
+            ReadVehicleLoadSchedulerSnapshot(object, before.currentIndex);
+        LOGF("[addon][vehicle-load-scheduler] phase=after hit=%u result=%d arg0=%u vehicleId=%u arg2=%u stage=%u index=%u rowCount=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
+             hit, static_cast<int>(result), after.arg0, after.vehicleId, after.arg2,
+             after.stage, after.currentIndex, after.rowCount,
              after.managerState, after.pendingCount,
              static_cast<unsigned>(after.descriptorState),
              static_cast<unsigned>(after.descriptorStateRead));
