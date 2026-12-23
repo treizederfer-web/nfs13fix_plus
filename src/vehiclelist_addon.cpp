@@ -1885,6 +1885,16 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
     if (!g_manufacturerGroupGateContains)
         return false;
 
+    // sub_2FA7E0 treats self as a sorted array container:
+    // count = *(WORD *)(self+4), capacity = *(WORD *)(self+6),
+    // entries = *(DWORD *)(self+0x0C), stride = 8, key at entry+0.
+    const uintptr_t container = reinterpret_cast<uintptr_t>(self);
+    uint16_t entryCount = 0, capacity = 0;
+    uint32_t entries32 = 0;
+    ReadU16(container + 0x04, entryCount);
+    ReadU16(container + 0x06, capacity);
+    ReadU32(container + 0x0C, entries32);
+
     const bool result = g_manufacturerGroupGateContains(self, key);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -1894,10 +1904,62 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
             g_manufacturerGroupGateHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t globalKey = 0;
         ReadU32(0x010C58C4, globalKey);
+
         if (hit <= 32) {
-            LOGF("[addon][manufacturer-gate] hit=%u self=%p requestedKey=%08X globalKey=%08X result=%u caller=%08X",
+            uint32_t lowerIndex = UINT32_MAX;
+            uint32_t lowerKey = 0;
+            uint32_t lowerFlags = 0;
+            uint32_t previousKey = 0;
+            uint32_t previousFlags = 0;
+            uint32_t exactMatches = 0;
+            uint32_t readableCount = 0;
+            uint32_t firstKey = 0;
+            uint32_t lastKey = 0;
+            const uint32_t scanCount = entryCount < 1024 ? entryCount : 1024;
+
+            if (entries32 && scanCount &&
+                ReadableRange(static_cast<uintptr_t>(entries32),
+                              static_cast<size_t>(scanCount) * 8)) {
+                for (uint32_t i = 0; i < scanCount; ++i) {
+                    const uintptr_t entry =
+                        static_cast<uintptr_t>(entries32) + static_cast<uintptr_t>(i) * 8;
+                    uint32_t entryKey = 0;
+                    uint8_t entryFlags = 0;
+                    if (!ReadU32(entry, entryKey))
+                        break;
+                    ReadU8(entry + 4, entryFlags);
+                    if (i == 0)
+                        firstKey = entryKey;
+                    lastKey = entryKey;
+                    ++readableCount;
+
+                    if (entryKey == key)
+                        ++exactMatches;
+                    if (entryKey <= key) {
+                        lowerIndex = i;
+                        lowerKey = entryKey;
+                        lowerFlags = entryFlags;
+                    } else {
+                        if (lowerIndex != UINT32_MAX) {
+                            previousKey = lowerKey;
+                            previousFlags = lowerFlags;
+                        }
+                        lowerIndex = i;
+                        lowerKey = entryKey;
+                        lowerFlags = entryFlags;
+                        break;
+                    }
+                }
+            }
+
+            LOGF("[addon][manufacturer-gate] hit=%u self=%p requestedKey=%08X globalKey=%08X result=%u caller=%08X count=%u capacity=%u entries=%08X readable=%u first=%08X last=%08X exactMatches=%u lowerIndex=%08X lowerKey=%08X lowerFlags=%02X previousKey=%08X previousFlags=%02X scanTruncated=%u",
                  hit, self, key, globalKey, result ? 1u : 0u,
-                 static_cast<uint32_t>(caller));
+                 static_cast<uint32_t>(caller), static_cast<unsigned>(entryCount),
+                 static_cast<unsigned>(capacity), entries32, readableCount,
+                 firstKey, lastKey, exactMatches, lowerIndex, lowerKey,
+                 static_cast<unsigned>(lowerFlags), previousKey,
+                 static_cast<unsigned>(previousFlags),
+                 entryCount > scanCount ? 1u : 0u);
         }
     }
     return result;
