@@ -1212,6 +1212,11 @@ constexpr uintptr_t kEasyDriveContextRefreshRva = 0x0030D580; // sub_30C580
 const char kEasyDriveContextRefreshSignature[] =
     "83 EC 08 56 8B F1 8B 4E 04 57 BF 02 00 00 00 39 B9 E0 00 00 00 74 07 E8 ?? ?? ?? ?? EB 15";
 
+// Trace the resource-selection phase called by sub_30C580.
+constexpr uintptr_t kManufacturerResourceBuildRva = 0x0030DAA0; // sub_30BAA0
+const char kManufacturerResourceBuildSignature[] =
+    "81 EC 20 01 00 00 53 56 8B F1 C6 86 79 2E 00 00 00 8B 0D ?? ?? ?? ?? 57 E8 ?? ?? ?? ?? 89 86 A4 2E 00 00 8B 46 04 80 B8 E8 00 00 00 00 74 36";
+
 constexpr uintptr_t kManufacturerGroupStateEnableRva = 0x0033A240; // sub_339240
 const char kManufacturerGroupStateEnableSignature[] =
     "C6 81 E8 00 00 00 01 C3";
@@ -1317,6 +1322,10 @@ std::atomic<uint32_t> g_manufacturerGroupStateEnableHits{0};
 using EasyDriveContextRefreshFn = char (__thiscall*)(void* self);
 EasyDriveContextRefreshFn g_easyDriveContextRefresh = nullptr;
 std::atomic<uint32_t> g_easyDriveContextRefreshHits{0};
+
+using ManufacturerResourceBuildFn = int (__thiscall*)(void* self);
+ManufacturerResourceBuildFn g_manufacturerResourceBuild = nullptr;
+std::atomic<uint32_t> g_manufacturerResourceBuildHits{0};
 
 using ManufacturerStateInitializeFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerStateInitializeFn g_manufacturerStateInitialize = nullptr;
@@ -2085,6 +2094,125 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
     return result;
 }
 
+int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
+{
+    if (!g_manufacturerResourceBuild)
+        return 0;
+
+    struct ResourceBuildSnapshot {
+        uint32_t managerIndex = 0;
+        uint32_t mainKey = 0;
+        uint32_t selectedKey = 0;
+        uint32_t resourceIndex = 0;
+        uint32_t stateMachine = 0;
+        uint32_t selectedHeader = 0;
+        uint32_t selectedOffset = 0;
+        uint32_t globalKey = 0;
+        uint8_t flag2E7A = 0;
+        uint8_t flag2E7E = 0;
+        uint8_t flag2E7F = 0;
+        uint8_t flag2E80 = 0;
+        uint8_t flag2E81 = 0;
+        uint32_t stateA = 0;
+        uint32_t stateB = 0;
+        uint32_t stateADC = 0;
+        uint32_t stateAE4 = 0;
+        uint32_t stateAF4 = 0;
+        uint32_t stateAF8 = 0;
+        uint8_t stateAE8 = 0;
+        uint32_t stateBDC = 0;
+        uint32_t stateBE4 = 0;
+        uint32_t stateBF4 = 0;
+        uint32_t stateBF8 = 0;
+        uint8_t stateBE8 = 0;
+        uint32_t descriptorEntry = 0;
+        uint32_t descriptorKey18 = 0;
+        uint32_t descriptorAux08C = 0;
+    };
+
+    const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
+    const auto capture = [manager](ResourceBuildSnapshot& snapshot) {
+        ReadU32(manager, snapshot.managerIndex);
+        ReadU32(manager + 0x2CE0, snapshot.mainKey);
+        ReadU32(manager + 0x2CE4, snapshot.selectedKey);
+        ReadU32(manager + 0x2CFC, snapshot.resourceIndex);
+        ReadU32(manager + 0x2D0C, snapshot.stateMachine);
+        ReadU32(manager + 0x2D10, snapshot.selectedHeader);
+        ReadU32(manager + 0x2D14, snapshot.selectedOffset);
+        ReadU8(manager + 0x2E7A, snapshot.flag2E7A);
+        ReadU8(manager + 0x2E7E, snapshot.flag2E7E);
+        ReadU8(manager + 0x2E7F, snapshot.flag2E7F);
+        ReadU8(manager + 0x2E80, snapshot.flag2E80);
+        ReadU8(manager + 0x2E81, snapshot.flag2E81);
+        ReadU32(0x010C58C4, snapshot.globalKey);
+        ReadU32(manager + 0x04, snapshot.stateA);
+        ReadU32(manager + 0x08, snapshot.stateB);
+
+        if (snapshot.stateA) {
+            const uintptr_t stateA = static_cast<uintptr_t>(snapshot.stateA);
+            ReadU32(stateA + 0xDC, snapshot.stateADC);
+            ReadU32(stateA + 0xE4, snapshot.stateAE4);
+            ReadU8(stateA + 0xE8, snapshot.stateAE8);
+            ReadU32(stateA + 0xF4, snapshot.stateAF4);
+            ReadU32(stateA + 0xF8, snapshot.stateAF8);
+
+            uint32_t chunk = 0;
+            if (snapshot.stateAF4 &&
+                ReadU32(static_cast<uintptr_t>(snapshot.stateAF4) + 0x28, chunk) &&
+                chunk && snapshot.stateAF8 < 0x10000000u) {
+                const uintptr_t entry = static_cast<uintptr_t>(chunk) + snapshot.stateAF8;
+                if (ReadableRange(entry, 0x90)) {
+                    snapshot.descriptorEntry = static_cast<uint32_t>(entry);
+                    ReadU32(entry + 0x18, snapshot.descriptorKey18);
+                    ReadU32(entry + 0x8C, snapshot.descriptorAux08C);
+                }
+            }
+        }
+
+        if (snapshot.stateB) {
+            const uintptr_t stateB = static_cast<uintptr_t>(snapshot.stateB);
+            ReadU32(stateB + 0xDC, snapshot.stateBDC);
+            ReadU32(stateB + 0xE4, snapshot.stateBE4);
+            ReadU8(stateB + 0xE8, snapshot.stateBE8);
+            ReadU32(stateB + 0xF4, snapshot.stateBF4);
+            ReadU32(stateB + 0xF8, snapshot.stateBF8);
+        }
+    };
+
+    ResourceBuildSnapshot before{};
+    capture(before);
+    const int result = g_manufacturerResourceBuild(self);
+    ResourceBuildSnapshot after{};
+    capture(after);
+
+    const uint32_t hit =
+        g_manufacturerResourceBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        const auto logSnapshot = [hit, self, result](const char* phase,
+                                                     const ResourceBuildSnapshot& snap) {
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s self=%p result=%d managerIndex=%08X mainKey=%08X selectedKey=%08X resourceIndex=%08X stateMachine=%08X flags={2E7A:%u,2E7E:%u,2E7F:%u,2E80:%u,2E81:%u} selectedHeader=%08X selectedOffset=%08X globalKey=%08X",
+                 hit, phase, self, result, snap.managerIndex, snap.mainKey,
+                 snap.selectedKey, snap.resourceIndex, snap.stateMachine,
+                 static_cast<unsigned>(snap.flag2E7A),
+                 static_cast<unsigned>(snap.flag2E7E),
+                 static_cast<unsigned>(snap.flag2E7F),
+                 static_cast<unsigned>(snap.flag2E80),
+                 static_cast<unsigned>(snap.flag2E81),
+                 snap.selectedHeader, snap.selectedOffset, snap.globalKey);
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateA=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X descriptorEntry=%08X descriptorKey18=%08X descriptorAux08C=%08X",
+                 hit, phase, snap.stateA, snap.stateADC, snap.stateAE4,
+                 static_cast<unsigned>(snap.stateAE8), snap.stateAF4, snap.stateAF8,
+                 snap.descriptorEntry, snap.descriptorKey18, snap.descriptorAux08C);
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateB=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X",
+                 hit, phase, snap.stateB, snap.stateBDC, snap.stateBE4,
+                 static_cast<unsigned>(snap.stateBE8), snap.stateBF4, snap.stateBF8);
+        };
+        logSnapshot("before", before);
+        logSnapshot("after", after);
+    }
+    return result;
+}
+
 char __fastcall HookedEasyDriveContextRefresh(void* self, void* edx)
 {
     if (!g_easyDriveContextRefresh)
@@ -2475,6 +2603,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Change Car selection signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
+    }
+
+    const lm_address_t manufacturerResourceBuildTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerResourceBuildRva);
+    if (LM_SigScan(kManufacturerResourceBuildSignature,
+                   manufacturerResourceBuildTarget, 64) == manufacturerResourceBuildTarget) {
+        lm_address_t manufacturerResourceBuildTrampoline = 0;
+        if (LM_HookCode(manufacturerResourceBuildTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerResourceBuild),
+                        &manufacturerResourceBuildTrampoline)) {
+            g_manufacturerResourceBuild =
+                reinterpret_cast<ManufacturerResourceBuildFn>(manufacturerResourceBuildTrampoline);
+            LOGF("[addon] Manufacturer resource-build hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceBuildTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceBuildTrampoline)));
+        } else {
+            LOGF("[addon] Manufacturer resource-build hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceBuildTarget)));
+        }
+    } else {
+        LOGF("[addon] Manufacturer resource-build signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceBuildTarget)));
     }
 
     const lm_address_t easyDriveContextRefreshTarget =
