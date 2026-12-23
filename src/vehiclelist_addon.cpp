@@ -1436,6 +1436,12 @@ constexpr uintptr_t kVehicleResourceQueuePumpRva = 0x006D2F10;
 const char kVehicleResourceQueuePumpSignature[] =
     "83 EC 24 53 55 56 8B F1 57";
 
+// Passive trace of the queue-3 consumer method sub_6DE170.
+// IDA EA 0x6DE170 maps to PE RVA 0x006DF170 (runtime VA 0xADF170).
+constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
+const char kVehicleResourceQueue3ConsumeSignature[] =
+    "83 EC 50 56 8B F1 8B 86 28 01 00 00 83 F8 08 0F 87";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2570,6 +2576,9 @@ using VehicleResourceQueuePumpFn =
     void (__thiscall*)(void* self, int updateFlag, char allowDrain);
 VehicleResourceQueuePumpFn g_vehicleResourceQueuePump = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
+using VehicleResourceQueue3ConsumeFn = void (__thiscall*)(void* self);
+VehicleResourceQueue3ConsumeFn g_vehicleResourceQueue3Consume = nullptr;
+std::atomic<uint32_t> g_vehicleResourceQueue3ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue3TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue3TraceManager{0};
 
@@ -3252,6 +3261,136 @@ VehicleResourceQueueSnapshot ReadVehicleResourceQueue3(uintptr_t manager)
     }
 
     return snapshot;
+}
+
+VehicleResourceQueueSnapshot ReadVehicleResourceQueue4(uintptr_t manager)
+{
+    VehicleResourceQueueSnapshot snapshot{};
+
+    // Queue index 4 is stored next to queue index 3 in the manager table.
+    ReadU32(manager + 0x27388, snapshot.queueObject);
+    ReadU32(manager + 0x218A0, snapshot.dispatchGate);
+
+    if (!snapshot.queueObject)
+        return snapshot;
+
+    ReadU32(snapshot.queueObject, snapshot.vtable);
+    if (snapshot.vtable)
+        ReadU32(static_cast<uintptr_t>(snapshot.vtable) + 4,
+                snapshot.vtableMethod1);
+
+    // All manager queues use the same ring header at queueObject + 4.
+    const uintptr_t ring = static_cast<uintptr_t>(snapshot.queueObject) + 4;
+    const bool tableRead = ReadU32(ring + 0x00, snapshot.table);
+    const bool capacityRead = ReadU32(ring + 0x04, snapshot.capacity);
+    const bool countRead = ReadU32(ring + 0x08, snapshot.count);
+    const bool readIndexRead = ReadU32(ring + 0x0C, snapshot.readIndex);
+    const bool writeIndexRead = ReadU32(ring + 0x10, snapshot.writeIndex);
+    const bool dataBaseRead = ReadU32(ring + 0x14, snapshot.dataBase);
+    const bool dataSizeRead = ReadU32(ring + 0x18, snapshot.dataSize);
+    const bool tailRead = ReadU32(ring + 0x1C, snapshot.tail);
+
+    snapshot.readable = tableRead && capacityRead && countRead &&
+        readIndexRead && writeIndexRead && dataBaseRead && dataSizeRead && tailRead;
+    return snapshot;
+}
+
+void LogVehicleResourceQueue3ConsumeSnapshot(
+    const char* phase, uint32_t hit, uintptr_t self, uintptr_t manager,
+    uintptr_t targetManager, uint32_t state, uint32_t activeDescriptor,
+    uint32_t pendingCommands, uint32_t progressF8, uint32_t progress114,
+    uint32_t progress118, const uint32_t* descriptorWords,
+    const VehicleResourceQueueSnapshot& queue3,
+    const VehicleResourceQueueSnapshot& queue4)
+{
+    LOGF("[addon][vehicle-resource-queue3-consume] phase=%s hit=%u self=%08X manager=%08X targetManager=%08X managerMatch=%u state=%u activeDescriptor=%08X pendingCommands=%u progress={%08X,%08X,%08X} descriptor={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} q3={queue:%08X count:%u read:%u write:%u method1:%08X} q4={queue:%08X count:%u read:%u write:%u method1:%08X}",
+         phase, hit, static_cast<uint32_t>(self),
+         static_cast<uint32_t>(manager), static_cast<uint32_t>(targetManager),
+         static_cast<unsigned>(manager == targetManager), state,
+         activeDescriptor, pendingCommands,
+         progressF8, progress114, progress118,
+         descriptorWords[0], descriptorWords[1], descriptorWords[2],
+         descriptorWords[3], descriptorWords[4], descriptorWords[5],
+         descriptorWords[6], descriptorWords[7], descriptorWords[8],
+         descriptorWords[9], descriptorWords[10], descriptorWords[11],
+         descriptorWords[12], descriptorWords[13],
+         queue3.queueObject, queue3.count, queue3.readIndex,
+         queue3.writeIndex, queue3.vtableMethod1,
+         queue4.queueObject, queue4.count, queue4.readIndex,
+         queue4.writeIndex, queue4.vtableMethod1);
+}
+
+void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
+{
+    if (!g_vehicleResourceQueue3Consume)
+        return;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t managerValue = 0;
+    ReadU32(object + 0x48, managerValue);
+    const uintptr_t manager = static_cast<uintptr_t>(managerValue);
+    const uintptr_t targetManager =
+        g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
+    const bool traceArmed =
+        g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed) != 0;
+    const bool traceThisCall = traceArmed && manager == targetManager;
+
+    const uint32_t hit =
+        g_vehicleResourceQueue3ConsumeHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    if (traceThisCall && hit <= 256) {
+        uint32_t state = 0;
+        uint32_t activeDescriptor = 0;
+        uint32_t pendingCommands = 0;
+        uint32_t progressF8 = 0;
+        uint32_t progress114 = 0;
+        uint32_t progress118 = 0;
+        uint32_t words[14]{};
+        ReadU32(object + 0x128, state);
+        ReadU32(object + 0x12C, activeDescriptor);
+        ReadU32(object + 0x2FC, pendingCommands);
+        ReadU32(object + 0x0F8, progressF8);
+        ReadU32(object + 0x114, progress114);
+        ReadU32(object + 0x118, progress118);
+        if (activeDescriptor) {
+            for (size_t i = 0; i < 14; ++i)
+                ReadU32(static_cast<uintptr_t>(activeDescriptor) + i * 4, words[i]);
+        }
+        const VehicleResourceQueueSnapshot queue3 = ReadVehicleResourceQueue3(manager);
+        const VehicleResourceQueueSnapshot queue4 = ReadVehicleResourceQueue4(manager);
+        LogVehicleResourceQueue3ConsumeSnapshot(
+            "before", hit, object, manager, targetManager, state,
+            activeDescriptor, pendingCommands, progressF8, progress114,
+            progress118, words, queue3, queue4);
+    }
+
+    g_vehicleResourceQueue3Consume(self);
+
+    if (traceThisCall && hit <= 256) {
+        uint32_t state = 0;
+        uint32_t activeDescriptor = 0;
+        uint32_t pendingCommands = 0;
+        uint32_t progressF8 = 0;
+        uint32_t progress114 = 0;
+        uint32_t progress118 = 0;
+        uint32_t words[14]{};
+        ReadU32(object + 0x128, state);
+        ReadU32(object + 0x12C, activeDescriptor);
+        ReadU32(object + 0x2FC, pendingCommands);
+        ReadU32(object + 0x0F8, progressF8);
+        ReadU32(object + 0x114, progress114);
+        ReadU32(object + 0x118, progress118);
+        if (activeDescriptor) {
+            for (size_t i = 0; i < 14; ++i)
+                ReadU32(static_cast<uintptr_t>(activeDescriptor) + i * 4, words[i]);
+        }
+        const VehicleResourceQueueSnapshot queue3 = ReadVehicleResourceQueue3(manager);
+        const VehicleResourceQueueSnapshot queue4 = ReadVehicleResourceQueue4(manager);
+        LogVehicleResourceQueue3ConsumeSnapshot(
+            "after", hit, object, manager, targetManager, state,
+            activeDescriptor, pendingCommands, progressF8, progress114,
+            progress118, words, queue3, queue4);
+    }
 }
 
 void LogVehicleResourceQueue3Snapshot(
@@ -4494,6 +4633,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-queue-pump signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)));
+    }
+
+    const lm_address_t vehicleResourceQueue3ConsumeTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueue3ConsumeRva);
+    if (LM_SigScan(kVehicleResourceQueue3ConsumeSignature,
+                   vehicleResourceQueue3ConsumeTarget, 64) ==
+        vehicleResourceQueue3ConsumeTarget) {
+        lm_address_t vehicleResourceQueue3ConsumeTrampoline = 0;
+        if (LM_HookCode(vehicleResourceQueue3ConsumeTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue3Consume),
+                        &vehicleResourceQueue3ConsumeTrampoline)) {
+            g_vehicleResourceQueue3Consume =
+                reinterpret_cast<VehicleResourceQueue3ConsumeFn>(
+                    vehicleResourceQueue3ConsumeTrampoline);
+            LOGF("[addon] vehicle resource-queue3-consume probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-queue3-consume probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-queue3-consume signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
