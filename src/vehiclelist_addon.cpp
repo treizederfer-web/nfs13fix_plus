@@ -1381,7 +1381,7 @@ const char kChangeCarSelectionSignature[] =
 constexpr uintptr_t kChangeCarCandidateValueRva = 0x003282B0;
 const char kChangeCarCandidateValueSignature[] =
     "56 68 68 76 64 6F 8B F1 E8 ?? ?? ?? ?? 85 C0 75 0C 68 68 76 6E 6F 8B CE E8 ?? ?? ?? ?? 8B 4C 24 08 89 01 8B C1 5E C2 04 00";
-constexpr uintptr_t kChangeCarCandidateCallerRva = 0x00292815;
+constexpr uintptr_t kChangeCarCandidateCallerRva = 0x0029281A;
 
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
