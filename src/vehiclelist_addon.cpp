@@ -1460,7 +1460,6 @@ ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
 // The context hook captures only the state object about to receive the original
 // 0x5F62F key. The state-init hook redirects that exact object once.
 std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
-std::atomic<bool> g_manufacturerProbeUsed{false};
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -1982,11 +1981,8 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     uint32_t initKey = key;
     const uintptr_t probeTargetState =
         g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
-    bool probeUnused = false;
     if (key == kManufacturerProbeOriginalKey && probeTargetState &&
-        object == probeTargetState &&
-        g_manufacturerProbeUsed.compare_exchange_strong(
-            probeUnused, true, std::memory_order_relaxed)) {
+        object == probeTargetState) {
         initKey = kManufacturerProbeCandidateKey;
         LOGF("[addon][manufacturer-probe] action=redirect self=%p originalKey=%08X candidateKey=%08X caller=%08X",
              self, key, initKey, static_cast<uint32_t>(caller));
