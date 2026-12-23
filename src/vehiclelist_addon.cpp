@@ -1430,6 +1430,12 @@ constexpr uintptr_t kVehicleResourceCommandEnqueueRva = 0x006E0A70;
 const char kVehicleResourceCommandEnqueueSignature[] =
     "8B 41 44 FF 81 F8 00 00 00 83 81 14 01 00 00 38 8B 49 48 8B 54 24 04 8B 8C 91 78 73 02 00 50 8B";
 
+// Passive trace of the manager's per-frame dispatch of its eight resource queues.
+// IDA EA 0x6D1F10 maps to PE RVA 0x006D2F10.
+constexpr uintptr_t kVehicleResourceQueuePumpRva = 0x006D2F10;
+const char kVehicleResourceQueuePumpSignature[] =
+    "83 EC 24 53 55 56 8B F1 57";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2560,6 +2566,11 @@ using VehicleResourceCommandEnqueueFn =
 VehicleResourceCommandEnqueueFn g_vehicleResourceCommandEnqueue = nullptr;
 std::atomic<uint32_t> g_vehicleResourceCommandEnqueueHits{0};
 
+using VehicleResourceQueuePumpFn =
+    void (__thiscall*)(void* self, int updateFlag, char allowDrain);
+VehicleResourceQueuePumpFn g_vehicleResourceQueuePump = nullptr;
+std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -3070,6 +3081,133 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
     }
 
     return result;
+}
+
+struct VehicleResourceQueueSnapshot {
+    uint32_t queueObject = 0;
+    uint32_t vtable = 0;
+    uint32_t vtableMethod1 = 0;
+    uint32_t dispatchGate = 0;
+    uint32_t table = 0;
+    uint32_t capacity = 0;
+    uint32_t count = 0;
+    uint32_t readIndex = 0;
+    uint32_t writeIndex = 0;
+    uint32_t dataBase = 0;
+    uint32_t dataSize = 0;
+    uint32_t tail = 0;
+    bool readable = false;
+    bool targetCommandFound = false;
+};
+
+VehicleResourceQueueSnapshot ReadVehicleResourceQueue3(uintptr_t manager)
+{
+    VehicleResourceQueueSnapshot snapshot{};
+
+    // sub_6D06A0 stores queue index 3 at manager + 0x27384.
+    ReadU32(manager + 0x27384, snapshot.queueObject);
+    ReadU32(manager + 0x218A0, snapshot.dispatchGate);
+
+    if (!snapshot.queueObject)
+        return snapshot;
+
+    ReadU32(snapshot.queueObject, snapshot.vtable);
+    if (snapshot.vtable)
+        ReadU32(static_cast<uintptr_t>(snapshot.vtable) + 4,
+                snapshot.vtableMethod1);
+
+    // sub_6D6CE0 enqueues through the first ring at queueObject + 4.
+    const uintptr_t ring = static_cast<uintptr_t>(snapshot.queueObject) + 4;
+    const bool tableRead = ReadU32(ring + 0x00, snapshot.table);
+    const bool capacityRead = ReadU32(ring + 0x04, snapshot.capacity);
+    const bool countRead = ReadU32(ring + 0x08, snapshot.count);
+    const bool readIndexRead = ReadU32(ring + 0x0C, snapshot.readIndex);
+    const bool writeIndexRead = ReadU32(ring + 0x10, snapshot.writeIndex);
+    const bool dataBaseRead = ReadU32(ring + 0x14, snapshot.dataBase);
+    const bool dataSizeRead = ReadU32(ring + 0x18, snapshot.dataSize);
+    const bool tailRead = ReadU32(ring + 0x1C, snapshot.tail);
+
+    snapshot.readable = tableRead && capacityRead && countRead &&
+        readIndexRead && writeIndexRead && dataBaseRead && dataSizeRead && tailRead;
+
+    if (!snapshot.readable || !snapshot.count || !snapshot.capacity ||
+        !snapshot.table)
+        return snapshot;
+
+    const uint32_t sampleCount = snapshot.count < 5 ? snapshot.count : 5;
+    for (uint32_t ordinal = 0; ordinal < sampleCount; ++ordinal) {
+        const uint32_t index = static_cast<uint32_t>(
+            (static_cast<uint64_t>(snapshot.readIndex) + ordinal) %
+            snapshot.capacity);
+        const uintptr_t slot = static_cast<uintptr_t>(snapshot.table) +
+            static_cast<uintptr_t>(index) * 8;
+
+        uint32_t payload = 0;
+        uint32_t payloadSize = 0;
+        if (!ReadU32(slot, payload) || !ReadU32(slot + 4, payloadSize) ||
+            !payload || payloadSize < 24 || payloadSize > 256)
+            continue;
+
+        uint32_t words[14]{};
+        const size_t wordCount = payloadSize / 4 < 14 ? payloadSize / 4 : 14;
+        for (size_t i = 0; i < wordCount; ++i)
+            ReadU32(static_cast<uintptr_t>(payload) + i * 4, words[i]);
+
+        // This is the type-10, 56-byte command observed for VEH_2000000001_HI.
+        if (payloadSize == 56 && words[0] == 10 && words[2] == 4 &&
+            words[4] == 0x6B3D8137 && words[5] == 0x80000000) {
+            snapshot.targetCommandFound = true;
+            LOGF("[addon][vehicle-resource-queue3-item] queue=%08X ordinal=%u index=%u payload=%08X size=%u words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
+                 snapshot.queueObject, ordinal, index, payload, payloadSize,
+                 words[0], words[1], words[2], words[3], words[4], words[5],
+                 words[6], words[7], words[8], words[9], words[10], words[11],
+                 words[12], words[13]);
+        }
+    }
+
+    return snapshot;
+}
+
+void LogVehicleResourceQueue3Snapshot(
+    const char* phase, uint32_t hit, uintptr_t manager,
+    const VehicleResourceQueueSnapshot& snapshot, int updateFlag,
+    char allowDrain)
+{
+    LOGF("[addon][vehicle-resource-queue3-pump] phase=%s hit=%u manager=%p updateFlag=%d allowDrain=%u gate218A0=%u queue=%08X vtable=%08X method1=%08X readable=%u ringA={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} targetCommand=%u",
+         phase, hit, reinterpret_cast<void*>(manager), updateFlag,
+         static_cast<unsigned>(static_cast<uint8_t>(allowDrain)),
+         snapshot.dispatchGate, snapshot.queueObject, snapshot.vtable,
+         snapshot.vtableMethod1, static_cast<unsigned>(snapshot.readable),
+         snapshot.table, snapshot.capacity, snapshot.count, snapshot.readIndex,
+         snapshot.writeIndex, snapshot.dataBase, snapshot.dataSize, snapshot.tail,
+         static_cast<unsigned>(snapshot.targetCommandFound));
+}
+
+void __fastcall HookedVehicleResourceQueuePump(
+    void* self, void* edx, int updateFlag, char allowDrain)
+{
+    if (!g_vehicleResourceQueuePump)
+        return;
+
+    const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
+    const VehicleResourceQueueSnapshot before = ReadVehicleResourceQueue3(manager);
+
+    const uint32_t hit =
+        g_vehicleResourceQueuePumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    const bool logThisCall =
+        before.targetCommandFound || (before.readable && before.count != 0);
+    if (logThisCall && hit <= 256)
+        LogVehicleResourceQueue3Snapshot(
+            "before", hit, manager, before, updateFlag, allowDrain);
+
+    g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+
+    if (logThisCall && hit <= 256) {
+        const VehicleResourceQueueSnapshot after = ReadVehicleResourceQueue3(manager);
+        LogVehicleResourceQueue3Snapshot(
+            "after", hit, manager, after, updateFlag, allowDrain);
+    }
 }
 
 int __fastcall HookedVehicleResourceLookup(
@@ -4226,6 +4364,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-command-enqueue signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCommandEnqueueTarget)));
+    }
+
+    const lm_address_t vehicleResourceQueuePumpTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueuePumpRva);
+    if (LM_SigScan(kVehicleResourceQueuePumpSignature,
+                   vehicleResourceQueuePumpTarget, 64) ==
+        vehicleResourceQueuePumpTarget) {
+        lm_address_t vehicleResourceQueuePumpTrampoline = 0;
+        if (LM_HookCode(vehicleResourceQueuePumpTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueuePump),
+                        &vehicleResourceQueuePumpTrampoline)) {
+            g_vehicleResourceQueuePump =
+                reinterpret_cast<VehicleResourceQueuePumpFn>(
+                    vehicleResourceQueuePumpTrampoline);
+            LOGF("[addon] vehicle resource-queue-pump probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-queue-pump probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-queue-pump signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
