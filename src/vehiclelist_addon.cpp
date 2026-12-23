@@ -1404,6 +1404,15 @@ constexpr uintptr_t kVehicleResourceManagerFinalizeRva = 0x006DB450;
 const char kVehicleResourceManagerFinalizeSignature[] =
     "56 8B F1 8B 46 ?? 83 C0 FE";
 
+// Passive probes for the resource-cache lookup and its completion dispatch.
+// IDA EAs 0x6DB200 and 0x6DB050 map to these PE RVAs after adding .text RVA 0x1000.
+constexpr uintptr_t kVehicleResourceLookupRva = 0x006DC200; // sub_6DB200
+const char kVehicleResourceLookupSignature[] =
+    "81 EC 10 01 00 00 56 57 8B F1 8B 7E 48";
+constexpr uintptr_t kVehicleResourceDispatchRva = 0x006DC050; // sub_6DB050
+const char kVehicleResourceDispatchSignature[] =
+    "83 EC 24 53 55 56 8B F1 8A 96 54 03 00 00";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2512,6 +2521,15 @@ std::atomic<uint32_t> g_vehicleResourceManagerFinalizeHits{0};
 std::atomic<uintptr_t> g_addonTestResourceManager{0};
 std::atomic<uintptr_t> g_addonTestPairAddress{0};
 
+using VehicleResourceLookupFn =
+    int (__thiscall*)(void* self, char mode, uint32_t* outValue);
+VehicleResourceLookupFn g_vehicleResourceLookup = nullptr;
+std::atomic<uint32_t> g_vehicleResourceLookupHits{0};
+
+using VehicleResourceDispatchFn = int (__fastcall*)(void* self, void* edx);
+VehicleResourceDispatchFn g_vehicleResourceDispatch = nullptr;
+std::atomic<uint32_t> g_vehicleResourceDispatchHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2788,6 +2806,124 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
              after.managerState, after.pendingCount,
              static_cast<unsigned>(after.descriptorState),
              static_cast<unsigned>(after.descriptorStateRead));
+    }
+    return result;
+}
+
+void CopyVehicleResourcePath(uintptr_t object, char mode,
+                               char (&path)[160], bool& readable)
+{
+    const uintptr_t address = object + (mode ? 0x248 : 0x160);
+    readable = false;
+    for (size_t i = 0; i + 1 < sizeof(path); ++i) {
+        uint8_t value = 0;
+        if (!ReadU8(address + i, value))
+            break;
+        path[i] = static_cast<char>(value);
+        readable = true;
+        if (!value)
+            break;
+    }
+    path[sizeof(path) - 1] = 0;
+}
+
+int __fastcall HookedVehicleResourceLookup(
+    void* self, void* edx, char mode, uint32_t* outValue)
+{
+    if (!g_vehicleResourceLookup)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    char path[160]{};
+    bool pathReadable = false;
+    CopyVehicleResourcePath(object, mode, path, pathReadable);
+
+    uint32_t outBefore = 0;
+    uint32_t outAfter = 0;
+    const bool outReadBefore = outValue &&
+        ReadU32(reinterpret_cast<uintptr_t>(outValue), outBefore);
+
+    uint32_t sequenceLow = 0;
+    uint32_t sequenceHigh = 0;
+    uint32_t keyLow = 0;
+    uint32_t keyHigh = 0;
+    uint32_t resourceIndex = 0;
+    uint32_t state = 0;
+    const bool sequenceLowRead = ReadU32(object + 0x378, sequenceLow);
+    const bool sequenceHighRead = ReadU32(object + 0x37C, sequenceHigh);
+    const bool keyLowRead = ReadU32(object + 0x3A8, keyLow);
+    const bool keyHighRead = ReadU32(object + 0x3AC, keyHigh);
+    const bool resourceIndexRead = ReadU32(object + 0x3B0, resourceIndex);
+    const bool stateRead = ReadU32(object + 0x120, state);
+
+    const uint32_t hit =
+        g_vehicleResourceLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int result = g_vehicleResourceLookup(self, mode, outValue);
+
+    const bool outReadAfter = outValue &&
+        ReadU32(reinterpret_cast<uintptr_t>(outValue), outAfter);
+    if (hit <= 256) {
+        LOGF("[addon][vehicle-resource-lookup] hit=%u self=%p mode=%u pathReadable=%u path=%s caller=%08X result=%d out=%p outBefore=%08X outAfter=%08X outRead={%u,%u} sequence={%08X,%08X} sequenceRead={%u,%u} resourceKey={%08X,%08X} keyRead={%u,%u} resourceIndex=%u resourceIndexRead=%u state=%u stateRead=%u",
+             hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
+             static_cast<unsigned>(pathReadable), path,
+             static_cast<uint32_t>(caller), result, outValue,
+             outBefore, outAfter,
+             static_cast<unsigned>(outReadBefore),
+             static_cast<unsigned>(outReadAfter),
+             sequenceLow, sequenceHigh,
+             static_cast<unsigned>(sequenceLowRead),
+             static_cast<unsigned>(sequenceHighRead),
+             keyLow, keyHigh,
+             static_cast<unsigned>(keyLowRead),
+             static_cast<unsigned>(keyHighRead),
+             resourceIndex, static_cast<unsigned>(resourceIndexRead),
+             state, static_cast<unsigned>(stateRead));
+    }
+    return result;
+}
+
+int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
+{
+    if (!g_vehicleResourceDispatch)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    char mode = 0;
+    uint32_t modeRaw = 0;
+    ReadU32(object + 0x354, modeRaw);
+    mode = static_cast<char>(modeRaw & 0xFF);
+
+    char path[160]{};
+    bool pathReadable = false;
+    CopyVehicleResourcePath(object, mode, path, pathReadable);
+
+    uint32_t resourceObject = 0;
+    uint32_t resourceOffset = 0;
+    uint32_t resourceIndex = 0;
+    uint32_t callbackObject = 0;
+    uint32_t callbackContext = 0;
+    ReadU32(object + 0x3A8, resourceObject);
+    ReadU32(object + 0x3AC, resourceOffset);
+    ReadU32(object + 0x3B0, resourceIndex);
+    ReadU32(object + (mode ? 0x34C : 0x238), callbackObject);
+    ReadU32(object + (mode ? 0x350 : 0x23C), callbackContext);
+
+    const uint32_t hit =
+        g_vehicleResourceDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int result = g_vehicleResourceDispatch(self, edx);
+
+    uint32_t resourceObjectAfter = 0;
+    uint32_t resourceOffsetAfter = 0;
+    ReadU32(object + 0x3A8, resourceObjectAfter);
+    ReadU32(object + 0x3AC, resourceOffsetAfter);
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-resource-dispatch] hit=%u self=%p mode=%u pathReadable=%u path=%s callback={%08X,%08X} resourceBefore={%08X,%08X} resourceIndex=%u resourceAfter={%08X,%08X} result=%d",
+             hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
+             static_cast<unsigned>(pathReadable), path,
+             callbackObject, callbackContext,
+             resourceObject, resourceOffset, resourceIndex,
+             resourceObjectAfter, resourceOffsetAfter, result);
     }
     return result;
 }
@@ -3633,6 +3769,50 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-manager-finalize probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceManagerFinalizeTarget)));
+    }
+
+    const lm_address_t vehicleResourceLookupTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceLookupRva);
+    if (LM_SigScan(kVehicleResourceLookupSignature, vehicleResourceLookupTarget, 64) ==
+        vehicleResourceLookupTarget) {
+        lm_address_t vehicleResourceLookupTrampoline = 0;
+        if (LM_HookCode(vehicleResourceLookupTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceLookup),
+                        &vehicleResourceLookupTrampoline)) {
+            g_vehicleResourceLookup =
+                reinterpret_cast<VehicleResourceLookupFn>(vehicleResourceLookupTrampoline);
+            LOGF("[addon] vehicle resource-lookup probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceLookupTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceLookupTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-lookup probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-lookup probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceLookupTarget)));
+    }
+
+    const lm_address_t vehicleResourceDispatchTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceDispatchRva);
+    if (LM_SigScan(kVehicleResourceDispatchSignature, vehicleResourceDispatchTarget, 64) ==
+        vehicleResourceDispatchTarget) {
+        lm_address_t vehicleResourceDispatchTrampoline = 0;
+        if (LM_HookCode(vehicleResourceDispatchTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceDispatch),
+                        &vehicleResourceDispatchTrampoline)) {
+            g_vehicleResourceDispatch =
+                reinterpret_cast<VehicleResourceDispatchFn>(vehicleResourceDispatchTrampoline);
+            LOGF("[addon] vehicle resource-dispatch probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-dispatch probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-dispatch probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
