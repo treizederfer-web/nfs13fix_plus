@@ -2130,6 +2130,11 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
         uint32_t descriptorEntry = 0;
         uint32_t descriptorKey18 = 0;
         uint32_t descriptorAux08C = 0;
+        uint32_t descriptorType1C = 0;
+        uint32_t classificationObject = 0;
+        uint32_t classificationTypeD8 = 0;
+        uint32_t classificationType130 = 0;
+        uint8_t classificationReady = 0;
     };
 
     const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
@@ -2168,7 +2173,52 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
                 if (ReadableRange(entry, 0x90)) {
                     snapshot.descriptorEntry = static_cast<uint32_t>(entry);
                     ReadU32(entry + 0x18, snapshot.descriptorKey18);
+                    ReadU32(entry + 0x1C, snapshot.descriptorType1C);
                     ReadU32(entry + 0x8C, snapshot.descriptorAux08C);
+                }
+            }
+        }
+
+        // sub_2E4EA0 classifies a resource by comparing its entry+0x1C
+        // value against the active global resource IDs at +0xD8 and +0x130.
+        // Capture the exact operands so the 2E90 gate can be understood
+        // without guessing or forcing the flag.
+        uint32_t globalRoot = 0;
+        uint32_t globalOffset = 0;
+        uint32_t globalContainer = 0;
+        uint32_t globalEntry = 0;
+        uint32_t globalEntryOffset = 0;
+        uint32_t globalResourceBase = 0;
+        const uint32_t maxAddress = std::numeric_limits<uint32_t>::max();
+        if (ReadU32(0x010EDAC0, globalRoot) &&
+            ReadU32(0x010EDAC4, globalOffset) &&
+            globalRoot <= maxAddress - 0x28 &&
+            ReadU32(static_cast<uintptr_t>(globalRoot) + 0x28, globalContainer)) {
+            const uint64_t slot64 = static_cast<uint64_t>(globalContainer) +
+                                    static_cast<uint64_t>(globalOffset) + 0x24;
+            if (slot64 <= static_cast<uint64_t>(maxAddress) - 8) {
+                const uintptr_t slot = static_cast<uintptr_t>(slot64);
+                if (ReadU32(slot, globalEntry) &&
+                    ReadU32(slot + 4, globalEntryOffset) &&
+                    globalEntry <= maxAddress - 0x28 &&
+                    ReadU32(static_cast<uintptr_t>(globalEntry) + 0x28,
+                            globalResourceBase)) {
+                    const uint64_t classObject64 =
+                        static_cast<uint64_t>(globalResourceBase) +
+                        static_cast<uint64_t>(globalEntryOffset);
+                    if (classObject64 <=
+                        static_cast<uint64_t>(maxAddress) - 0x130) {
+                        snapshot.classificationObject =
+                            static_cast<uint32_t>(classObject64);
+                        const uintptr_t classObject =
+                            static_cast<uintptr_t>(snapshot.classificationObject);
+                        if (ReadU32(classObject + 0xD8,
+                                    snapshot.classificationTypeD8) &&
+                            ReadU32(classObject + 0x130,
+                                    snapshot.classificationType130)) {
+                            snapshot.classificationReady = 1;
+                        }
+                    }
                 }
             }
         }
@@ -2205,10 +2255,19 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
                  static_cast<unsigned>(snap.flag2E90),
                  static_cast<unsigned>(snap.flag2E91),
                  snap.selectedHeader, snap.selectedOffset, snap.globalKey);
-            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateA=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X descriptorEntry=%08X descriptorKey18=%08X descriptorAux08C=%08X",
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateA=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X descriptorEntry=%08X descriptorKey18=%08X descriptorType1C=%08X descriptorAux08C=%08X",
                  hit, phase, snap.stateA, snap.stateADC, snap.stateAE4,
                  static_cast<unsigned>(snap.stateAE8), snap.stateAF4, snap.stateAF8,
-                 snap.descriptorEntry, snap.descriptorKey18, snap.descriptorAux08C);
+                 snap.descriptorEntry, snap.descriptorKey18, snap.descriptorType1C,
+                 snap.descriptorAux08C);
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s classifierReady=%u classObject=%08X expectedD8=%08X expected130=%08X typeMatches={D8:%u,130:%u}",
+                 hit, phase, static_cast<unsigned>(snap.classificationReady),
+                 snap.classificationObject, snap.classificationTypeD8,
+                 snap.classificationType130,
+                 static_cast<unsigned>(snap.classificationReady &&
+                     snap.descriptorType1C == snap.classificationTypeD8),
+                 static_cast<unsigned>(snap.classificationReady &&
+                     snap.descriptorType1C == snap.classificationType130));
             LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateB=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X",
                  hit, phase, snap.stateB, snap.stateBDC, snap.stateBE4,
                  static_cast<unsigned>(snap.stateBE8), snap.stateBF4, snap.stateBF8);
