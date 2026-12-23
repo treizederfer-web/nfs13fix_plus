@@ -2993,6 +2993,8 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     uint32_t stateBefore = 0;
     uint32_t primaryCountBefore = 0;
     uint32_t secondaryCountBefore = 0;
+    uint32_t resultDataPointerBefore = 0;
+    uint32_t resultDataIndexBefore = 0;
     uint8_t flag358Before = 0;
     uint8_t flag404Before = 0;
     uint8_t flag405Before = 0;
@@ -3001,6 +3003,8 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     ReadU32(object + 0x120, stateBefore);
     ReadU32(object + 0x0C, primaryCountBefore);
     ReadU32(object + 0x2C, secondaryCountBefore);
+    ReadU32(object + 0x36C, resultDataPointerBefore);
+    ReadU32(object + 0x370, resultDataIndexBefore);
     ReadU8(object + 0x358, flag358Before);
     ReadU8(object + 0x404, flag404Before);
     ReadU8(object + 0x405, flag405Before);
@@ -3008,9 +3012,10 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     ReadU8(object + 0x408, flag408Before);
 
     if (hit <= 128) {
-        LOGF("[addon][vehicle-resource-events] phase=before hit=%u self=%p pathReadable=%u path=%s mode=%u state=%u flags={358:%u,404:%u,405:%u,407:%u,408:%u} queueCounts={primary:%u,secondary:%u}",
+        LOGF("[addon][vehicle-resource-events] phase=before hit=%u self=%p pathReadable=%u path=%s mode=%u state=%u resultData={pointer:%08X,index:%u} flags={358:%u,404:%u,405:%u,407:%u,408:%u} queueCounts={primary:%u,secondary:%u}",
              hit, self, static_cast<unsigned>(pathReadable), path,
              static_cast<unsigned>(mode), stateBefore,
+             resultDataPointerBefore, resultDataIndexBefore,
              static_cast<unsigned>(flag358Before),
              static_cast<unsigned>(flag404Before),
              static_cast<unsigned>(flag405Before),
@@ -3026,6 +3031,8 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     uint32_t stateAfter = 0;
     uint32_t primaryCountAfter = 0;
     uint32_t secondaryCountAfter = 0;
+    uint32_t resultDataPointerAfter = 0;
+    uint32_t resultDataIndexAfter = 0;
     uint8_t flag358After = 0;
     uint8_t flag404After = 0;
     uint8_t flag405After = 0;
@@ -3034,6 +3041,8 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     ReadU32(object + 0x120, stateAfter);
     ReadU32(object + 0x0C, primaryCountAfter);
     ReadU32(object + 0x2C, secondaryCountAfter);
+    ReadU32(object + 0x36C, resultDataPointerAfter);
+    ReadU32(object + 0x370, resultDataIndexAfter);
     ReadU8(object + 0x358, flag358After);
     ReadU8(object + 0x404, flag404After);
     ReadU8(object + 0x405, flag405After);
@@ -3041,8 +3050,10 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     ReadU8(object + 0x408, flag408After);
 
     if (hit <= 128) {
-        LOGF("[addon][vehicle-resource-events] phase=after hit=%u result=%d state={%u,%u} flags={358:%u->%u,404:%u->%u,405:%u->%u,407:%u->%u,408:%u->%u} queueCounts={primary:%u->%u,secondary:%u->%u}",
+        LOGF("[addon][vehicle-resource-events] phase=after hit=%u result=%d state={%u,%u} resultData={pointer:%08X->%08X,index:%u->%u} flags={358:%u->%u,404:%u->%u,405:%u->%u,407:%u->%u,408:%u->%u} queueCounts={primary:%u->%u,secondary:%u->%u}",
              hit, result, stateBefore, stateAfter,
+             resultDataPointerBefore, resultDataPointerAfter,
+             resultDataIndexBefore, resultDataIndexAfter,
              static_cast<unsigned>(flag358Before), static_cast<unsigned>(flag358After),
              static_cast<unsigned>(flag404Before), static_cast<unsigned>(flag404After),
              static_cast<unsigned>(flag405Before), static_cast<unsigned>(flag405After),
@@ -3866,66 +3877,76 @@ void LogVehicleResourceQueue5Snapshot(const char* phase, uintptr_t manager)
          words[0], words[1], words[2], words[3], words[4], words[5],
          words[6], words[7], words[8], words[9], words[10], words[11]);
 
-    // sub_6DD830 uses two alternating worker slots, separated by 0xDE0.
-    // Each slot exposes its state at +0x12C, follow-up queue id at +0x130,
-    // and asynchronous completion status / sequence at +0xEF0/+0xEF4.
+    // sub_6DD830 maintains two worker records beginning at queue+0x128,
+    // separated by 0xDE0. sub_6DBB20 reads state +4, destination queue id +8,
+    // completion status +0xDC8, and emits the output-field address +0xDD0.
     uint32_t workerSelector = 0;
     const bool selectorRead = ReadU32(static_cast<uintptr_t>(queueObject) + 0x53A8,
                                       workerSelector);
+    uint32_t workerIndex[2]{};
     uint32_t workerState[2]{};
     uint32_t workerRoute[2]{};
-    uint32_t workerResult[2]{};
-    uint32_t workerSequence[2]{};
+    uint32_t workerStatus[2]{};
+    uint32_t workerOutputValue[2]{};
     bool workerReads[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
         const uintptr_t slot = static_cast<uintptr_t>(queueObject) +
             static_cast<uintptr_t>(i) * 0xDE0;
         workerReads[i] =
+            ReadU32(slot + 0x128, workerIndex[i]) &&
             ReadU32(slot + 0x12C, workerState[i]) &&
             ReadU32(slot + 0x130, workerRoute[i]) &&
-            ReadU32(slot + 0xEF0, workerResult[i]) &&
-            ReadU32(slot + 0xEF4, workerSequence[i]);
+            ReadU32(slot + 0xEF0, workerStatus[i]) &&
+            ReadU32(slot + 0xEF8, workerOutputValue[i]);
     }
-    LOGF("[addon][vehicle-resource-queue5-workers] phase=%s queue=%08X selector=%u selectorRead=%u slot0={read:%u state:%u route:%d result:%u sequence:%u} slot1={read:%u state:%u route:%d result:%u sequence:%u}",
+    LOGF("[addon][vehicle-resource-queue5-workers] phase=%s queue=%08X selector=%u selectorRead=%u slot0={read:%u index:%u state:%u route:%d status:%u outputValue:%08X outputField:%08X} slot1={read:%u index:%u state:%u route:%d status:%u outputValue:%08X outputField:%08X}",
          phase, queueObject, workerSelector, static_cast<unsigned>(selectorRead),
-         static_cast<unsigned>(workerReads[0]), workerState[0],
-         static_cast<int32_t>(workerRoute[0]), workerResult[0], workerSequence[0],
-         static_cast<unsigned>(workerReads[1]), workerState[1],
-         static_cast<int32_t>(workerRoute[1]), workerResult[1], workerSequence[1]);
+         static_cast<unsigned>(workerReads[0]), workerIndex[0], workerState[0],
+         static_cast<int32_t>(workerRoute[0]), workerStatus[0], workerOutputValue[0],
+         queueObject + 0xEF8,
+         static_cast<unsigned>(workerReads[1]), workerIndex[1], workerState[1],
+         static_cast<int32_t>(workerRoute[1]), workerStatus[1], workerOutputValue[1],
+         queueObject + 0x1CD8);
 
-    // Worker follow-ups use route -2: sub_6DBB20 indexes the manager queue table
-    // at manager + 0x27378 + 4*(-2), i.e. manager + 0x27370.
-    uint32_t specialQueue = 0;
-    const bool specialQueueRead = ReadU32(manager + 0x27370, specialQueue);
-    uint32_t specialQueueId = 0;
-    uint32_t specialOwner = 0;
-    uint32_t specialVtable = 0;
-    uint32_t specialMethod1 = 0;
-    uint32_t specialTable = 0;
-    uint32_t specialCapacity = 0;
-    uint32_t specialCount = 0;
-    uint32_t specialRead = 0;
-    uint32_t specialWrite = 0;
-    bool specialRingBRead = false;
-    if (specialQueue) {
-        ReadU32(static_cast<uintptr_t>(specialQueue) + 0x44, specialQueueId);
-        ReadU32(static_cast<uintptr_t>(specialQueue) + 0x48, specialOwner);
-        if (ReadU32(specialQueue, specialVtable) && specialVtable)
-            ReadU32(static_cast<uintptr_t>(specialVtable) + 4, specialMethod1);
-        const uintptr_t specialRingB = static_cast<uintptr_t>(specialQueue) + 0x24;
-        specialRingBRead =
-            ReadU32(specialRingB + 0x00, specialTable) &&
-            ReadU32(specialRingB + 0x04, specialCapacity) &&
-            ReadU32(specialRingB + 0x08, specialCount) &&
-            ReadU32(specialRingB + 0x0C, specialRead) &&
-            ReadU32(specialRingB + 0x10, specialWrite);
+    // sub_6DBB20 routes worker follow-ups using *(worker+2), an index into
+    // the owning manager's eight-entry queue table at manager+0x27378.
+    for (uint32_t i = 0; i < 2; ++i) {
+        const int32_t route = static_cast<int32_t>(workerRoute[i]);
+        uint32_t destinationQueue = 0;
+        bool destinationRead = false;
+        uint32_t destinationId = 0;
+        uint32_t destinationOwner = 0;
+        uint32_t destinationVtable = 0;
+        uint32_t destinationMethod1 = 0;
+        uint32_t ringBTable = 0;
+        uint32_t ringBCapacity = 0;
+        uint32_t ringBCount = 0;
+        uint32_t ringBRead = 0;
+        uint32_t ringBWrite = 0;
+        if (workerReads[i] && route >= 0 && route < 8) {
+            destinationRead = ReadU32(manager + 0x27378 +
+                                      static_cast<uintptr_t>(route) * 4,
+                                      destinationQueue);
+            if (destinationRead && destinationQueue) {
+                ReadU32(static_cast<uintptr_t>(destinationQueue) + 0x44, destinationId);
+                ReadU32(static_cast<uintptr_t>(destinationQueue) + 0x48, destinationOwner);
+                if (ReadU32(destinationQueue, destinationVtable) && destinationVtable)
+                    ReadU32(static_cast<uintptr_t>(destinationVtable) + 4,
+                            destinationMethod1);
+                const uintptr_t ringB = static_cast<uintptr_t>(destinationQueue) + 0x24;
+                ReadU32(ringB + 0x00, ringBTable);
+                ReadU32(ringB + 0x04, ringBCapacity);
+                ReadU32(ringB + 0x08, ringBCount);
+                ReadU32(ringB + 0x0C, ringBRead);
+                ReadU32(ringB + 0x10, ringBWrite);
+            }
+        }
+        LOGF("[addon][vehicle-resource-worker-route] phase=%s sourceQueue=%08X worker=%u route=%d managerSlotRead=%u destinationQueue=%08X destinationQid=%u destinationOwner=%08X vtable=%08X method1=%08X ringB={table:%08X capacity:%u count:%u read:%u write:%u}",
+             phase, queueObject, i, route, static_cast<unsigned>(destinationRead),
+             destinationQueue, destinationId, destinationOwner,
+             destinationVtable, destinationMethod1, ringBTable, ringBCapacity,
+             ringBCount, ringBRead, ringBWrite);
     }
-    LOGF("[addon][vehicle-resource-special-queue] phase=%s manager=%08X tableMinus2Read=%u queue=%08X qid=%d owner=%08X vtable=%08X method1=%08X ringB={readable:%u capacity:%u count:%u read:%u write:%u}",
-         phase, static_cast<uint32_t>(manager),
-         static_cast<unsigned>(specialQueueRead), specialQueue,
-         static_cast<int32_t>(specialQueueId), specialOwner,
-         specialVtable, specialMethod1, static_cast<unsigned>(specialRingBRead),
-         specialCapacity, specialCount, specialRead, specialWrite);
 }
 void __fastcall HookedVehicleResourceQueuePump(
     void* self, void* edx, int updateFlag, char allowDrain)
