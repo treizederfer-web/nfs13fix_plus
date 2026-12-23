@@ -44,6 +44,11 @@ constexpr uintptr_t kGameAllocatorRva = 0x008C7230;  // sub_CC7230, thread-safe 
 constexpr uint32_t kDonorVehicleId = 435169;
 constexpr uint32_t kAddonTestVehicleId = 2000000001; // positive signed ID; append only if > final vanilla ID
 
+// TEMPORARY, one-shot EasyDrive probe: initialize the target state from a known
+// 0x45D55-bearing resource instead of the current 0x5F62F resource.
+constexpr uint32_t kManufacturerProbeOriginalKey = 0x0005F62F;
+constexpr uint32_t kManufacturerProbeCandidateKey = 0x0010FEAF; // resource-table index 31
+
 struct MappingPair {
     uint32_t descriptorIndex;
     uint32_t localIndex;
@@ -1452,6 +1457,11 @@ std::atomic<uint32_t> g_manufacturerStateInitializeHits{0};
 using ManufacturerContextUpdateFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
 
+// The context hook captures only the state object about to receive the original
+// 0x5F62F key. The state-init hook redirects that exact object once.
+std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
+std::atomic<bool> g_manufacturerProbeUsed{false};
+
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
 std::atomic<uint32_t> g_manufacturerResourceSelectHits{0};
@@ -1969,6 +1979,19 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
         g_manufacturerStateInitializeHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t initKey = key;
+    const uintptr_t probeTargetState =
+        g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
+    bool probeUnused = false;
+    if (key == kManufacturerProbeOriginalKey && probeTargetState &&
+        object == probeTargetState &&
+        g_manufacturerProbeUsed.compare_exchange_strong(
+            probeUnused, true, std::memory_order_relaxed)) {
+        initKey = kManufacturerProbeCandidateKey;
+        LOGF("[addon][manufacturer-probe] action=redirect self=%p originalKey=%08X candidateKey=%08X caller=%08X",
+             self, key, initKey, static_cast<uint32_t>(caller));
+    }
+
     uint8_t e8Before = 0, e9Before = 0;
     uint32_t dcBefore = 0, e4Before = 0, f4Before = 0, f8Before = 0;
     ReadU8(object + 0xE8, e8Before);
@@ -1984,13 +2007,13 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
         LogManufacturerResourceComponentCandidates(object, key, hit);
 
     if (hit <= 128) {
-        LOGF("[addon][manufacturer-state-init] phase=before hit=%u self=%p key=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
-             hit, self, key, e4Before, dcBefore, static_cast<unsigned>(e8Before),
+        LOGF("[addon][manufacturer-state-init] phase=before hit=%u self=%p key=%08X initKey=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X caller=%08X",
+             hit, self, key, initKey, e4Before, dcBefore, static_cast<unsigned>(e8Before),
              static_cast<unsigned>(e9Before), f4Before, f8Before,
              static_cast<uint32_t>(caller));
     }
 
-    const int result = g_manufacturerStateInitialize(self, key);
+    const int result = g_manufacturerStateInitialize(self, initKey);
 
     uint8_t e8After = 0, e9After = 0;
     uint32_t dcAfter = 0, e4After = 0, f4After = 0, f8After = 0;
@@ -2018,8 +2041,8 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     }
 
     if (hit <= 128) {
-        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X entry=%08X entryKey18=%08X auxKey08C=%08X caller=%08X",
-             hit, self, key, static_cast<uint32_t>(result), e4After, dcAfter,
+        LOGF("[addon][manufacturer-state-init] phase=after hit=%u self=%p key=%08X initKey=%08X result=%08X e4=%08X dc=%08X e8=%u e9=%u f4=%08X f8=%08X entry=%08X entryKey18=%08X auxKey08C=%08X caller=%08X",
+             hit, self, key, initKey, static_cast<uint32_t>(result), e4After, dcAfter,
              static_cast<unsigned>(e8After), static_cast<unsigned>(e9After),
              f4After, f8After, selectedEntry32, selectedEntryKey18, selectedAuxKey08C,
              static_cast<uint32_t>(caller));
@@ -2093,6 +2116,16 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
              hit, self, contextIndex, key, static_cast<unsigned>(initializeFlag), stateObject,
              static_cast<unsigned>(stateE8Before), static_cast<unsigned>(stateE9Before),
              static_cast<uint32_t>(caller));
+    }
+
+    if (key == kManufacturerProbeOriginalKey && initializeFlag == 0 && stateObject) {
+        uintptr_t noProbeTarget = 0;
+        if (g_manufacturerProbeTargetState.compare_exchange_strong(
+                noProbeTarget, static_cast<uintptr_t>(stateObject),
+                std::memory_order_relaxed)) {
+            LOGF("[addon][manufacturer-probe] target-captured context=%p state=%08X originalKey=%08X candidateKey=%08X",
+                 self, stateObject, key, kManufacturerProbeCandidateKey);
+        }
     }
 
     const int result = g_manufacturerContextUpdate(self, key);
