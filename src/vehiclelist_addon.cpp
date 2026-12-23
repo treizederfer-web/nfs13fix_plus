@@ -1383,6 +1383,15 @@ const char kChangeCarCandidateValueSignature[] =
     "56 68 68 76 64 6F 8B F1 E8 ?? ?? ?? ?? 85 C0 75 0C 68 68 76 6E 6F 8B CE E8 ?? ?? ?? ?? 8B 4C 24 08 89 01 8B C1 5E C2 04 00";
 constexpr uintptr_t kChangeCarCandidateCallerRva = 0x0029281A;
 
+// Read-only crash probes: request creation and the per-slot context update.
+// IDA EAs 0x17AC70 and 0x192AC0 map to PE RVAs after adding the .text RVA 0x1000.
+constexpr uintptr_t kVehicleResourceRequestRva = 0x0017BC70; // sub_17AC70
+const char kVehicleResourceRequestSignature[] =
+    "81 EC 38 03 00 00 8B 94 24 44 03 00 00 53 55 56 57 8D 84 24 40 02 00 00 50 BE 08 00 00 00 BF 00 01 00 00 52 89 4C 24 2C";
+constexpr uintptr_t kVehicleContextUpdateRva = 0x00193AC0; // sub_192AC0
+const char kVehicleContextUpdateSignature[] =
+    "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2470,6 +2479,16 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
     return result;
 }
 
+using VehicleResourceRequestFn =
+    int (__thiscall*)(void* self, int mode, int32_t vehicleId, int slot,
+                      int arg5, void* resourceManager);
+VehicleResourceRequestFn g_vehicleResourceRequest = nullptr;
+std::atomic<uint32_t> g_vehicleResourceRequestHits{0};
+
+using VehicleContextUpdateFn = int (__thiscall*)(void* self, int slot);
+VehicleContextUpdateFn g_vehicleContextUpdate = nullptr;
+std::atomic<uint32_t> g_vehicleContextUpdateHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2490,6 +2509,123 @@ uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
         }
     }
     return const_cast<uint32_t*>(result);
+}
+
+int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
+                                            int mode, int32_t vehicleId,
+                                            int slot, int arg5,
+                                            void* resourceManager)
+{
+    if (!g_vehicleResourceRequest)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const bool trace = slot == 0 ||
+                       vehicleId == static_cast<int32_t>(kAddonTestVehicleId);
+    const uint32_t hit = trace
+        ? g_vehicleResourceRequestHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+
+    uint32_t rootBefore = 0;
+    uint32_t pairObjectBefore = 0;
+    uint32_t pairOffsetBefore = 0;
+    uint32_t rootAfter = 0;
+    uint32_t pairObjectAfter = 0;
+    uint32_t pairOffsetAfter = 0;
+    const bool rootReadBefore = ReadU32(object + 0x28, rootBefore);
+    bool pairReadBefore = false;
+    bool rootReadAfter = false;
+    bool pairReadAfter = false;
+    uintptr_t pairAddress = 0;
+
+    if (slot >= 0 && slot < 16) {
+        pairAddress = object + 0x428 + static_cast<uintptr_t>(slot) * 8;
+        pairReadBefore =
+            ReadU32(pairAddress, pairObjectBefore) &&
+            ReadU32(pairAddress + 4, pairOffsetBefore);
+    }
+
+    if (trace && hit <= 128) {
+        LOGF("[addon][vehicle-resource-request] phase=before hit=%u mode=%d vehicleId=%d slot=%d arg5=%d self=%p manager=%p root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
+             hit, mode, vehicleId, slot, arg5, self, resourceManager,
+             rootBefore, static_cast<unsigned>(rootReadBefore),
+             pairObjectBefore, pairOffsetBefore,
+             static_cast<unsigned>(pairReadBefore),
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result =
+        g_vehicleResourceRequest(self, mode, vehicleId, slot, arg5, resourceManager);
+
+    rootReadAfter = ReadU32(object + 0x28, rootAfter);
+    if (pairAddress) {
+        pairReadAfter =
+            ReadU32(pairAddress, pairObjectAfter) &&
+            ReadU32(pairAddress + 4, pairOffsetAfter);
+    }
+    if (trace && hit <= 128) {
+        LOGF("[addon][vehicle-resource-request] phase=after hit=%u result=%d root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
+             hit, result, rootAfter, static_cast<unsigned>(rootReadAfter),
+             pairObjectAfter, pairOffsetAfter,
+             static_cast<unsigned>(pairReadAfter),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
+{
+    if (!g_vehicleContextUpdate)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t rootBefore = 0;
+    uint32_t pairObjectBefore = 0;
+    uint32_t pairOffsetBefore = 0;
+    const bool rootReadBefore = ReadU32(object + 0x28, rootBefore);
+    bool pairReadBefore = false;
+    uintptr_t pairAddress = 0;
+
+    if (slot >= 0 && slot < 16) {
+        pairAddress = object + 0x428 + static_cast<uintptr_t>(slot) * 8;
+        pairReadBefore =
+            ReadU32(pairAddress, pairObjectBefore) &&
+            ReadU32(pairAddress + 4, pairOffsetBefore);
+    }
+
+    // The crash dump's signature state is slot 0 with pair.first == this.
+    // Log only that state, rather than every per-frame slot update.
+    const bool trace = slot == 0 && pairReadBefore &&
+                       pairObjectBefore == static_cast<uint32_t>(object);
+    const uint32_t hit = trace
+        ? g_vehicleContextUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+    if (trace && hit <= 128) {
+        LOGF("[addon][vehicle-context-update] phase=before hit=%u slot=%d self=%p root=%08X rootRead=%u pair={%08X,%08X} caller=%08X",
+             hit, slot, self, rootBefore,
+             static_cast<unsigned>(rootReadBefore),
+             pairObjectBefore, pairOffsetBefore,
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_vehicleContextUpdate(self, slot);
+    if (trace && hit <= 128) {
+        uint32_t rootAfter = 0;
+        uint32_t pairObjectAfter = 0;
+        uint32_t pairOffsetAfter = 0;
+        const bool rootReadAfter = ReadU32(object + 0x28, rootAfter);
+        const bool pairReadAfter =
+            ReadU32(pairAddress, pairObjectAfter) &&
+            ReadU32(pairAddress + 4, pairOffsetAfter);
+        LOGF("[addon][vehicle-context-update] phase=after hit=%u result=%d root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
+             hit, result, rootAfter, static_cast<unsigned>(rootReadAfter),
+             pairObjectAfter, pairOffsetAfter,
+             static_cast<unsigned>(pairReadAfter),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
 }
 
 char __fastcall HookedManufacturerResourceSlotActive(void* self, void* edx,
@@ -3131,6 +3267,50 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Change Car candidate-value signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
+    }
+
+    const lm_address_t vehicleResourceRequestTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
+    if (LM_SigScan(kVehicleResourceRequestSignature,
+                   vehicleResourceRequestTarget, 64) == vehicleResourceRequestTarget) {
+        lm_address_t vehicleResourceRequestTrampoline = 0;
+        if (LM_HookCode(vehicleResourceRequestTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest),
+                        &vehicleResourceRequestTrampoline)) {
+            g_vehicleResourceRequest =
+                reinterpret_cast<VehicleResourceRequestFn>(vehicleResourceRequestTrampoline);
+            LOGF("[addon] vehicle resource-request probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-request probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-request probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
+    }
+
+    const lm_address_t vehicleContextUpdateTarget =
+        static_cast<lm_address_t>(module.base + kVehicleContextUpdateRva);
+    if (LM_SigScan(kVehicleContextUpdateSignature,
+                   vehicleContextUpdateTarget, 64) == vehicleContextUpdateTarget) {
+        lm_address_t vehicleContextUpdateTrampoline = 0;
+        if (LM_HookCode(vehicleContextUpdateTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleContextUpdate),
+                        &vehicleContextUpdateTrampoline)) {
+            g_vehicleContextUpdate =
+                reinterpret_cast<VehicleContextUpdateFn>(vehicleContextUpdateTrampoline);
+            LOGF("[addon] vehicle context-update probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTrampoline)));
+        } else {
+            LOGF("[addon] vehicle context-update probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle context-update probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
