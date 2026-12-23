@@ -3333,12 +3333,12 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
         g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
     const bool traceArmed =
         g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed) != 0;
-    const bool traceThisCall = traceArmed && manager == targetManager;
+    const bool traceThisCall = traceArmed;
 
     const uint32_t hit =
         g_vehicleResourceQueue3ConsumeHits.fetch_add(1, std::memory_order_relaxed) + 1;
 
-    if (traceThisCall && hit <= 256) {
+    if (traceThisCall) {
         uint32_t state = 0;
         uint32_t activeDescriptor = 0;
         uint32_t pendingCommands = 0;
@@ -3429,9 +3429,10 @@ void __fastcall HookedVehicleResourceQueuePump(
     const uintptr_t targetManager =
         g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
 
-    const bool logThisCall = traceArmed || before.targetCommandFound ||
+    const bool traceThisManager = traceArmed && manager == targetManager;
+    const bool logThisCall = traceThisManager || before.targetCommandFound ||
         (before.readable && before.count != 0);
-    if (logThisCall && (traceArmed || hit <= 256))
+    if (logThisCall && (traceThisManager || hit <= 256))
         LogVehicleResourceQueue3Snapshot(
             "before", hit, manager, targetManager, traceArmed,
             before, updateFlag, allowDrain);
@@ -3445,7 +3446,7 @@ void __fastcall HookedVehicleResourceQueuePump(
             after, updateFlag, allowDrain);
     }
 
-    if (traceArmed) {
+    if (traceThisManager) {
         uint32_t remaining =
             g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed);
         while (remaining != 0 &&
