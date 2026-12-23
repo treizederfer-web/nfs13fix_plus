@@ -289,14 +289,28 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         }
     }
 
-    // Resolve the three current-class candidates (type 0x0006941D) through
-    // the same key array that sub_2E64F0 searches. The target may be a row that
-    // lacks 0x45D55, so it must be looked up in the complete table snapshot.
+    // Resolve auxiliary keys from every descriptor, not just descriptors that
+    // already contain 0x45D55. sub_30BAA0 reads aux08C from its current source
+    // descriptor, then sub_2E64F0 searches the target by entry+0x18 and requires
+    // the TARGET descriptor to contain 0x45D55.
+    uint32_t selectedType1C = 0;
+    for (uint32_t i = 0; i < storedCandidateCount; ++i) {
+        if (candidates[i].key == selectedKey) {
+            selectedType1C = candidates[i].type1C;
+            break;
+        }
+    }
+
+    uint32_t auxSourceCount = 0;
+    uint32_t entry18MatchCount = 0;
+    uint32_t entry18MarkerTargetCount = 0;
+    uint32_t mapKeyMatchCount = 0;
+    uint32_t mapKeyMarkerTargetCount = 0;
     for (uint32_t i = 0; i < storedCandidateCount; ++i) {
         const ResourceCandidate& source = candidates[i];
-        if (!source.has45D55 || !source.descriptorReadable ||
-            source.type1C != 0x0006941D || !source.aux08C)
+        if (!source.descriptorReadable || !source.aux08C)
             continue;
+        ++auxSourceCount;
 
         uint32_t targetEntry18Index = 0xFFFFFFFFu;
         uint32_t targetMapKeyIndex = 0xFFFFFFFFu;
@@ -315,17 +329,37 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
                 break;
         }
 
-        LOGF("[addon][manufacturer-aux-target] hit=%u sourceIndex=%u sourceKey=%08X sourceType1C=%08X aux08C=%08X entry18Found=%u entry18Index=%08X entry18TypeRead=%u entry18Type1C=%08X entry18Has45D55=%u mapKeyFound=%u mapKeyIndex=%08X mapKeyTypeRead=%u mapKeyType1C=%08X mapKeyHas45D55=%u",
-             hit, i, source.key, source.type1C, source.aux08C,
-             targetEntry18 ? 1u : 0u, targetEntry18Index,
-             targetEntry18 ? targetEntry18->descriptorReadable : 0u,
-             targetEntry18 ? targetEntry18->type1C : 0u,
-             targetEntry18 ? targetEntry18->has45D55 : 0u,
-             targetMapKey ? 1u : 0u, targetMapKeyIndex,
-             targetMapKey ? targetMapKey->descriptorReadable : 0u,
-             targetMapKey ? targetMapKey->type1C : 0u,
-             targetMapKey ? targetMapKey->has45D55 : 0u);
+        if (targetEntry18)
+            ++entry18MatchCount;
+        if (targetEntry18 && targetEntry18->has45D55)
+            ++entry18MarkerTargetCount;
+        if (targetMapKey)
+            ++mapKeyMatchCount;
+        if (targetMapKey && targetMapKey->has45D55)
+            ++mapKeyMarkerTargetCount;
+
+        // Emit all sources in the selected descriptor class, plus any source
+        // whose auxiliary key resolves to a table entry. This keeps the log
+        // focused while still exposing viable 0x45D55 targets.
+        const bool sameAsSelectedClass =
+            selectedType1C && source.type1C == selectedType1C;
+        if (sameAsSelectedClass || targetEntry18 || targetMapKey ||
+            source.key == selectedKey) {
+            LOGF("[addon][manufacturer-aux-target] hit=%u sourceIndex=%u selectedSource=%u sourceKey=%08X sourceType1C=%08X sourceHas45D55=%u aux08C=%08X entry18Found=%u entry18Index=%08X entry18Type1C=%08X entry18Has45D55=%u mapKeyFound=%u mapKeyIndex=%08X mapKeyType1C=%08X mapKeyHas45D55=%u",
+                 hit, i, source.key == selectedKey ? 1u : 0u,
+                 source.key, source.type1C, source.has45D55, source.aux08C,
+                 targetEntry18 ? 1u : 0u, targetEntry18Index,
+                 targetEntry18 ? targetEntry18->type1C : 0u,
+                 targetEntry18 ? targetEntry18->has45D55 : 0u,
+                 targetMapKey ? 1u : 0u, targetMapKeyIndex,
+                 targetMapKey ? targetMapKey->type1C : 0u,
+                 targetMapKey ? targetMapKey->has45D55 : 0u);
+        }
     }
+
+    LOGF("[addon][manufacturer-aux-summary] hit=%u selected=%08X selectedType1C=%08X sourcesWithAux=%u entry18Matches=%u entry18MarkerTargets=%u mapKeyMatches=%u mapKeyMarkerTargets=%u",
+         hit, selectedKey, selectedType1C, auxSourceCount, entry18MatchCount,
+         entry18MarkerTargetCount, mapKeyMatchCount, mapKeyMarkerTargetCount);
 
     LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u stateComponent45D55=%u componentReadFailed=%u selectedFound=%u truncated=%u",
          hit, scanCount, readableCount, unreadableCount, markerCount,
