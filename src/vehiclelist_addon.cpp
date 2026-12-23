@@ -1424,6 +1424,11 @@ constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
     "81 EC 14 02 00 00 53 55 56 8B E9 E8 ?? ?? ?? ?? 6A 01 8D 8D 24 01 00 00";
 
+// Passive component-reference resolver. IDA EA 0x6D19C0 maps to PE RVA 0x006D29C0.
+constexpr uintptr_t kVehicleResourceRecordResolveRva = 0x006D29C0;
+const char kVehicleResourceRecordResolveSignature[] =
+    "53 8B 5C 24 14 56 8B 74 24 10 8B 06 57 8B F9 85 DB 74 6F";
+
 // Passive trace of sub_6D8F20, called at the head of sub_6DC1F0.
 // IDA EA 0x6D8F20 maps to PE RVA 0x006D9F20.
 constexpr uintptr_t kVehicleResourceEventPumpRva = 0x006D9F20;
@@ -2586,6 +2591,13 @@ std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
 using VehicleResourceStateMachineFn = uint32_t (__fastcall*)(void* self, void* edx);
 VehicleResourceStateMachineFn g_vehicleResourceStateMachine = nullptr;
 std::atomic<uint32_t> g_vehicleResourceStateMachineHits{0};
+
+using VehicleResourceRecordResolveFn =
+    char (__thiscall*)(void* self, int resourceRecord, int* component,
+                       int arg4, void* fallbackManager, int arg6, int arg7, int arg8);
+VehicleResourceRecordResolveFn g_vehicleResourceRecordResolve = nullptr;
+std::atomic<uint32_t> g_vehicleResourceRecordResolveHits{0};
+__declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
 VehicleResourceEventPumpFn g_vehicleResourceEventPump = nullptr;
@@ -4605,6 +4617,77 @@ void __fastcall HookedVehicleResourceCallback(
          static_cast<unsigned>(indexAfterRead));
 }
 
+char __fastcall HookedVehicleResourceRecordResolve(
+    void* self, void* edx, int resourceRecord, int* component,
+    int arg4, void* fallbackManager, int arg6, int arg7, int arg8)
+{
+    if (!g_vehicleResourceRecordResolve)
+        return 0;
+
+    if (!g_traceAddonResourceRecordResolve) {
+        return g_vehicleResourceRecordResolve(
+            self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+    }
+
+    const uintptr_t record = static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
+    uint32_t componentKey0 = 0;
+    uint32_t componentKey1 = 0;
+    uint32_t componentModeOffset = 0;
+    uint32_t outputBase = 0;
+    uint32_t outputBefore0 = 0;
+    uint32_t outputBefore1 = 0;
+    uintptr_t outputSlot = 0;
+    bool componentReadable = component &&
+        ReadableRange(reinterpret_cast<uintptr_t>(component), 3 * sizeof(uint32_t));
+    if (componentReadable) {
+        componentKey0 = static_cast<uint32_t>(component[0]);
+        componentKey1 = static_cast<uint32_t>(component[1]);
+        componentModeOffset = static_cast<uint32_t>(component[2]);
+    }
+
+    bool outputSlotReadable = false;
+    if (record && componentReadable &&
+        ReadU32(record + 0x28, outputBase) && outputBase) {
+        const uintptr_t offset = componentModeOffset & 0x7FFFFFFFu;
+        if (static_cast<uintptr_t>(outputBase) <=
+            std::numeric_limits<uintptr_t>::max() - offset) {
+            outputSlot = static_cast<uintptr_t>(outputBase) + offset;
+            outputSlotReadable = ReadU32(outputSlot, outputBefore0);
+            if (componentModeOffset & 0x80000000u)
+                outputSlotReadable = outputSlotReadable &&
+                    ReadU32(outputSlot + 4, outputBefore1);
+        }
+    }
+
+    const char result = g_vehicleResourceRecordResolve(
+        self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+
+    uint32_t outputAfter0 = 0;
+    uint32_t outputAfter1 = 0;
+    bool outputAfterReadable = outputSlot && ReadU32(outputSlot, outputAfter0);
+    if (outputAfterReadable && (componentModeOffset & 0x80000000u))
+        outputAfterReadable = ReadU32(outputSlot + 4, outputAfter1);
+
+    const uint32_t hit =
+        g_vehicleResourceRecordResolveHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 256) {
+        LOGF("[addon][vehicle-resource-component-resolve] hit=%u manager=%p record=%08X component=%08X keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X} result=%u",
+             hit, self, static_cast<uint32_t>(record),
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component)),
+             componentKey0, componentKey1,
+             (componentModeOffset & 0x80000000u) ? "pair" : "scalar",
+             componentModeOffset, outputBase, static_cast<uint32_t>(outputSlot),
+             outputBefore0, outputBefore1,
+             static_cast<unsigned>(outputSlotReadable),
+             outputAfter0, outputAfter1,
+             static_cast<unsigned>(outputAfterReadable),
+             fallbackManager, static_cast<uint32_t>(arg4),
+             static_cast<uint32_t>(arg6), static_cast<uint32_t>(arg7 ^ arg8),
+             static_cast<unsigned>(static_cast<uint8_t>(result)));
+    }
+    return result;
+}
+
 uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
 {
     if (!g_vehicleResourceStateMachine)
@@ -4644,7 +4727,13 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
     for (size_t i = 0; i < 9; ++i)
         ReadU8(object + flagOffsets[i], flagsBefore[i]);
 
+    const bool targetPathBefore =
+        std::strstr(pathBefore, "VEH_2000000001_") != nullptr;
+    const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+    if (targetPathBefore)
+        g_traceAddonResourceRecordResolve = true;
     const uint32_t result = g_vehicleResourceStateMachine(self, edx);
+    g_traceAddonResourceRecordResolve = previousComponentTrace;
 
     ReadU8(object + 0x354, modeAfter);
     char pathAfter[160]{};
@@ -5634,6 +5723,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-state probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceStateMachineTarget)));
+    }
+
+    const lm_address_t vehicleResourceRecordResolveTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRecordResolveRva);
+    if (LM_SigScan(kVehicleResourceRecordResolveSignature,
+                   vehicleResourceRecordResolveTarget, 64) ==
+        vehicleResourceRecordResolveTarget) {
+        lm_address_t vehicleResourceRecordResolveTrampoline = 0;
+        if (LM_HookCode(vehicleResourceRecordResolveTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRecordResolve),
+                        &vehicleResourceRecordResolveTrampoline)) {
+            g_vehicleResourceRecordResolve =
+                reinterpret_cast<VehicleResourceRecordResolveFn>(
+                    vehicleResourceRecordResolveTrampoline);
+            LOGF("[addon] vehicle resource-component-resolve probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRecordResolveTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRecordResolveTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-component-resolve probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRecordResolveTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-component-resolve probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRecordResolveTarget)));
     }
 
     const lm_address_t vehicleResourceEventPumpTarget =
