@@ -1173,6 +1173,12 @@ constexpr uintptr_t kVehicleFilterIsVehicleAvailableRva = 0x0028CC30;
 const char kVehicleFilterIsVehicleAvailableSignature[] =
     "51 57 8B F9 80 7F 2C 00 74 16 8B 44 24 10 8B 4C 24 0C 50 51 8B CF E8 55 C3 FF FF 5F 59 C2 08 00 8B 47 04 8B 57 0C 53 56 8D 1C D0 C6 44 24 0C 00 8B 4C 24 0C 51 8D 54 24 18 52 53 50 E8 CF D5 00 00";
 
+// Wrapper used by catalogue builders before VehicleFilter_IsVehicleAvailable.
+// Capture its caller so addon-test checks can be attributed to their actual builder.
+constexpr uintptr_t kVehicleAvailabilityWrapperRva = 0x0028F190; // sub_28E190
+const char kVehicleAvailabilityWrapperSignature[] =
+    "33 C0 50 8B 44 24 08 50 E8 ?? ?? ?? ?? C2 04 00";
+
 // EasyDrive manufacturer-group pipeline (IDA function offsets + .text RVA 0x1000).
 constexpr uintptr_t kManufacturerGroupBuildRva = 0x00306C90; // sub_305C90
 const char kManufacturerGroupBuildSignature[] =
@@ -1271,6 +1277,10 @@ using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t ve
 VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
 std::atomic<uint32_t> g_testVehicleAvailableHits{0};
 std::atomic<uint32_t> g_changeCarAvailableHits{0};
+
+using VehicleAvailabilityWrapperFn = int (__stdcall*)(uint32_t vehicleId);
+VehicleAvailabilityWrapperFn g_vehicleAvailabilityWrapper = nullptr;
+std::atomic<uint32_t> g_vehicleAvailabilityWrapperHits{0};
 
 using ManufacturerGroupBuildFn = int (__thiscall*)(void* self);
 ManufacturerGroupBuildFn g_manufacturerGroupBuild = nullptr;
@@ -1540,6 +1550,26 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
              hit, fromChangeCarSelection ? "change-car" : "addon-test",
              self, vehicleId, condition, static_cast<unsigned>(result),
              array, count, object2C, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __stdcall HookedVehicleAvailabilityWrapper(uint32_t vehicleId)
+{
+    if (!g_vehicleAvailabilityWrapper)
+        return 0;
+
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_vehicleAvailabilityWrapper(vehicleId);
+
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_vehicleAvailabilityWrapperHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            LOGF("[addon][vehicle-availability-wrapper] hit=%u requested=%u result=%d caller=%08X",
+                 hit, vehicleId, result, static_cast<uint32_t>(caller));
+        }
     }
     return result;
 }
@@ -2233,6 +2263,29 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] VehicleFilter IsVehicleAvailable signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)));
+    }
+
+    const lm_address_t vehicleAvailabilityWrapperTarget =
+        static_cast<lm_address_t>(module.base + kVehicleAvailabilityWrapperRva);
+    if (LM_SigScan(kVehicleAvailabilityWrapperSignature,
+                   vehicleAvailabilityWrapperTarget, 64) ==
+        vehicleAvailabilityWrapperTarget) {
+        lm_address_t vehicleAvailabilityWrapperTrampoline = 0;
+        if (LM_HookCode(vehicleAvailabilityWrapperTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleAvailabilityWrapper),
+                        &vehicleAvailabilityWrapperTrampoline)) {
+            g_vehicleAvailabilityWrapper =
+                reinterpret_cast<VehicleAvailabilityWrapperFn>(vehicleAvailabilityWrapperTrampoline);
+            LOGF("[addon] Vehicle availability-wrapper hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTrampoline)));
+        } else {
+            LOGF("[addon] Vehicle availability-wrapper hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
+        }
+    } else {
+        LOGF("[addon] Vehicle availability-wrapper signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
     }
 
     const lm_address_t changeCarActionTarget =
