@@ -3061,8 +3061,86 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
 
     const uint32_t hit =
         g_vehicleResourceCommandEnqueueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint32_t queueObjectBefore = 0;
+    uint32_t ringTableBefore = 0;
+    uint32_t ringCapacityBefore = 0;
+    uint32_t ringCountBefore = 0;
+    uint32_t ringReadBefore = 0;
+    uint32_t ringWriteBefore = 0;
+    uint32_t ringDataBaseBefore = 0;
+    uint32_t ringDataSizeBefore = 0;
+    uint32_t ringTailBefore = 0;
+    if (queueId == 3 && managerIndex) {
+        ReadU32(static_cast<uintptr_t>(managerIndex) + 0x27384, queueObjectBefore);
+        if (queueObjectBefore) {
+            const uintptr_t ring = static_cast<uintptr_t>(queueObjectBefore) + 4;
+            ReadU32(ring + 0x00, ringTableBefore);
+            ReadU32(ring + 0x04, ringCapacityBefore);
+            ReadU32(ring + 0x08, ringCountBefore);
+            ReadU32(ring + 0x0C, ringReadBefore);
+            ReadU32(ring + 0x10, ringWriteBefore);
+            ReadU32(ring + 0x14, ringDataBaseBefore);
+            ReadU32(ring + 0x18, ringDataSizeBefore);
+            ReadU32(ring + 0x1C, ringTailBefore);
+        }
+    }
+
     const char result =
         g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
+
+    if (queueId == 3 && queueObjectBefore) {
+        uint32_t queueObjectAfter = 0;
+        uint32_t ringTableAfter = 0;
+        uint32_t ringCapacityAfter = 0;
+        uint32_t ringCountAfter = 0;
+        uint32_t ringReadAfter = 0;
+        uint32_t ringWriteAfter = 0;
+        uint32_t ringDataBaseAfter = 0;
+        uint32_t ringDataSizeAfter = 0;
+        uint32_t ringTailAfter = 0;
+        ReadU32(static_cast<uintptr_t>(managerIndex) + 0x27384, queueObjectAfter);
+        if (queueObjectAfter) {
+            const uintptr_t ring = static_cast<uintptr_t>(queueObjectAfter) + 4;
+            ReadU32(ring + 0x00, ringTableAfter);
+            ReadU32(ring + 0x04, ringCapacityAfter);
+            ReadU32(ring + 0x08, ringCountAfter);
+            ReadU32(ring + 0x0C, ringReadAfter);
+            ReadU32(ring + 0x10, ringWriteAfter);
+            ReadU32(ring + 0x14, ringDataBaseAfter);
+            ReadU32(ring + 0x18, ringDataSizeAfter);
+            ReadU32(ring + 0x1C, ringTailAfter);
+        }
+
+        uint32_t insertedPayload = 0;
+        uint32_t insertedSize = 0;
+        uint32_t insertedType = 0;
+        uint32_t insertedMarker = 0;
+        bool insertedSlotRead = false;
+        if (ringTableAfter && ringCapacityAfter) {
+            const uint32_t slotIndex = ringWriteBefore % ringCapacityAfter;
+            const uintptr_t slot = static_cast<uintptr_t>(ringTableAfter) +
+                static_cast<uintptr_t>(slotIndex) * 8;
+            insertedSlotRead = ReadU32(slot, insertedPayload) &&
+                ReadU32(slot + 4, insertedSize);
+            if (insertedPayload) {
+                ReadU32(insertedPayload, insertedType);
+                ReadU32(static_cast<uintptr_t>(insertedPayload) + 4, insertedMarker);
+            }
+        }
+
+        LOGF("[addon][vehicle-resource-enqueue-ring] manager=%08X queue=%08X->%08X result=%d before={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} after={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} attemptedSlot=%u slotRead=%u payload=%08X size=%u copiedWords={%08X,%08X}",
+             managerIndex, queueObjectBefore, queueObjectAfter,
+             static_cast<int>(result),
+             ringTableBefore, ringCapacityBefore, ringCountBefore,
+             ringReadBefore, ringWriteBefore, ringDataBaseBefore,
+             ringDataSizeBefore, ringTailBefore,
+             ringTableAfter, ringCapacityAfter, ringCountAfter,
+             ringReadAfter, ringWriteAfter, ringDataBaseAfter,
+             ringDataSizeAfter, ringTailAfter,
+             ringCapacityAfter ? ringWriteBefore % ringCapacityAfter : 0,
+             static_cast<unsigned>(insertedSlotRead), insertedPayload,
+             insertedSize, insertedType, insertedMarker);
+    }
 
     if (result) {
         g_vehicleResourceQueue3TraceManager.store(
