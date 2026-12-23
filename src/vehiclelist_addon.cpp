@@ -2595,10 +2595,9 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
             ReadU32(pairAddress + 4, pairOffsetBefore);
     }
 
-    // The crash dump's signature state is slot 0 with pair.first == this.
-    // Log only that state, rather than every per-frame slot update.
-    const bool trace = slot == 0 && pairReadBefore &&
-                       pairObjectBefore == static_cast<uint32_t>(object);
+    // The resource pair can legitimately still be zero while its async request
+    // is pending. Always capture slot 0 so a null pair/root is visible before a fault.
+    const bool trace = slot == 0;
     const uint32_t hit = trace
         ? g_vehicleContextUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
