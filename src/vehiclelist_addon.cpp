@@ -2713,20 +2713,54 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
         ? g_vehicleLoadSchedulerHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
 
-    if (trace && hit <= 128) {
-        LOGF("[addon][vehicle-load-scheduler] phase=before hit=%u self=%p arg0=%u vehicleId=%u arg2=%u stage=%u index=%u rowCount=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
-             hit, self, before.arg0, before.vehicleId, before.arg2,
-             before.stage, before.currentIndex, before.rowCount,
-             before.managerState, before.pendingCount,
-             static_cast<unsigned>(before.descriptorState),
-             static_cast<unsigned>(before.descriptorStateRead));
-    }
-
     const char result = g_vehicleLoadScheduler(self, edx);
 
     if (trace && hit <= 128) {
         const VehicleLoadSchedulerSnapshot after =
             ReadVehicleLoadSchedulerSnapshot(object, before.currentIndex);
+
+        // At managerState==0, sub_136DC0 invokes vtable+0x14 (the success
+        // callback). Resolve its target and inspect the destination pair
+        // immediately after that callback has returned.
+        const bool reachedSuccessCallback =
+            before.stage == 1 && before.managerState == 0;
+        if (reachedSuccessCallback) {
+            uint32_t vtable = 0;
+            uint32_t successCallback = 0;
+            uint32_t failureCallback = 0;
+            uint32_t destinationObject = 0;
+            uint32_t destinationOffset = 0;
+            bool vtableRead = ReadU32(object, vtable);
+            bool successRead = false;
+            bool failureRead = false;
+            if (vtableRead && vtable) {
+                successRead = ReadU32(static_cast<uintptr_t>(vtable) + 0x14,
+                                      successCallback);
+                failureRead = ReadU32(static_cast<uintptr_t>(vtable) + 0x20,
+                                      failureCallback);
+            }
+
+            bool destinationPairRead = false;
+            if (before.arg2 < 16) {
+                const uintptr_t pair =
+                    object + 0x428 + static_cast<uintptr_t>(before.arg2) * 8;
+                destinationPairRead =
+                    ReadU32(pair, destinationObject) &&
+                    ReadU32(pair + 4, destinationOffset);
+            }
+
+            LOGF("[addon][vehicle-load-scheduler] phase=success-callback hit=%u self=%p vtable=%08X vtableRead=%u successFn=%08X successRead=%u failureFn=%08X failureRead=%u mode=%u vehicleId=%u slot=%u result=%d managerStateBefore=%u managerStateAfter=%u rowStateAfter=%u pair={%08X,%08X} pairRead=%u",
+                 hit, self, vtable, static_cast<unsigned>(vtableRead),
+                 successCallback, static_cast<unsigned>(successRead),
+                 failureCallback, static_cast<unsigned>(failureRead),
+                 before.arg0, before.vehicleId, before.arg2,
+                 static_cast<int>(result), before.managerState,
+                 after.managerState,
+                 static_cast<unsigned>(after.descriptorState),
+                 destinationObject, destinationOffset,
+                 static_cast<unsigned>(destinationPairRead));
+        }
+
         LOGF("[addon][vehicle-load-scheduler] phase=after hit=%u result=%d arg0=%u vehicleId=%u arg2=%u stage=%u index=%u rowCount=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
              hit, static_cast<int>(result), after.arg0, after.vehicleId, after.arg2,
              after.stage, after.currentIndex, after.rowCount,
