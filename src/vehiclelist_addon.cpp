@@ -1424,6 +1424,12 @@ constexpr uintptr_t kVehicleResourceEventPumpRva = 0x006D9F20;
 const char kVehicleResourceEventPumpSignature[] =
     "83 EC 20 55 56 57 8B E9 33 FF 39 7D";
 
+// Passive trace of the 56-byte type-10 command submitted by sub_6DC1F0.
+// IDA EA 0x6DFA70 maps to PE RVA 0x006E0A70.
+constexpr uintptr_t kVehicleResourceCommandEnqueueRva = 0x006E0A70;
+const char kVehicleResourceCommandEnqueueSignature[] =
+    "8B 41 44 FF 81 F8 00 00 00 83 81 14 01 00 00 38 8B 49 48 8B 54 24 04 8B 8C 91 78 73 02 00 50 8B";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2549,6 +2555,11 @@ using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
 VehicleResourceEventPumpFn g_vehicleResourceEventPump = nullptr;
 std::atomic<uint32_t> g_vehicleResourceEventPumpHits{0};
 
+using VehicleResourceCommandEnqueueFn =
+    char (__fastcall*)(void* self, void* edx, int queueId, void* descriptor);
+VehicleResourceCommandEnqueueFn g_vehicleResourceCommandEnqueue = nullptr;
+std::atomic<uint32_t> g_vehicleResourceCommandEnqueueHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2982,6 +2993,82 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
              primaryCountBefore, primaryCountAfter,
              secondaryCountBefore, secondaryCountAfter);
     }
+    return result;
+}
+
+char __fastcall HookedVehicleResourceCommandEnqueue(
+    void* self, void* edx, int queueId, void* descriptor)
+{
+    if (!g_vehicleResourceCommandEnqueue)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint8_t mode = 0;
+    ReadU8(object + 0x354, mode);
+
+    char path[160]{};
+    bool pathReadable = false;
+    CopyVehicleResourcePath(object, static_cast<char>(mode), path, pathReadable);
+
+    uint32_t commandType = 0;
+    uint32_t commandMarker = 0;
+    const uintptr_t command = reinterpret_cast<uintptr_t>(descriptor);
+    const bool commandTypeRead = descriptor && ReadU32(command, commandType);
+    const bool commandMarkerRead = descriptor && ReadU32(command + 4, commandMarker);
+
+    // sub_6DC1F0 submits this type-10, 56-byte descriptor to queue 3.
+    if (queueId != 3 || !commandTypeRead || !commandMarkerRead ||
+        commandType != 10 || commandMarker != 0xFFFFFFFE ||
+        !std::strstr(path, "VEH_2000000001_")) {
+        return g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
+    }
+
+    uint32_t words[12]{};
+    bool wordReads[12]{};
+    for (size_t i = 0; i < 12; ++i)
+        wordReads[i] = ReadU32(command + i * 4, words[i]);
+
+    uint8_t trailingFlag = 0;
+    const bool trailingFlagRead = ReadU8(command + 0x30, trailingFlag);
+
+    uint32_t state = 0;
+    uint32_t managerTag = 0;
+    uint32_t managerIndex = 0;
+    uint32_t progress = 0;
+    uint32_t resourceObject = 0;
+    uint32_t resourceOffset = 0;
+    uint32_t resourceIndex = 0;
+    ReadU32(object + 0x120, state);
+    ReadU32(object + 0x44, managerTag);
+    ReadU32(object + 0x48, managerIndex);
+    ReadU32(object + 0x3F0, progress);
+    ReadU32(object + 0x3A8, resourceObject);
+    ReadU32(object + 0x3AC, resourceOffset);
+    ReadU32(object + 0x3B0, resourceIndex);
+
+    const uint32_t hit =
+        g_vehicleResourceCommandEnqueueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const char result =
+        g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
+
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-resource-command-enqueue] hit=%u self=%p pathReadable=%u path=%s mode=%u queueId=%d command=%p words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} wordRead={%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u} trailingFlag=%02X trailingFlagRead=%u state=%u manager={%08X,%08X} progress=%08X resource={%08X,%08X,%08X} result=%d",
+             hit, self, static_cast<unsigned>(pathReadable), path,
+             static_cast<unsigned>(mode), queueId, descriptor,
+             words[0], words[1], words[2], words[3], words[4], words[5],
+             words[6], words[7], words[8], words[9], words[10], words[11],
+             static_cast<unsigned>(wordReads[0]), static_cast<unsigned>(wordReads[1]),
+             static_cast<unsigned>(wordReads[2]), static_cast<unsigned>(wordReads[3]),
+             static_cast<unsigned>(wordReads[4]), static_cast<unsigned>(wordReads[5]),
+             static_cast<unsigned>(wordReads[6]), static_cast<unsigned>(wordReads[7]),
+             static_cast<unsigned>(wordReads[8]), static_cast<unsigned>(wordReads[9]),
+             static_cast<unsigned>(wordReads[10]), static_cast<unsigned>(wordReads[11]),
+             static_cast<unsigned>(trailingFlag),
+             static_cast<unsigned>(trailingFlagRead), state,
+             managerTag, managerIndex, progress, resourceObject, resourceOffset,
+             resourceIndex, static_cast<int>(result));
+    }
+
     return result;
 }
 
@@ -4115,6 +4202,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-event-pump signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceEventPumpTarget)));
+    }
+
+    const lm_address_t vehicleResourceCommandEnqueueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceCommandEnqueueRva);
+    if (LM_SigScan(kVehicleResourceCommandEnqueueSignature,
+                   vehicleResourceCommandEnqueueTarget, 64) ==
+        vehicleResourceCommandEnqueueTarget) {
+        lm_address_t vehicleResourceCommandEnqueueTrampoline = 0;
+        if (LM_HookCode(vehicleResourceCommandEnqueueTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceCommandEnqueue),
+                        &vehicleResourceCommandEnqueueTrampoline)) {
+            g_vehicleResourceCommandEnqueue =
+                reinterpret_cast<VehicleResourceCommandEnqueueFn>(
+                    vehicleResourceCommandEnqueueTrampoline);
+            LOGF("[addon] vehicle resource-command-enqueue probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCommandEnqueueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCommandEnqueueTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-command-enqueue probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCommandEnqueueTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-command-enqueue signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCommandEnqueueTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
