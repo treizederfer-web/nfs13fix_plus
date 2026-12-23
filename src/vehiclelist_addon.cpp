@@ -298,24 +298,33 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
             source.type1C != 0x0006941D || !source.aux08C)
             continue;
 
-        uint32_t targetIndex = 0xFFFFFFFFu;
-        const ResourceCandidate* target = nullptr;
+        uint32_t targetEntry18Index = 0xFFFFFFFFu;
+        uint32_t targetMapKeyIndex = 0xFFFFFFFFu;
+        const ResourceCandidate* targetEntry18 = nullptr;
+        const ResourceCandidate* targetMapKey = nullptr;
         for (uint32_t j = 0; j < storedCandidateCount; ++j) {
-            if (candidates[j].key == source.aux08C) {
-                targetIndex = j;
-                target = &candidates[j];
-                break;
+            if (!targetEntry18 && candidates[j].entryKey18 == source.aux08C) {
+                targetEntry18Index = j;
+                targetEntry18 = &candidates[j];
             }
+            if (!targetMapKey && candidates[j].key == source.aux08C) {
+                targetMapKeyIndex = j;
+                targetMapKey = &candidates[j];
+            }
+            if (targetEntry18 && targetMapKey)
+                break;
         }
 
-        LOGF("[addon][manufacturer-aux-target] hit=%u sourceIndex=%u sourceKey=%08X sourceType1C=%08X aux08C=%08X targetFound=%u targetIndex=%08X targetEntry=%08X targetEntryKey18=%08X targetTypeRead=%u targetType1C=%08X targetHas45D55=%u",
+        LOGF("[addon][manufacturer-aux-target] hit=%u sourceIndex=%u sourceKey=%08X sourceType1C=%08X aux08C=%08X entry18Found=%u entry18Index=%08X entry18TypeRead=%u entry18Type1C=%08X entry18Has45D55=%u mapKeyFound=%u mapKeyIndex=%08X mapKeyTypeRead=%u mapKeyType1C=%08X mapKeyHas45D55=%u",
              hit, i, source.key, source.type1C, source.aux08C,
-             target ? 1u : 0u, targetIndex,
-             target ? target->entry : 0u,
-             target ? target->entryKey18 : 0u,
-             target ? target->descriptorReadable : 0u,
-             target ? target->type1C : 0u,
-             target ? target->has45D55 : 0u);
+             targetEntry18 ? 1u : 0u, targetEntry18Index,
+             targetEntry18 ? targetEntry18->descriptorReadable : 0u,
+             targetEntry18 ? targetEntry18->type1C : 0u,
+             targetEntry18 ? targetEntry18->has45D55 : 0u,
+             targetMapKey ? 1u : 0u, targetMapKeyIndex,
+             targetMapKey ? targetMapKey->descriptorReadable : 0u,
+             targetMapKey ? targetMapKey->type1C : 0u,
+             targetMapKey ? targetMapKey->has45D55 : 0u);
     }
 
     LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u stateComponent45D55=%u componentReadFailed=%u selectedFound=%u truncated=%u",
