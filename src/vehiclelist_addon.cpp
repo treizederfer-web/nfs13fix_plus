@@ -1461,6 +1461,9 @@ ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
 // 0x5F62F key. The state-init hook redirects that exact object once.
 std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
+// Regression isolation: keep the candidate-state probe, but do not mutate the
+// EasyDrive dirty flag until the new loading regression has been ruled out.
+constexpr bool kEnableManufacturerProbeDirtyRearm = false;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -2206,12 +2209,20 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
     // The initial dirty notification can be consumed by Update-B before this
     // context has finished initializing. Re-arm it once, after the captured
     // state has actually become the 0x45D55-capable candidate state.
-    if (key == kManufacturerProbeOriginalKey &&
+    const bool isCapturedCandidateState =
+        key == kManufacturerProbeOriginalKey &&
         stateObject &&
         static_cast<uintptr_t>(stateObject) ==
             g_manufacturerProbeTargetState.load(std::memory_order_relaxed) &&
         stateKeyAfter == kManufacturerProbeCandidateKey &&
-        stateE8After != 0 && result != 0 &&
+        stateE8After != 0 && result != 0;
+
+    if (!kEnableManufacturerProbeDirtyRearm && isCapturedCandidateState) {
+        LOGF("[addon][manufacturer-probe] action=dirty-rearm-disabled context=%p state=%08X stateKey=%08X stateE8=%u",
+             self, stateObject, stateKeyAfter, static_cast<unsigned>(stateE8After));
+    }
+
+    if (kEnableManufacturerProbeDirtyRearm && isCapturedCandidateState &&
         g_manufacturerGroupDirtySet) {
         constexpr uintptr_t kManufacturerGroupDirtyObjectOffset = 0x14C08;
         const uintptr_t managerBase = static_cast<uintptr_t>(contextIndex);
