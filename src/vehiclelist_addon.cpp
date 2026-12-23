@@ -4671,9 +4671,10 @@ char __fastcall HookedVehicleResourceRecordResolve(
     const uint32_t hit =
         g_vehicleResourceRecordResolveHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= 256) {
-        LOGF("[addon][vehicle-resource-component-resolve] hit=%u manager=%p record=%08X component=%08X keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X} result=%u",
+        LOGF("[addon][vehicle-resource-component-resolve] hit=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
              hit, self, static_cast<uint32_t>(record),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component)),
+             static_cast<unsigned>(componentReadable),
              componentKey0, componentKey1,
              (componentModeOffset & 0x80000000u) ? "pair" : "scalar",
              componentModeOffset, outputBase, static_cast<uint32_t>(outputSlot),
@@ -4682,7 +4683,8 @@ char __fastcall HookedVehicleResourceRecordResolve(
              outputAfter0, outputAfter1,
              static_cast<unsigned>(outputAfterReadable),
              fallbackManager, static_cast<uint32_t>(arg4),
-             static_cast<uint32_t>(arg6), static_cast<uint32_t>(arg7 ^ arg8),
+             static_cast<uint32_t>(arg6), static_cast<uint32_t>(arg7),
+             static_cast<uint32_t>(arg8),
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
