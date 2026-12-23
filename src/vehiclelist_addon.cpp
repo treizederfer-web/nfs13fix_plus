@@ -1261,6 +1261,7 @@ std::atomic<uint32_t> g_testVehicleFilterHits{0};
 using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t vehicleId, uint32_t condition);
 VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
 std::atomic<uint32_t> g_testVehicleAvailableHits{0};
+std::atomic<uint32_t> g_changeCarAvailableHits{0};
 
 using ManufacturerGroupBuildFn = int (__thiscall*)(void* self);
 ManufacturerGroupBuildFn g_manufacturerGroupBuild = nullptr;
@@ -1494,19 +1495,33 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
     if (!g_vehicleFilterIsAvailable)
         return 0;
 
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t moduleBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+
+    // The two calls inside sub_291800 are the actual EasyDrive vehicle-ID
+    // resolution branches. sub_290050 performs the follow-up availability
+    // check when the requested ID is not in the current selection array.
+    // These are runtime RVAs (IDB return addresses + the .text RVA 0x1000).
+    const bool fromChangeCarSelection =
+        caller == moduleBase + 0x00292865 ||
+        caller == moduleBase + 0x00292897 ||
+        caller == moduleBase + 0x002910CE;
+
     const uint8_t result = g_vehicleFilterIsAvailable(self, vehicleId, condition);
-    if (vehicleId == kAddonTestVehicleId) {
-        const uint32_t hit =
-            g_testVehicleAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (vehicleId == kAddonTestVehicleId || fromChangeCarSelection) {
+        const uint32_t hit = fromChangeCarSelection
+            ? g_changeCarAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1
+            : g_testVehicleAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t object2C = 0, array = 0, count = 0;
         const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
         ReadU32(filter + 0x04, array);
         ReadU32(filter + 0x0C, count);
         ReadU32(filter + 0x2C, object2C);
-        const uintptr_t caller =
-            reinterpret_cast<uintptr_t>(_ReturnAddress());
-        LOGF("[addon][vehicle-available] hit=%u filter=%p requested=%u condition=%u result=%u array=%08X count=%u object2C=%08X caller=%08X",
-             hit, self, vehicleId, condition, static_cast<unsigned>(result),
+        LOGF("[addon][vehicle-available] hit=%u source=%s filter=%p requested=%u condition=%u result=%u array=%08X count=%u object2C=%08X caller=%08X",
+             hit, fromChangeCarSelection ? "change-car" : "addon-test",
+             self, vehicleId, condition, static_cast<unsigned>(result),
              array, count, object2C, static_cast<uint32_t>(caller));
     }
     return result;
