@@ -2595,22 +2595,39 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
             ReadU32(pairAddress + 4, pairOffsetBefore);
     }
 
-    // The resource pair can legitimately still be zero while its async request
-    // is pending. Always capture slot 0 so a null pair/root is visible before a fault.
-    const bool trace = slot == 0;
-    const uint32_t hit = trace
+    // Slot 0 is the relevant crash context. Capture its first samples and
+    // subsequent pointer-state transitions, avoiding a per-frame log flood.
+    const bool traceSlot = slot == 0;
+    const uint32_t hit = traceSlot
         ? g_vehicleContextUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
-    if (trace && hit <= 128) {
-        LOGF("[addon][vehicle-context-update] phase=before hit=%u slot=%d self=%p root=%08X rootRead=%u pair={%08X,%08X} caller=%08X",
+    static std::atomic<uint32_t> lastRoot{0xFFFFFFFFu};
+    static std::atomic<uint32_t> lastPairObject{0xFFFFFFFFu};
+    static std::atomic<uint32_t> lastPairOffset{0xFFFFFFFFu};
+    const uint32_t previousRoot =
+        traceSlot ? lastRoot.exchange(rootBefore, std::memory_order_relaxed) : rootBefore;
+    const uint32_t previousPairObject =
+        traceSlot ? lastPairObject.exchange(pairObjectBefore, std::memory_order_relaxed)
+                  : pairObjectBefore;
+    const uint32_t previousPairOffset =
+        traceSlot ? lastPairOffset.exchange(pairOffsetBefore, std::memory_order_relaxed)
+                  : pairOffsetBefore;
+    const bool trace = traceSlot &&
+        (hit <= 16 || previousRoot != rootBefore ||
+         previousPairObject != pairObjectBefore ||
+         previousPairOffset != pairOffsetBefore);
+
+    if (trace) {
+        LOGF("[addon][vehicle-context-update] phase=before hit=%u slot=%d self=%p root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
              hit, slot, self, rootBefore,
              static_cast<unsigned>(rootReadBefore),
              pairObjectBefore, pairOffsetBefore,
+             static_cast<unsigned>(pairReadBefore),
              static_cast<uint32_t>(caller));
     }
 
     const int result = g_vehicleContextUpdate(self, slot);
-    if (trace && hit <= 128) {
+    if (traceSlot && pairAddress) {
         uint32_t rootAfter = 0;
         uint32_t pairObjectAfter = 0;
         uint32_t pairOffsetAfter = 0;
@@ -2618,11 +2635,15 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
         const bool pairReadAfter =
             ReadU32(pairAddress, pairObjectAfter) &&
             ReadU32(pairAddress + 4, pairOffsetAfter);
-        LOGF("[addon][vehicle-context-update] phase=after hit=%u result=%d root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
-             hit, result, rootAfter, static_cast<unsigned>(rootReadAfter),
-             pairObjectAfter, pairOffsetAfter,
-             static_cast<unsigned>(pairReadAfter),
-             static_cast<uint32_t>(caller));
+        if (trace || rootAfter != rootBefore ||
+            pairObjectAfter != pairObjectBefore ||
+            pairOffsetAfter != pairOffsetBefore) {
+            LOGF("[addon][vehicle-context-update] phase=after hit=%u result=%d root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
+                 hit, result, rootAfter, static_cast<unsigned>(rootReadAfter),
+                 pairObjectAfter, pairOffsetAfter,
+                 static_cast<unsigned>(pairReadAfter),
+                 static_cast<uint32_t>(caller));
+        }
     }
     return result;
 }
