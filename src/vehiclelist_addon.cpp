@@ -3760,6 +3760,22 @@ int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
     ReadU32(object + (mode ? 0x34C : 0x238), callbackObject);
     ReadU32(object + (mode ? 0x350 : 0x23C), callbackContext);
 
+    uint32_t callbackVtable = 0;
+    uint32_t callbackMethod = 0;
+    uint32_t callbackSecondary = 0;
+    uint32_t secondaryVtable = 0;
+    uint32_t secondaryMethod = 0;
+    const bool callbackVtableRead = callbackObject &&
+        ReadU32(static_cast<uintptr_t>(callbackObject), callbackVtable);
+    const bool callbackMethodRead = callbackVtable &&
+        ReadU32(static_cast<uintptr_t>(callbackVtable), callbackMethod);
+    const bool callbackSecondaryRead = callbackObject &&
+        ReadU32(static_cast<uintptr_t>(callbackObject) + 0x0C, callbackSecondary);
+    const bool secondaryVtableRead = callbackSecondary &&
+        ReadU32(static_cast<uintptr_t>(callbackSecondary), secondaryVtable);
+    const bool secondaryMethodRead = secondaryVtable &&
+        ReadU32(static_cast<uintptr_t>(secondaryVtable), secondaryMethod);
+
     const uint32_t hit =
         g_vehicleResourceDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const int result = g_vehicleResourceDispatch(self, edx);
@@ -3770,10 +3786,16 @@ int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
     ReadU32(object + 0x3AC, resourceOffsetAfter);
     const bool isAddonTarget = std::strstr(path, "VEH_2000000001_") != nullptr;
     if (hit <= 128 || isAddonTarget) {
-        LOGF("[addon][vehicle-resource-dispatch] hit=%u self=%p mode=%u pathReadable=%u path=%s callback={%08X,%08X} resourceBefore={%08X,%08X} resourceIndex=%u resourceAfter={%08X,%08X} result=%d",
+        LOGF("[addon][vehicle-resource-dispatch] hit=%u self=%p mode=%u pathReadable=%u path=%s callback={object:%08X,context:%08X,vtable:%08X,method:%08X,secondary:%08X,secondaryVtable:%08X,secondaryMethod:%08X,reads:%u%u%u%u%u} resourceBefore={%08X,%08X} resourceIndex=%u resourceAfter={%08X,%08X} result=%d",
              hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
              static_cast<unsigned>(pathReadable), path,
-             callbackObject, callbackContext,
+             callbackObject, callbackContext, callbackVtable, callbackMethod,
+             callbackSecondary, secondaryVtable, secondaryMethod,
+             static_cast<unsigned>(callbackVtableRead),
+             static_cast<unsigned>(callbackMethodRead),
+             static_cast<unsigned>(callbackSecondaryRead),
+             static_cast<unsigned>(secondaryVtableRead),
+             static_cast<unsigned>(secondaryMethodRead),
              resourceObject, resourceOffset, resourceIndex,
              resourceObjectAfter, resourceOffsetAfter, result);
     }
