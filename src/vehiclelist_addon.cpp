@@ -3094,6 +3094,15 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
         }
     }
 
+    // Arm the consumer trace BEFORE publishing the command. Queue 3 can be
+    // serviced by another thread immediately after the ring entry is committed,
+    // before this enqueue wrapper returns to its caller.
+    if (queueId == 3 && managerIndex) {
+        g_vehicleResourceQueue3TraceManager.store(
+            static_cast<uintptr_t>(managerIndex), std::memory_order_relaxed);
+        g_vehicleResourceQueue3TraceRemaining.store(128, std::memory_order_relaxed);
+    }
+
     const char result =
         g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
 
@@ -3151,11 +3160,6 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
              insertedSize, insertedType, insertedMarker);
     }
 
-    if (result) {
-        g_vehicleResourceQueue3TraceManager.store(
-            static_cast<uintptr_t>(managerIndex), std::memory_order_relaxed);
-        g_vehicleResourceQueue3TraceRemaining.store(128, std::memory_order_relaxed);
-    }
 
     if (hit <= 128) {
         LOGF("[addon][vehicle-resource-command-enqueue] hit=%u self=%p pathReadable=%u path=%s mode=%u queueId=%d command=%p words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} wordRead={%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u} trailingFlag=%02X trailingFlagRead=%u state=%u manager={%08X,%08X} progress=%08X resource={%08X,%08X,%08X} result=%d",
