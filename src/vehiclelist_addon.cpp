@@ -2605,6 +2605,9 @@ std::atomic<uint32_t> g_vehicleResourceQueue5TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue6TraceManager{0};
 std::atomic<uint32_t> g_vehicleResourceQueue6TraceRemaining{0};
 std::atomic<uint32_t> g_vehicleResourceQueue6EnqueueHits{0};
+std::atomic<uintptr_t> g_vehicleResourceQueue7TraceManager{0};
+std::atomic<uint32_t> g_vehicleResourceQueue7TraceRemaining{0};
+std::atomic<uint32_t> g_vehicleResourceQueue7EnqueueHits{0};
 
 using VehicleResourceQueuePumpFn =
     void (__thiscall*)(void* self, int updateFlag, char allowDrain);
@@ -3329,6 +3332,55 @@ char __fastcall HookedVehicleResourceRingAEnqueue(
         return result;
     }
 
+    // Queue 6's async reader publishes type-19 completion work to manager slot 7.
+    const bool isAddonQueue7Completion = manager && queueId == 7 &&
+        commandHeaderRead && commandType == 19 &&
+        commandMarker == 0xFFFFFFFE && size == 0x28;
+    if (isAddonQueue7Completion) {
+        const uint32_t hit =
+            g_vehicleResourceQueue7EnqueueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        g_vehicleResourceQueue7TraceManager.store(
+            static_cast<uintptr_t>(manager), std::memory_order_relaxed);
+        g_vehicleResourceQueue7TraceRemaining.store(64, std::memory_order_relaxed);
+
+        ReadU32(queueObject, vtable);
+        if (vtable)
+            ReadU32(static_cast<uintptr_t>(vtable) + 4, method1);
+
+        uint32_t words[10]{};
+        for (size_t i = 0; i < 10; ++i)
+            ReadU32(command + i * 4, words[i]);
+
+        const uintptr_t ring = queueObject + 4;
+        uint32_t tableBefore=0, capBefore=0, countBefore=0, readBefore=0, writeBefore=0;
+        const bool ringBeforeRead =
+            ReadU32(ring, tableBefore) && ReadU32(ring+4, capBefore) &&
+            ReadU32(ring+8, countBefore) && ReadU32(ring+0x0C, readBefore) &&
+            ReadU32(ring+0x10, writeBefore);
+
+        const char result =
+            g_vehicleResourceRingAEnqueue(self, descriptor, size, ownerTag);
+
+        uint32_t tableAfter=0, capAfter=0, countAfter=0, readAfter=0, writeAfter=0;
+        const bool ringAfterRead =
+            ReadU32(ring, tableAfter) && ReadU32(ring+4, capAfter) &&
+            ReadU32(ring+8, countAfter) && ReadU32(ring+0x0C, readAfter) &&
+            ReadU32(ring+0x10, writeAfter);
+
+        LOGF("[addon][vehicle-resource-queue7-enqueue] hit=%u queue=%08X qid=%u manager=%08X vtable=%08X method1=%08X command=%08X type=%u marker=%08X size=%d ownerTag=%08X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} ringARead={%u,%u} before={table:%08X capacity:%u count:%u read:%u write:%u} after={table:%08X capacity:%u count:%u read:%u write:%u} result=%d",
+             hit, static_cast<uint32_t>(queueObject), queueId, manager,
+             vtable, method1, static_cast<uint32_t>(command), commandType,
+             commandMarker, size, static_cast<uint32_t>(ownerTag),
+             words[0],words[1],words[2],words[3],words[4],
+             words[5],words[6],words[7],words[8],words[9],
+             static_cast<unsigned>(ringBeforeRead),
+             static_cast<unsigned>(ringAfterRead),
+             tableBefore,capBefore,countBefore,readBefore,writeBefore,
+             tableAfter,capAfter,countAfter,readAfter,writeAfter,
+             static_cast<int>(result));
+        return result;
+    }
+
     const bool isAddonTarget = commandHeaderRead &&
         commandType == 5 && commandMarker == 0xFFFFFFFE &&
         size == 0xD4 && commandPathRead &&
@@ -3555,6 +3607,9 @@ struct VehicleResourceQueue6Snapshot {
     uint32_t dataSize = 0;
     uint32_t tail = 0;
     bool readable = false;
+    uint32_t ringBTable=0, ringBCapacity=0, ringBCount=0, ringBRead=0, ringBWrite=0;
+    uint32_t ringBPayload=0, ringBPayloadSize=0, ringBWords[10]{};
+    bool ringBReadable=false;
 };
 
 VehicleResourceQueue6Snapshot ReadVehicleResourceQueue6(uintptr_t manager)
@@ -3589,6 +3644,27 @@ VehicleResourceQueue6Snapshot ReadVehicleResourceQueue6(uintptr_t manager)
     const bool tailRead = ReadU32(ring + 0x1C, snapshot.tail);
     snapshot.readable = tableRead && capacityRead && countRead && readRead &&
         writeRead && dataBaseRead && dataSizeRead && tailRead;
+
+    const uintptr_t ringB=queue+0x24;
+    const bool bt=ReadU32(ringB,snapshot.ringBTable);
+    const bool bc=ReadU32(ringB+4,snapshot.ringBCapacity);
+    const bool bn=ReadU32(ringB+8,snapshot.ringBCount);
+    const bool br=ReadU32(ringB+0x0C,snapshot.ringBRead);
+    const bool bw=ReadU32(ringB+0x10,snapshot.ringBWrite);
+    snapshot.ringBReadable=bt&&bc&&bn&&br&&bw;
+    if(snapshot.ringBReadable&&snapshot.ringBCount&&snapshot.ringBCapacity&&snapshot.ringBTable) {
+        const uintptr_t slot=static_cast<uintptr_t>(snapshot.ringBTable)+
+            static_cast<uintptr_t>(snapshot.ringBRead%snapshot.ringBCapacity)*8;
+        if(ReadU32(slot,snapshot.ringBPayload)&&
+           ReadU32(slot+4,snapshot.ringBPayloadSize)&&snapshot.ringBPayload&&
+           snapshot.ringBPayloadSize>=8&&snapshot.ringBPayloadSize<=64) {
+            const size_t n=snapshot.ringBPayloadSize/4<10?
+                snapshot.ringBPayloadSize/4:10;
+            for(size_t i=0;i<n;++i)
+                ReadU32(static_cast<uintptr_t>(snapshot.ringBPayload)+i*4,
+                        snapshot.ringBWords[i]);
+        }
+    }
     return snapshot;
 }
 
@@ -3597,7 +3673,7 @@ void LogVehicleResourceQueue6Snapshot(
     uintptr_t targetManager, bool traceArmed,
     const VehicleResourceQueue6Snapshot& snapshot)
 {
-    LOGF("[addon][vehicle-resource-queue6-pump] phase=%s hit=%u manager=%08X targetManager=%08X managerMatch=%u traceArmed=%u queue=%08X qid=%u owner=%08X vtable=%08X method1=%08X readable=%u ringA={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} state={%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
+    LOGF("[addon][vehicle-resource-queue6-pump] phase=%s hit=%u manager=%08X targetManager=%08X managerMatch=%u traceArmed=%u queue=%08X qid=%u owner=%08X vtable=%08X method1=%08X readable=%u ringA={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} ringB={readable:%u table:%08X cap:%u count:%u read:%u write:%u payload:%08X size:%u words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}} state={%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
          phase, hit, static_cast<uint32_t>(manager),
          static_cast<uint32_t>(targetManager),
          static_cast<unsigned>(targetManager == manager),
@@ -3606,9 +3682,79 @@ void LogVehicleResourceQueue6Snapshot(
          snapshot.method1, static_cast<unsigned>(snapshot.readable),
          snapshot.table, snapshot.capacity, snapshot.count,
          snapshot.readIndex, snapshot.writeIndex, snapshot.dataBase,
-         snapshot.dataSize, snapshot.tail, snapshot.state120,
-         snapshot.field124, snapshot.field128, snapshot.field12C,
-         snapshot.field130, snapshot.field134, snapshot.field138);
+         snapshot.dataSize, snapshot.tail,
+         static_cast<unsigned>(snapshot.ringBReadable),snapshot.ringBTable,
+         snapshot.ringBCapacity,snapshot.ringBCount,snapshot.ringBRead,
+         snapshot.ringBWrite,snapshot.ringBPayload,snapshot.ringBPayloadSize,
+         snapshot.ringBWords[0],snapshot.ringBWords[1],snapshot.ringBWords[2],
+         snapshot.ringBWords[3],snapshot.ringBWords[4],snapshot.ringBWords[5],
+         snapshot.ringBWords[6],snapshot.ringBWords[7],snapshot.ringBWords[8],
+         snapshot.ringBWords[9],snapshot.state120,snapshot.field124,
+         snapshot.field128,snapshot.field12C,snapshot.field130,
+         snapshot.field134,snapshot.field138);
+}
+
+struct VehicleResourceQueue7Snapshot {
+    uint32_t queueObject=0,vtable=0,method1=0,queueId=0,ownerManager=0;
+    uint32_t state120=0,field124=0,field128=0,field12C=0,field130=0,field134=0,field138=0;
+    uint32_t aTable=0,aCapacity=0,aCount=0,aRead=0,aWrite=0,aPayload=0,aPayloadSize=0,aWords[10]{};
+    uint32_t bTable=0,bCapacity=0,bCount=0,bRead=0,bWrite=0,bPayload=0,bPayloadSize=0,bWords[10]{};
+    bool aReadable=false,bReadable=false;
+};
+
+VehicleResourceQueue7Snapshot ReadVehicleResourceQueue7(uintptr_t manager)
+{
+    VehicleResourceQueue7Snapshot s{};
+    ReadU32(manager+0x27394,s.queueObject);
+    if(!s.queueObject) return s;
+    const uintptr_t q=static_cast<uintptr_t>(s.queueObject);
+    ReadU32(q,s.vtable);
+    if(s.vtable) ReadU32(static_cast<uintptr_t>(s.vtable)+4,s.method1);
+    ReadU32(q+0x44,s.queueId); ReadU32(q+0x48,s.ownerManager);
+    ReadU32(q+0x120,s.state120); ReadU32(q+0x124,s.field124);
+    ReadU32(q+0x128,s.field128); ReadU32(q+0x12C,s.field12C);
+    ReadU32(q+0x130,s.field130); ReadU32(q+0x134,s.field134);
+    ReadU32(q+0x138,s.field138);
+    const auto readRing=[](uintptr_t ring,uint32_t& table,uint32_t& cap,
+        uint32_t& count,uint32_t& rd,uint32_t& wr,uint32_t& payload,
+        uint32_t& payloadSize,uint32_t* words,bool& readable) {
+        const bool t=ReadU32(ring,table),c=ReadU32(ring+4,cap);
+        const bool n=ReadU32(ring+8,count),r=ReadU32(ring+0x0C,rd);
+        const bool w=ReadU32(ring+0x10,wr);
+        readable=t&&c&&n&&r&&w;
+        if(readable&&count&&cap&&table) {
+            const uintptr_t slot=static_cast<uintptr_t>(table)+
+                static_cast<uintptr_t>(rd%cap)*8;
+            if(ReadU32(slot,payload)&&ReadU32(slot+4,payloadSize)&&
+               payload&&payloadSize>=8&&payloadSize<=64) {
+                const size_t nw=payloadSize/4<10?payloadSize/4:10;
+                for(size_t i=0;i<nw;++i)
+                    ReadU32(static_cast<uintptr_t>(payload)+i*4,words[i]);
+            }
+        }
+    };
+    readRing(q+4,s.aTable,s.aCapacity,s.aCount,s.aRead,s.aWrite,
+             s.aPayload,s.aPayloadSize,s.aWords,s.aReadable);
+    readRing(q+0x24,s.bTable,s.bCapacity,s.bCount,s.bRead,s.bWrite,
+             s.bPayload,s.bPayloadSize,s.bWords,s.bReadable);
+    return s;
+}
+
+void LogVehicleResourceQueue7Snapshot(const char* phase,uint32_t hit,
+    uintptr_t manager,const VehicleResourceQueue7Snapshot& s)
+{
+    LOGF("[addon][vehicle-resource-queue7-pump] phase=%s hit=%u manager=%08X queue=%08X qid=%u owner=%08X vtable=%08X method1=%08X state={%08X,%08X,%08X,%08X,%08X,%08X,%08X} ringA={readable:%u table:%08X cap:%u count:%u read:%u write:%u payload:%08X size:%u words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}} ringB={readable:%u table:%08X cap:%u count:%u read:%u write:%u payload:%08X size:%u words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}}",
+        phase,hit,static_cast<uint32_t>(manager),s.queueObject,s.queueId,
+        s.ownerManager,s.vtable,s.method1,s.state120,s.field124,s.field128,
+        s.field12C,s.field130,s.field134,s.field138,
+        static_cast<unsigned>(s.aReadable),s.aTable,s.aCapacity,s.aCount,
+        s.aRead,s.aWrite,s.aPayload,s.aPayloadSize,
+        s.aWords[0],s.aWords[1],s.aWords[2],s.aWords[3],s.aWords[4],
+        s.aWords[5],s.aWords[6],s.aWords[7],s.aWords[8],s.aWords[9],
+        static_cast<unsigned>(s.bReadable),s.bTable,s.bCapacity,s.bCount,
+        s.bRead,s.bWrite,s.bPayload,s.bPayloadSize,
+        s.bWords[0],s.bWords[1],s.bWords[2],s.bWords[3],s.bWords[4],
+        s.bWords[5],s.bWords[6],s.bWords[7],s.bWords[8],s.bWords[9]);
 }
 
 struct VehicleResourceQueue1Snapshot {
@@ -4102,6 +4248,7 @@ void __fastcall HookedVehicleResourceQueuePump(
     const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
     const VehicleResourceQueueSnapshot before = ReadVehicleResourceQueue3(manager);
     const VehicleResourceQueue6Snapshot beforeQueue6 = ReadVehicleResourceQueue6(manager);
+    const VehicleResourceQueue7Snapshot beforeQueue7 = ReadVehicleResourceQueue7(manager);
 
     const uint32_t hit =
         g_vehicleResourceQueuePumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4130,9 +4277,19 @@ void __fastcall HookedVehicleResourceQueuePump(
             "before-manager-pump", hit, manager, queue6TraceManager, true,
             beforeQueue6);
 
+    const uintptr_t queue7TraceManager =
+        g_vehicleResourceQueue7TraceManager.load(std::memory_order_relaxed);
+    const bool traceQueue7 =
+        manager == queue7TraceManager && queue7TraceManager != 0 &&
+        g_vehicleResourceQueue7TraceRemaining.load(std::memory_order_relaxed) != 0;
+    if (traceQueue7)
+        LogVehicleResourceQueue7Snapshot("before-manager-pump", hit, manager, beforeQueue7);
+
     const bool logThisCall = traceThisManager || before.targetCommandFound ||
-        (before.readable && before.count != 0) || traceQueue6 ||
-        (beforeQueue6.readable && beforeQueue6.count != 0);
+        (before.readable && before.count != 0) || traceQueue6 || traceQueue7 ||
+        (beforeQueue6.readable && beforeQueue6.count != 0) ||
+        (beforeQueue7.aReadable && beforeQueue7.aCount != 0) ||
+        (beforeQueue7.bReadable && beforeQueue7.bCount != 0);
     if (logThisCall && (traceThisManager || hit <= 256))
         LogVehicleResourceQueue3Snapshot(
             "before", hit, manager, targetManager, traceArmed,
@@ -4164,7 +4321,18 @@ void __fastcall HookedVehicleResourceQueuePump(
         }
     }
 
-    if (logThisCall && (traceThisManager || traceQueue6 || hit <= 256)) {
+    if (traceQueue7) {
+        const VehicleResourceQueue7Snapshot afterQueue7 = ReadVehicleResourceQueue7(manager);
+        LogVehicleResourceQueue7Snapshot("after-manager-pump", hit, manager, afterQueue7);
+        uint32_t remaining =
+            g_vehicleResourceQueue7TraceRemaining.load(std::memory_order_relaxed);
+        while (remaining != 0 &&
+               !g_vehicleResourceQueue7TraceRemaining.compare_exchange_weak(
+                   remaining, remaining - 1, std::memory_order_relaxed)) {
+        }
+    }
+
+    if (logThisCall && (traceThisManager || traceQueue6 || traceQueue7 || hit <= 256)) {
         const VehicleResourceQueueSnapshot after = ReadVehicleResourceQueue3(manager);
         LogVehicleResourceQueue3Snapshot(
             "after", hit, manager, targetManager, traceArmed,
