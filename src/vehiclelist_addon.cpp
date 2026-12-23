@@ -2083,21 +2083,83 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
     if (!g_manufacturerResourceSelect)
         return 0;
 
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t resourceContext = 0;
+    ReadU32(object + 0x04, resourceContext);
+    const uintptr_t state = static_cast<uintptr_t>(resourceContext);
+
+    // Snapshot the exact table that sub_2E64F0 will use, before it changes the
+    // selected-resource fields. Its lookup compares descriptor entry+0x18.
+    uint32_t resourceBase32 = 0, resourceOffset = 0, chunk32 = 0, entries32 = 0;
+    uint16_t entryCount16 = 0;
+    bool tableReadable =
+        ReadU32(state + 0x11C, resourceBase32) && resourceBase32 &&
+        ReadU32(state + 0x120, resourceOffset) &&
+        ReadU32(static_cast<uintptr_t>(resourceBase32) + 0x28, chunk32) && chunk32 &&
+        ReadU16(static_cast<uintptr_t>(chunk32) + resourceOffset + 0x14, entryCount16) &&
+        ReadU32(static_cast<uintptr_t>(chunk32) + resourceOffset + 0x10, entries32) &&
+        entries32 && entryCount16 <= 1024;
+
+    uint32_t entry18Matches = 0, mapKeyMatches = 0;
+    uint32_t entry18Index = 0xFFFFFFFFu, mapKeyIndex = 0xFFFFFFFFu;
+    uint32_t matchedEntry32 = 0, matchedMapEntry32 = 0;
+    uint32_t matchedType1C = 0, matchedAux08C = 0, matchedHas45D55 = 0;
+    if (tableReadable) {
+        for (uint32_t i = 0; i < entryCount16; ++i) {
+            uint32_t entry32 = 0, mapKey = 0, entryKey18 = 0;
+            if (!ReadU32(static_cast<uintptr_t>(entries32) + i * 4, entry32) || !entry32 ||
+                !ReadU32(object + 0x134 + i * 4, mapKey))
+                continue;
+            const uintptr_t entry = static_cast<uintptr_t>(entry32);
+            if (mapKey == key) {
+                ++mapKeyMatches;
+                if (mapKeyIndex == 0xFFFFFFFFu) {
+                    mapKeyIndex = i;
+                    matchedMapEntry32 = entry32;
+                }
+            }
+            if (!ReadU32(entry + 0x18, entryKey18) || entryKey18 != key)
+                continue;
+
+            ++entry18Matches;
+            if (entry18Index != 0xFFFFFFFFu)
+                continue;
+            entry18Index = i;
+            matchedEntry32 = entry32;
+            ReadU32(entry + 0x1C, matchedType1C);
+            ReadU32(entry + 0x8C, matchedAux08C);
+
+            uint32_t entryObject32 = 0, componentBase32 = 0, componentOffset = 0;
+            if (ReadU32(entry, entryObject32) && entryObject32 &&
+                ReadU32(static_cast<uintptr_t>(entryObject32) + 0x28, componentBase32) &&
+                ReadU32(entry + 0x04, componentOffset) &&
+                componentBase32 && componentBase32 <= UINT32_MAX - componentOffset) {
+                uintptr_t node = static_cast<uintptr_t>(componentBase32) + componentOffset;
+                for (uint32_t n = 0; node && n < 64; ++n) {
+                    uint32_t next = 0, type = 0;
+                    if (!ReadU32(node + 0x04, next) || !ReadU32(node + 0x14, type))
+                        break;
+                    if (type == 0x00045D55) {
+                        matchedHas45D55 = 1;
+                        break;
+                    }
+                    node = static_cast<uintptr_t>(next);
+                }
+            }
+        }
+    }
+
     const int result = g_manufacturerResourceSelect(self, key, mode);
     const uint32_t hit =
         g_manufacturerResourceSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
 
     uint32_t storedKey = 0, selectedHeader = 0, selectedOffset = 0;
-    uint32_t resourceContext = 0;
     ReadU32(object + 0x2CE4, storedKey);
     ReadU32(object + 0x2D10, selectedHeader);
     ReadU32(object + 0x2D14, selectedOffset);
-    ReadU32(object + 0x04, resourceContext);
 
     // Emit the first calls and every new (context, key, caller, mode) combination.
-    // This keeps the log useful during menu transitions without dumping every frame.
     static std::mutex logMutex;
     static std::unordered_set<uint64_t> loggedSelections;
     const uint64_t signature =
@@ -2113,9 +2175,15 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
     }
 
     if (shouldLog) {
-        LOGF("[addon][manufacturer-resource-select] hit=%u self=%p inputKey=%08X mode=%u storedKey=%08X result=%d selectedHeader=%08X selectedOffset=%08X resourceContext=%08X caller=%08X",
+        LOGF("[addon][manufacturer-resource-select] hit=%u self=%p inputKey=%08X mode=%u storedKey=%08X result=%d selectedHeader=%08X selectedOffset=%08X state=%08X caller=%08X",
              hit, self, key, mode, storedKey, result, selectedHeader,
-             selectedOffset, resourceContext, static_cast<uint32_t>(caller));
+             selectedOffset, static_cast<uint32_t>(state), static_cast<uint32_t>(caller));
+        LOGF("[addon][manufacturer-resource-select-table] hit=%u readable=%u resource=%08X tableOffset=%08X chunk=%08X entries=%08X count=%u entry18Matches=%u entry18Index=%08X matchedEntry=%08X type1C=%08X aux08C=%08X has45D55=%u mapKeyMatches=%u mapKeyIndex=%08X mapMatchedEntry=%08X",
+             hit, tableReadable ? 1u : 0u, resourceBase32, resourceOffset,
+             chunk32, entries32, static_cast<unsigned>(entryCount16),
+             entry18Matches, entry18Index, matchedEntry32, matchedType1C,
+             matchedAux08C, matchedHas45D55, mapKeyMatches, mapKeyIndex,
+             matchedMapEntry32);
     }
     return result;
 }
