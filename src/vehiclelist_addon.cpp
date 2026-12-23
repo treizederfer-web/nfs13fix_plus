@@ -1442,6 +1442,12 @@ constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
 const char kVehicleResourceQueue3ConsumeSignature[] =
     "83 EC 50 56 8B F1 8B 86 28 01 00 00 83 F8 08 0F 87";
 
+// Trace the type-11 follow-up enqueued by sub_6DE170 through sub_6D6DF0.
+// IDA EA 0x6D6DF0 maps to PE RVA 0x006D7DF0.
+constexpr uintptr_t kVehicleResourceFollowupEnqueueRva = 0x006D7DF0;
+const char kVehicleResourceFollowupEnqueueSignature[] =
+    "8B 44 24 ? 53 55 8B 6C 24 ? 56 57 8B F9 50 55 8D 4F ?";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2582,6 +2588,11 @@ std::atomic<uint32_t> g_vehicleResourceQueue3ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue3TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue3TraceManager{0};
 
+using VehicleResourceFollowupEnqueueFn =
+    char (__fastcall*)(void* self, void* edx, void* descriptor, int size, int ownerTag);
+VehicleResourceFollowupEnqueueFn g_vehicleResourceFollowupEnqueue = nullptr;
+std::atomic<uint32_t> g_vehicleResourceFollowupEnqueueHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -3414,6 +3425,115 @@ void LogVehicleResourceQueue3Snapshot(
          snapshot.table, snapshot.capacity, snapshot.count, snapshot.readIndex,
          snapshot.writeIndex, snapshot.dataBase, snapshot.dataSize, snapshot.tail,
          static_cast<unsigned>(snapshot.targetCommandFound));
+}
+
+char __fastcall HookedVehicleResourceFollowupEnqueue(
+    void* self, void* edx, void* descriptor, int size, int ownerTag)
+{
+    if (!g_vehicleResourceFollowupEnqueue)
+        return 0;
+
+    const uintptr_t queueObject = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t command = reinterpret_cast<uintptr_t>(descriptor);
+    uint32_t commandType = 0;
+    uint32_t commandMarker = 0;
+    const bool commandReadable = descriptor &&
+        ReadU32(command, commandType) &&
+        ReadU32(command + 4, commandMarker);
+
+    // sub_6DE170 emits this exact 24-byte type-11 follow-up after the HI bundle
+    // parser succeeds. ownerTag is the source queue id (3), not the destination.
+    if (!commandReadable || size != 0x18 || ownerTag != 3 ||
+        commandType != 11 || commandMarker != 0xFFFFFFFE) {
+        return g_vehicleResourceFollowupEnqueue(self, edx, descriptor, size, ownerTag);
+    }
+
+    uint32_t queueId = 0;
+    uint32_t manager = 0;
+    uint32_t vtable = 0;
+    uint32_t method1 = 0;
+    ReadU32(queueObject + 0x44, queueId);
+    ReadU32(queueObject + 0x48, manager);
+    ReadU32(queueObject, vtable);
+    if (vtable)
+        ReadU32(static_cast<uintptr_t>(vtable) + 4, method1);
+
+    // sub_6D6DF0 enqueues through the secondary ring at queueObject + 0x24.
+    const uintptr_t ring = queueObject + 0x24;
+    uint32_t tableBefore = 0;
+    uint32_t capacityBefore = 0;
+    uint32_t countBefore = 0;
+    uint32_t readBefore = 0;
+    uint32_t writeBefore = 0;
+    uint32_t dataBaseBefore = 0;
+    uint32_t dataSizeBefore = 0;
+    uint32_t tailBefore = 0;
+    ReadU32(ring + 0x00, tableBefore);
+    ReadU32(ring + 0x04, capacityBefore);
+    ReadU32(ring + 0x08, countBefore);
+    ReadU32(ring + 0x0C, readBefore);
+    ReadU32(ring + 0x10, writeBefore);
+    ReadU32(ring + 0x14, dataBaseBefore);
+    ReadU32(ring + 0x18, dataSizeBefore);
+    ReadU32(ring + 0x1C, tailBefore);
+
+    uint32_t words[6]{};
+    for (size_t i = 0; i < 6; ++i)
+        ReadU32(command + i * 4, words[i]);
+
+    const uint32_t hit =
+        g_vehicleResourceFollowupEnqueueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const char result =
+        g_vehicleResourceFollowupEnqueue(self, edx, descriptor, size, ownerTag);
+
+    uint32_t tableAfter = 0;
+    uint32_t capacityAfter = 0;
+    uint32_t countAfter = 0;
+    uint32_t readAfter = 0;
+    uint32_t writeAfter = 0;
+    uint32_t dataBaseAfter = 0;
+    uint32_t dataSizeAfter = 0;
+    uint32_t tailAfter = 0;
+    ReadU32(ring + 0x00, tableAfter);
+    ReadU32(ring + 0x04, capacityAfter);
+    ReadU32(ring + 0x08, countAfter);
+    ReadU32(ring + 0x0C, readAfter);
+    ReadU32(ring + 0x10, writeAfter);
+    ReadU32(ring + 0x14, dataBaseAfter);
+    ReadU32(ring + 0x18, dataSizeAfter);
+    ReadU32(ring + 0x1C, tailAfter);
+
+    uint32_t insertedPayload = 0;
+    uint32_t insertedSize = 0;
+    uint32_t insertedType = 0;
+    uint32_t insertedMarker = 0;
+    bool insertedSlotRead = false;
+    if (tableAfter && capacityAfter) {
+        const uint32_t slotIndex = writeBefore % capacityAfter;
+        const uintptr_t slot = static_cast<uintptr_t>(tableAfter) +
+            static_cast<uintptr_t>(slotIndex) * 8;
+        insertedSlotRead = ReadU32(slot, insertedPayload) &&
+            ReadU32(slot + 4, insertedSize);
+        if (insertedPayload) {
+            ReadU32(insertedPayload, insertedType);
+            ReadU32(static_cast<uintptr_t>(insertedPayload) + 4, insertedMarker);
+        }
+    }
+
+    LOGF("[addon][vehicle-resource-followup-enqueue] hit=%u queue=%08X manager=%08X queueId=%u vtable=%08X method1=%08X sourceQueueId=%d descriptor=%08X size=%d words={%08X,%08X,%08X,%08X,%08X,%08X} result=%d ringB-before={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} ringB-after={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} attemptedSlot=%u slotRead=%u payload=%08X payloadSize=%u copiedWords={%08X,%08X}",
+         hit, static_cast<uint32_t>(queueObject), manager, queueId,
+         vtable, method1, ownerTag, static_cast<uint32_t>(command), size,
+         words[0], words[1], words[2], words[3], words[4], words[5],
+         static_cast<int>(result),
+         tableBefore, capacityBefore, countBefore, readBefore, writeBefore,
+         dataBaseBefore, dataSizeBefore, tailBefore,
+         tableAfter, capacityAfter, countAfter, readAfter, writeAfter,
+         dataBaseAfter, dataSizeAfter, tailAfter,
+         capacityAfter ? writeBefore % capacityAfter : 0,
+         static_cast<unsigned>(insertedSlotRead), insertedPayload, insertedSize,
+         insertedType, insertedMarker);
+
+    return result;
 }
 
 void __fastcall HookedVehicleResourceQueuePump(
@@ -4662,6 +4782,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-queue3-consume signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTarget)));
+    }
+
+    const lm_address_t vehicleResourceFollowupEnqueueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceFollowupEnqueueRva);
+    if (LM_SigScan(kVehicleResourceFollowupEnqueueSignature,
+                   vehicleResourceFollowupEnqueueTarget, 64) ==
+        vehicleResourceFollowupEnqueueTarget) {
+        lm_address_t vehicleResourceFollowupEnqueueTrampoline = 0;
+        if (LM_HookCode(vehicleResourceFollowupEnqueueTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceFollowupEnqueue),
+                        &vehicleResourceFollowupEnqueueTrampoline)) {
+            g_vehicleResourceFollowupEnqueue =
+                reinterpret_cast<VehicleResourceFollowupEnqueueFn>(
+                    vehicleResourceFollowupEnqueueTrampoline);
+            LOGF("[addon] vehicle resource-followup-enqueue probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceFollowupEnqueueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceFollowupEnqueueTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-followup-enqueue probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceFollowupEnqueueTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-followup-enqueue signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceFollowupEnqueueTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
