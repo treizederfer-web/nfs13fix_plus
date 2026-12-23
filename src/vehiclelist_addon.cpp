@@ -3310,6 +3310,100 @@ VehicleResourceQueueSnapshot ReadVehicleResourceQueue4(uintptr_t manager)
     return snapshot;
 }
 
+struct VehicleResourceQueue1Snapshot {
+    uint32_t queueObject = 0;
+    uint32_t vtable = 0;
+    uint32_t vtableMethod1 = 0;
+    uint32_t queueId = 0;
+    uint32_t ownerManager = 0;
+    uint32_t ringACapacity = 0;
+    uint32_t ringACount = 0;
+    uint32_t ringAReadIndex = 0;
+    uint32_t ringAWriteIndex = 0;
+    uint32_t ringBCapacity = 0;
+    uint32_t ringBCount = 0;
+    uint32_t ringBReadIndex = 0;
+    uint32_t ringBWriteIndex = 0;
+    uint32_t state120 = 0;
+    uint32_t index124 = 0;
+    uint32_t offset128 = 0;
+    uint32_t descriptor12C = 0;
+    uint32_t total130 = 0;
+    uint32_t stream134 = 0;
+    uint32_t streamFlags138 = 0;
+    uint32_t worker180 = 0;
+    bool ringAReadable = false;
+    bool ringBReadable = false;
+};
+
+VehicleResourceQueue1Snapshot ReadVehicleResourceQueue1(uintptr_t manager)
+{
+    VehicleResourceQueue1Snapshot snapshot{};
+
+    // sub_6D06A0 stores queue index 1 at manager + 0x2737C.
+    ReadU32(manager + 0x2737C, snapshot.queueObject);
+    if (!snapshot.queueObject)
+        return snapshot;
+
+    ReadU32(snapshot.queueObject, snapshot.vtable);
+    if (snapshot.vtable)
+        ReadU32(static_cast<uintptr_t>(snapshot.vtable) + 4,
+                snapshot.vtableMethod1);
+    ReadU32(static_cast<uintptr_t>(snapshot.queueObject) + 0x44,
+            snapshot.queueId);
+    ReadU32(static_cast<uintptr_t>(snapshot.queueObject) + 0x48,
+            snapshot.ownerManager);
+
+    const auto readRing = [](uintptr_t ring, uint32_t& capacity,
+                             uint32_t& count, uint32_t& readIndex,
+                             uint32_t& writeIndex) {
+        uint32_t table = 0;
+        const bool tableRead = ReadU32(ring, table);
+        const bool capacityRead = ReadU32(ring + 4, capacity);
+        const bool countRead = ReadU32(ring + 8, count);
+        const bool readRead = ReadU32(ring + 0x0C, readIndex);
+        const bool writeRead = ReadU32(ring + 0x10, writeIndex);
+        return tableRead && capacityRead && countRead && readRead && writeRead;
+    };
+
+    const uintptr_t queue = static_cast<uintptr_t>(snapshot.queueObject);
+    snapshot.ringAReadable = readRing(
+        queue + 4, snapshot.ringACapacity, snapshot.ringACount,
+        snapshot.ringAReadIndex, snapshot.ringAWriteIndex);
+    snapshot.ringBReadable = readRing(
+        queue + 0x24, snapshot.ringBCapacity, snapshot.ringBCount,
+        snapshot.ringBReadIndex, snapshot.ringBWriteIndex);
+
+    // sub_6DD000 reads these stream/task fields from the queue-1 object.
+    ReadU32(queue + 0x120, snapshot.state120);
+    ReadU32(queue + 0x124, snapshot.index124);
+    ReadU32(queue + 0x128, snapshot.offset128);
+    ReadU32(queue + 0x12C, snapshot.descriptor12C);
+    ReadU32(queue + 0x130, snapshot.total130);
+    ReadU32(queue + 0x134, snapshot.stream134);
+    ReadU32(queue + 0x138, snapshot.streamFlags138);
+    ReadU32(queue + 0x180, snapshot.worker180);
+
+    return snapshot;
+}
+
+void LogVehicleResourceQueue1Snapshot(
+    const char* phase, const VehicleResourceQueue1Snapshot& snapshot)
+{
+    LOGF("[addon][vehicle-resource-queue1] phase=%s queue=%08X qid=%u owner=%08X vtable=%08X method1=%08X ringA={readable:%u capacity:%u count:%u read:%u write:%u} ringB={readable:%u capacity:%u count:%u read:%u write:%u} stream={state120:%08X index124:%08X offset128:%08X descriptor12C:%08X total130:%08X stream134:%08X flags138:%08X worker180:%08X}",
+         phase, snapshot.queueObject, snapshot.queueId, snapshot.ownerManager,
+         snapshot.vtable, snapshot.vtableMethod1,
+         static_cast<unsigned>(snapshot.ringAReadable),
+         snapshot.ringACapacity, snapshot.ringACount,
+         snapshot.ringAReadIndex, snapshot.ringAWriteIndex,
+         static_cast<unsigned>(snapshot.ringBReadable),
+         snapshot.ringBCapacity, snapshot.ringBCount,
+         snapshot.ringBReadIndex, snapshot.ringBWriteIndex,
+         snapshot.state120, snapshot.index124, snapshot.offset128,
+         snapshot.descriptor12C, snapshot.total130, snapshot.stream134,
+         snapshot.streamFlags138, snapshot.worker180);
+}
+
 void LogVehicleResourceQueue3ConsumeSnapshot(
     const char* phase, uint32_t hit, uintptr_t self, uintptr_t manager,
     uintptr_t targetManager, uint32_t state, uint32_t activeDescriptor,
@@ -3373,6 +3467,8 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
         }
         const VehicleResourceQueueSnapshot queue3 = ReadVehicleResourceQueue3(manager);
         const VehicleResourceQueueSnapshot queue4 = ReadVehicleResourceQueue4(manager);
+        const VehicleResourceQueue1Snapshot queue1 = ReadVehicleResourceQueue1(manager);
+        LogVehicleResourceQueue1Snapshot("before-q3-consume", queue1);
         LogVehicleResourceQueue3ConsumeSnapshot(
             "before", hit, object, manager, targetManager, state,
             activeDescriptor, pendingCommands, progressF8, progress114,
@@ -3401,6 +3497,8 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
         }
         const VehicleResourceQueueSnapshot queue3 = ReadVehicleResourceQueue3(manager);
         const VehicleResourceQueueSnapshot queue4 = ReadVehicleResourceQueue4(manager);
+        const VehicleResourceQueue1Snapshot queue1 = ReadVehicleResourceQueue1(manager);
+        LogVehicleResourceQueue1Snapshot("after-q3-consume", queue1);
         LogVehicleResourceQueue3ConsumeSnapshot(
             "after", hit, object, manager, targetManager, state,
             activeDescriptor, pendingCommands, progressF8, progress114,
