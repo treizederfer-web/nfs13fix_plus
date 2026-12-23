@@ -1392,6 +1392,12 @@ constexpr uintptr_t kVehicleContextUpdateRva = 0x00193AC0; // sub_192AC0
 const char kVehicleContextUpdateSignature[] =
     "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
 
+// Passive probe for sub_136DC0, the per-object vehicle-resource request scheduler.
+// IDA EA 0x136DC0 + .text RVA 0x1000 = PE RVA 0x00137DC0.
+constexpr uintptr_t kVehicleLoadSchedulerRva = 0x00137DC0;
+const char kVehicleLoadSchedulerSignature[] =
+    "53 55 56 33 DB 57 8B F1 83 CD FF EB 03 8D 49 00 8B 86 C4 00 00 00 2B C3 74 0F 48 74 58 48 0F 85 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 7E 18 8B CF E8 ?? ?? ?? ??";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2489,6 +2495,10 @@ using VehicleContextUpdateFn = int (__thiscall*)(void* self, int slot);
 VehicleContextUpdateFn g_vehicleContextUpdate = nullptr;
 std::atomic<uint32_t> g_vehicleContextUpdateHits{0};
 
+using VehicleLoadSchedulerFn = char (__fastcall*)(void* self, void* edx);
+VehicleLoadSchedulerFn g_vehicleLoadScheduler = nullptr;
+std::atomic<uint32_t> g_vehicleLoadSchedulerHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2644,6 +2654,76 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
                  static_cast<unsigned>(pairReadAfter),
                  static_cast<uint32_t>(caller));
         }
+    }
+    return result;
+}
+
+struct VehicleLoadSchedulerSnapshot {
+    uint32_t stage = 0xFFFFFFFFu;
+    uint32_t currentIndex = 0xFFFFFFFFu;
+    uint32_t managerState = 0xFFFFFFFFu;
+    uint32_t pendingCount = 0xFFFFFFFFu;
+    uint32_t vehicleId = 0xFFFFFFFFu;
+    uint32_t resourceKey = 0xFFFFFFFFu;
+    uint32_t auxiliary = 0xFFFFFFFFu;
+    uint8_t descriptorState = 0xFFu;
+    bool descriptorStateRead = false;
+};
+
+VehicleLoadSchedulerSnapshot ReadVehicleLoadSchedulerSnapshot(uintptr_t object)
+{
+    VehicleLoadSchedulerSnapshot snapshot{};
+    uint32_t descriptorArray = 0;
+    ReadU32(object + 0xC4, snapshot.stage);
+    ReadU32(object + 0xD0, snapshot.currentIndex);
+    ReadU32(object + 0x1C, snapshot.managerState);
+    ReadU32(object + 0xE4, snapshot.pendingCount);
+    if (snapshot.currentIndex < 16 &&
+        ReadU32(object + 0x0C, descriptorArray) && descriptorArray) {
+        const uintptr_t row =
+            static_cast<uintptr_t>(descriptorArray) +
+            static_cast<uintptr_t>(snapshot.currentIndex) * 16;
+        ReadU32(row + 0x00, snapshot.vehicleId);
+        ReadU32(row + 0x04, snapshot.resourceKey);
+        ReadU32(row + 0x08, snapshot.auxiliary);
+        snapshot.descriptorStateRead = ReadU8(row + 0x0C, snapshot.descriptorState);
+    }
+    return snapshot;
+}
+
+char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
+{
+    if (!g_vehicleLoadScheduler)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const VehicleLoadSchedulerSnapshot before =
+        ReadVehicleLoadSchedulerSnapshot(object);
+    const bool trace = before.vehicleId == kAddonTestVehicleId;
+
+    const uint32_t hit = trace
+        ? g_vehicleLoadSchedulerHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+
+    if (trace && hit <= 128) {
+        LOGF("[addon][vehicle-load-scheduler] phase=before hit=%u self=%p id=%u key=%08X aux=%08X stage=%u index=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
+             hit, self, before.vehicleId, before.resourceKey, before.auxiliary,
+             before.stage, before.currentIndex, before.managerState,
+             before.pendingCount, static_cast<unsigned>(before.descriptorState),
+             static_cast<unsigned>(before.descriptorStateRead));
+    }
+
+    const char result = g_vehicleLoadScheduler(self, edx);
+
+    if (trace && hit <= 128) {
+        const VehicleLoadSchedulerSnapshot after =
+            ReadVehicleLoadSchedulerSnapshot(object);
+        LOGF("[addon][vehicle-load-scheduler] phase=after hit=%u result=%d id=%u key=%08X aux=%08X stage=%u index=%u managerState=%u pending=%u rowState=%u rowStateRead=%u",
+             hit, static_cast<int>(result), after.vehicleId, after.resourceKey,
+             after.auxiliary, after.stage, after.currentIndex,
+             after.managerState, after.pendingCount,
+             static_cast<unsigned>(after.descriptorState),
+             static_cast<unsigned>(after.descriptorStateRead));
     }
     return result;
 }
@@ -3331,6 +3411,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle context-update probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
+    }
+
+    const lm_address_t vehicleLoadSchedulerTarget =
+        static_cast<lm_address_t>(module.base + kVehicleLoadSchedulerRva);
+    if (LM_SigScan(kVehicleLoadSchedulerSignature,
+                   vehicleLoadSchedulerTarget, 64) == vehicleLoadSchedulerTarget) {
+        lm_address_t vehicleLoadSchedulerTrampoline = 0;
+        if (LM_HookCode(vehicleLoadSchedulerTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleLoadScheduler),
+                        &vehicleLoadSchedulerTrampoline)) {
+            g_vehicleLoadScheduler =
+                reinterpret_cast<VehicleLoadSchedulerFn>(vehicleLoadSchedulerTrampoline);
+            LOGF("[addon] vehicle load-scheduler probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTrampoline)));
+        } else {
+            LOGF("[addon] vehicle load-scheduler probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
