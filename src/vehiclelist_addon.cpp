@@ -2113,6 +2113,8 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
         uint8_t flag2E7F = 0;
         uint8_t flag2E80 = 0;
         uint8_t flag2E81 = 0;
+        uint8_t flag2E90 = 0;
+        uint8_t flag2E91 = 0;
         uint32_t stateA = 0;
         uint32_t stateB = 0;
         uint32_t stateADC = 0;
@@ -2144,6 +2146,8 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
         ReadU8(manager + 0x2E7F, snapshot.flag2E7F);
         ReadU8(manager + 0x2E80, snapshot.flag2E80);
         ReadU8(manager + 0x2E81, snapshot.flag2E81);
+        ReadU8(manager + 0x2E90, snapshot.flag2E90);
+        ReadU8(manager + 0x2E91, snapshot.flag2E91);
         ReadU32(0x010C58C4, snapshot.globalKey);
         ReadU32(manager + 0x04, snapshot.stateA);
         ReadU32(manager + 0x08, snapshot.stateB);
@@ -2190,7 +2194,7 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
     if (hit <= 64) {
         const auto logSnapshot = [hit, self, result](const char* phase,
                                                      const ResourceBuildSnapshot& snap) {
-            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s self=%p result=%d managerIndex=%08X mainKey=%08X selectedKey=%08X resourceIndex=%08X stateMachine=%08X flags={2E7A:%u,2E7E:%u,2E7F:%u,2E80:%u,2E81:%u} selectedHeader=%08X selectedOffset=%08X globalKey=%08X",
+            LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s self=%p result=%d managerIndex=%08X mainKey=%08X selectedKey=%08X resourceIndex=%08X stateMachine=%08X flags={2E7A:%u,2E7E:%u,2E7F:%u,2E80:%u,2E81:%u,2E90:%u,2E91:%u} selectedHeader=%08X selectedOffset=%08X globalKey=%08X",
                  hit, phase, self, result, snap.managerIndex, snap.mainKey,
                  snap.selectedKey, snap.resourceIndex, snap.stateMachine,
                  static_cast<unsigned>(snap.flag2E7A),
@@ -2198,6 +2202,8 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
                  static_cast<unsigned>(snap.flag2E7F),
                  static_cast<unsigned>(snap.flag2E80),
                  static_cast<unsigned>(snap.flag2E81),
+                 static_cast<unsigned>(snap.flag2E90),
+                 static_cast<unsigned>(snap.flag2E91),
                  snap.selectedHeader, snap.selectedOffset, snap.globalKey);
             LOGF("[addon][manufacturer-resource-build] hit=%u phase=%s stateA=%08X dc=%08X e4=%08X e8=%u f4=%08X f8=%08X descriptorEntry=%08X descriptorKey18=%08X descriptorAux08C=%08X",
                  hit, phase, snap.stateA, snap.stateADC, snap.stateAE4,
