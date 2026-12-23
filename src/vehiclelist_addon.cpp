@@ -196,6 +196,12 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         uint32_t componentBase32 = 0;
         uint32_t componentOffset = 0;
         uint32_t entryKey18 = 0;
+        uint32_t descriptorType1C = 0;
+        uint32_t descriptorAux08C = 0;
+        const bool descriptorReadable =
+            ReadableRange(entry, 0x90) &&
+            ReadU32(entry + 0x1C, descriptorType1C) &&
+            ReadU32(entry + 0x8C, descriptorAux08C);
 
         const bool fieldsReadable =
             ReadU32(entry + 0x18, entryKey18) &&
@@ -243,8 +249,10 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
 
         // Always print the selected resource entry, even when it lacks 0x45D55.
         if (isSelected || hasExpectedComponent) {
-            LOGF("[addon][manufacturer-state-component] hit=%u index=%u selected=%u mapKey=%08X entryKey18=%08X entry=%08X entryObject=%08X componentBase=%08X componentOffset=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
+            LOGF("[addon][manufacturer-state-component] hit=%u index=%u selected=%u mapKey=%08X entryKey18=%08X entry=%08X typeRead=%u type1C=%08X auxRead=%u aux08C=%08X entryObject=%08X componentBase=%08X componentOffset=%08X root=%08X nodes=%u has45D55=%u truncated=%u readFailed=%u types=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X",
                  hit, i, isSelected ? 1u : 0u, candidateKey, entryKey18, entry32,
+                 descriptorReadable ? 1u : 0u, descriptorType1C,
+                 descriptorReadable ? 1u : 0u, descriptorAux08C,
                  static_cast<uint32_t>(entryObject), componentBase32, componentOffset,
                  static_cast<uint32_t>(root), nodeCount, hasExpectedComponent ? 1u : 0u,
                  chainTruncated ? 1u : 0u, nodeReadFailed ? 1u : 0u,
