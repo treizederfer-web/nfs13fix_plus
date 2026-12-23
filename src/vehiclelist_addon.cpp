@@ -1376,6 +1376,13 @@ constexpr uintptr_t kChangeCarSelectionRva = 0x00292800; // IDA offset 0x291800
 const char kChangeCarSelectionSignature[] =
     "51 53 56 57 8B F1 8B 4E 04 8D 44 24 0C 50 E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 8B 5C 24 0C 85 DB";
 
+// sub_3272B0 reads the selected vehicle ID from the active Scaleform state.
+// Its caller in sub_291800 is the first step of the actual Change Car action.
+constexpr uintptr_t kChangeCarCandidateValueRva = 0x003282B0;
+const char kChangeCarCandidateValueSignature[] =
+    "56 68 68 76 64 6F 8B F1 E8 ?? ?? ?? ?? 85 C0 75 0C 68 68 76 6E 6F 8B CE E8 ?? ?? ?? ?? 8B 4C 24 08 89 01 8B C1 5E C2 04 00";
+constexpr uintptr_t kChangeCarCandidateCallerRva = 0x00292815;
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -1484,6 +1491,10 @@ std::atomic<uint32_t> g_changeCarActionHits{0};
 using ChangeCarSelectionFn = uint8_t (__thiscall*)(void* self);
 ChangeCarSelectionFn g_changeCarSelection = nullptr;
 std::atomic<uint32_t> g_changeCarSelectionHits{0};
+
+using ChangeCarCandidateValueFn = uint32_t* (__stdcall*)(uint32_t* outValue);
+ChangeCarCandidateValueFn g_changeCarCandidateValue = nullptr;
+std::atomic<uint32_t> g_changeCarCandidateValueHits{0};
 
 using ResourceComponentFindFn = char (__thiscall*)(void* self, const void* componentType);
 ResourceComponentFindFn g_resourceComponentFind = nullptr;
@@ -2413,15 +2424,25 @@ int __fastcall HookedChangeCarAction(void* self, void* edx)
         return 0;
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const int result = g_changeCarAction(self);
     const uint32_t hit =
         g_changeCarActionHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint8_t branchBefore = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x49, branchBefore);
 
-    uint8_t branchFlag = 0;
-    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x49, branchFlag);
+    // Log before entering the original callback. If it faults while resolving
+    // or loading the selected car, this marker will still be present in the log.
     if (hit <= 128) {
-        LOGF("[addon][change-car-action] hit=%u self=%p branch49=%u result=%d caller=%08X",
-             hit, self, static_cast<unsigned>(branchFlag), result,
+        LOGF("[addon][change-car-action] phase=before hit=%u self=%p branch49=%u caller=%08X",
+             hit, self, static_cast<unsigned>(branchBefore),
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_changeCarAction(self);
+    uint8_t branchAfter = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x49, branchAfter);
+    if (hit <= 128) {
+        LOGF("[addon][change-car-action] phase=after hit=%u self=%p branch49=%u result=%d caller=%08X",
+             hit, self, static_cast<unsigned>(branchAfter), result,
              static_cast<uint32_t>(caller));
     }
     return result;
@@ -2433,16 +2454,42 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
         return 0;
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uint8_t result = g_changeCarSelection(self);
     const uint32_t hit =
         g_changeCarSelectionHits.fetch_add(1, std::memory_order_relaxed) + 1;
-
     if (hit <= 128) {
-        LOGF("[addon][change-car-selection] hit=%u self=%p result=%u caller=%08X",
+        LOGF("[addon][change-car-selection] phase=before hit=%u self=%p caller=%08X",
+             hit, self, static_cast<uint32_t>(caller));
+    }
+
+    const uint8_t result = g_changeCarSelection(self);
+    if (hit <= 128) {
+        LOGF("[addon][change-car-selection] phase=after hit=%u self=%p result=%u caller=%08X",
              hit, self, static_cast<unsigned>(result),
              static_cast<uint32_t>(caller));
     }
     return result;
+}
+
+uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
+{
+    if (!g_changeCarCandidateValue)
+        return outValue;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint32_t* result = g_changeCarCandidateValue(outValue);
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller == imageBase + kChangeCarCandidateCallerRva) {
+        const uint32_t hit =
+            g_changeCarCandidateValueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t candidateId = 0;
+        ReadU32(reinterpret_cast<uintptr_t>(outValue), candidateId);
+        if (hit <= 128) {
+            LOGF("[addon][change-car-candidate] hit=%u id=%u output=%p result=%p caller=%08X",
+                 hit, candidateId, outValue, result, static_cast<uint32_t>(caller));
+        }
+    }
+    return const_cast<uint32_t*>(result);
 }
 
 char __fastcall HookedManufacturerResourceSlotActive(void* self, void* edx,
@@ -3062,6 +3109,28 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Change Car selection signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
+    }
+
+    const lm_address_t changeCarCandidateValueTarget =
+        static_cast<lm_address_t>(module.base + kChangeCarCandidateValueRva);
+    if (LM_SigScan(kChangeCarCandidateValueSignature,
+                   changeCarCandidateValueTarget, 64) == changeCarCandidateValueTarget) {
+        lm_address_t changeCarCandidateValueTrampoline = 0;
+        if (LM_HookCode(changeCarCandidateValueTarget,
+                        reinterpret_cast<lm_address_t>(&HookedChangeCarCandidateValue),
+                        &changeCarCandidateValueTrampoline)) {
+            g_changeCarCandidateValue =
+                reinterpret_cast<ChangeCarCandidateValueFn>(changeCarCandidateValueTrampoline);
+            LOGF("[addon] Change Car candidate-value hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTrampoline)));
+        } else {
+            LOGF("[addon] Change Car candidate-value hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
+        }
+    } else {
+        LOGF("[addon] Change Car candidate-value signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
