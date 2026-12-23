@@ -1914,7 +1914,7 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
             uint32_t exactMatches = 0;
             uint32_t readableCount = 0;
             uint32_t firstKey = 0;
-            uint32_t lastKey = 0;
+            uint32_t lastScannedKey = 0;
             const uint32_t scanCount = entryCount < 1024 ? entryCount : 1024;
 
             if (entries32 && scanCount &&
@@ -1930,7 +1930,7 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
                     ReadU8(entry + 4, entryFlags);
                     if (i == 0)
                         firstKey = entryKey;
-                    lastKey = entryKey;
+                    lastScannedKey = entryKey;
                     ++readableCount;
 
                     if (entryKey == key)
@@ -1952,11 +1952,11 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
                 }
             }
 
-            LOGF("[addon][manufacturer-gate] hit=%u self=%p requestedKey=%08X globalKey=%08X result=%u caller=%08X count=%u capacity=%u entries=%08X readable=%u first=%08X last=%08X exactMatches=%u lowerIndex=%08X lowerKey=%08X lowerFlags=%02X previousKey=%08X previousFlags=%02X scanTruncated=%u",
+            LOGF("[addon][manufacturer-gate] hit=%u self=%p requestedKey=%08X globalKey=%08X result=%u caller=%08X count=%u capacity=%u entries=%08X readable=%u first=%08X lastScanned=%08X exactMatches=%u lowerIndex=%08X lowerKey=%08X lowerFlags=%02X previousKey=%08X previousFlags=%02X scanTruncated=%u",
                  hit, self, key, globalKey, result ? 1u : 0u,
                  static_cast<uint32_t>(caller), static_cast<unsigned>(entryCount),
                  static_cast<unsigned>(capacity), entries32, readableCount,
-                 firstKey, lastKey, exactMatches, lowerIndex, lowerKey,
+                 firstKey, lastScannedKey, exactMatches, lowerIndex, lowerKey,
                  static_cast<unsigned>(lowerFlags), previousKey,
                  static_cast<unsigned>(previousFlags),
                  entryCount > scanCount ? 1u : 0u);
