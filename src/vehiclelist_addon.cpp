@@ -3768,7 +3768,8 @@ int __fastcall HookedVehicleResourceDispatch(void* self, void* edx)
     uint32_t resourceOffsetAfter = 0;
     ReadU32(object + 0x3A8, resourceObjectAfter);
     ReadU32(object + 0x3AC, resourceOffsetAfter);
-    if (hit <= 128) {
+    const bool isAddonTarget = std::strstr(path, "VEH_2000000001_") != nullptr;
+    if (hit <= 128 || isAddonTarget) {
         LOGF("[addon][vehicle-resource-dispatch] hit=%u self=%p mode=%u pathReadable=%u path=%s callback={%08X,%08X} resourceBefore={%08X,%08X} resourceIndex=%u resourceAfter={%08X,%08X} result=%d",
              hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
              static_cast<unsigned>(pathReadable), path,
