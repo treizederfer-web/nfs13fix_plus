@@ -1460,6 +1460,7 @@ ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
 // The context hook captures only the state object about to receive the original
 // 0x5F62F key. The state-init hook redirects that exact object once.
 std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
+std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -2127,15 +2128,61 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
     const int result = g_manufacturerContextUpdate(self, key);
 
     uint8_t stateE8After = 0, stateE9After = 0;
+    uint32_t stateKeyAfter = 0;
     if (stateObject) {
         ReadU8(static_cast<uintptr_t>(stateObject) + 0xE8, stateE8After);
         ReadU8(static_cast<uintptr_t>(stateObject) + 0xE9, stateE9After);
+        ReadU32(static_cast<uintptr_t>(stateObject) + 0xE4, stateKeyAfter);
     }
     if (hit <= 96) {
         LOGF("[addon][manufacturer-context] phase=after hit=%u self=%p contextIndex=%08X key=%08X state=%08X stateE8=%u stateE9=%u result=%08X caller=%08X",
              hit, self, contextIndex, key, stateObject, static_cast<unsigned>(stateE8After),
              static_cast<unsigned>(stateE9After), static_cast<uint32_t>(result),
              static_cast<uint32_t>(caller));
+    }
+
+    // The initial dirty notification can be consumed by Update-B before this
+    // context has finished initializing. Re-arm it once, after the captured
+    // state has actually become the 0x45D55-capable candidate state.
+    if (key == kManufacturerProbeOriginalKey &&
+        stateObject &&
+        static_cast<uintptr_t>(stateObject) ==
+            g_manufacturerProbeTargetState.load(std::memory_order_relaxed) &&
+        stateKeyAfter == kManufacturerProbeCandidateKey &&
+        stateE8After != 0 && result != 0 &&
+        g_manufacturerGroupDirtySet) {
+        constexpr uintptr_t kManufacturerGroupDirtyObjectOffset = 0x14C08;
+        const uintptr_t managerBase = static_cast<uintptr_t>(contextIndex);
+        const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+        if (managerBase && managerBase <= maxAddress - kManufacturerGroupDirtyObjectOffset &&
+            managerBase <= maxAddress - 0x2F3FC) {
+            const uintptr_t groupObject = managerBase + kManufacturerGroupDirtyObjectOffset;
+            uint32_t groupOwner = 0;
+            uint32_t managerContext = 0;
+            const bool relationshipValid =
+                ReadU32(groupObject + 0x28, groupOwner) &&
+                groupOwner == contextIndex &&
+                ReadU32(managerBase + 0x2F3FC, managerContext) &&
+                managerContext == static_cast<uint32_t>(object) &&
+                ReadableRange(groupObject + 0x20, sizeof(uint8_t));
+            if (relationshipValid) {
+                bool notYetRearmed = false;
+                if (g_manufacturerProbeDirtyRearmed.compare_exchange_strong(
+                        notYetRearmed, true, std::memory_order_relaxed)) {
+                    g_manufacturerGroupDirtySet(reinterpret_cast<void*>(groupObject));
+                    uint8_t dirtyAfter = 0;
+                    ReadU8(groupObject + 0x20, dirtyAfter);
+                    LOGF("[addon][manufacturer-probe] action=dirty-rearm context=%p manager=%08X group=%p state=%08X stateKey=%08X stateE8=%u dirty20=%u result=%08X",
+                         self, contextIndex, reinterpret_cast<void*>(groupObject),
+                         stateObject, stateKeyAfter, static_cast<unsigned>(stateE8After),
+                         static_cast<unsigned>(dirtyAfter), static_cast<uint32_t>(result));
+                }
+            } else {
+                LOGF("[addon][manufacturer-probe] action=dirty-rearm-skip context=%p manager=%08X group=%p groupOwner=%08X managerContext=%08X expectedContext=%08X relationshipValid=0",
+                     self, contextIndex, reinterpret_cast<void*>(groupObject),
+                     groupOwner, managerContext, static_cast<uint32_t>(object));
+            }
+        }
     }
     return result;
 }
