@@ -65,6 +65,7 @@ uintptr_t g_gameLogic = 0;
 uint32_t g_offList = 0, g_offCarId = 0, g_offCarLivery = 0, g_offLogicWorld = 0, g_offLogicManager = 0;
 uint32_t g_offManager = 0, g_offIndex = 0, g_offRacerWorld = 0;
 uint32_t g_standIn = 0;
+constexpr uint32_t kAddonTestVehicleId = 2000000001;
 std::wstring g_dir; // game folder, with a trailing backslash
 std::mutex g_mtx;
 std::unordered_map<uint64_t, bool> g_known;
@@ -322,36 +323,79 @@ void __fastcall SetRacerVehicle(void* self, void*, int racer, const uint8_t* set
 }
 void __fastcall ChangeVehicle(void* racer, void*, uint32_t id, uint32_t livery, const uint8_t* settings)
 {
+    const bool testVehicle = id == kAddonTestVehicleId;
     const uint8_t* player = LocalRacer(U32(reinterpret_cast<uintptr_t>(racer) + g_offRacerWorld));
     const bool local = !player || player == racer;
-    if (Missing(id, local)) {
+    const bool missing = Missing(id, local);
+    if (testVehicle) {
+        LOGF("[standin][change-car] phase=decision racer=%p requestedId=%u livery=%u local=%u bundlePresent=%u missing=%u standIn=%u",
+             racer, id, livery, local ? 1u : 0u,
+             (!missing && id != g_standIn) ? 1u : 0u, missing ? 1u : 0u, g_standIn);
+    }
+    if (missing) {
         LOGF("[standin] change to vehicle %u, which has no %s bundle: using %u", id, local ? "_HI" : "_LO", g_standIn);
         id = g_standIn;
     }
+    if (testVehicle)
+        LOGF("[standin][change-car] phase=before-original racer=%p requestedId=%u loadId=%u livery=%u local=%u",
+             racer, kAddonTestVehicleId, id, livery, local ? 1u : 0u);
     g_change(racer, nullptr, id, livery, settings);
+    if (testVehicle)
+        LOGF("[standin][change-car] phase=after-original racer=%p requestedId=%u loadId=%u",
+             racer, kAddonTestVehicleId, id);
 }
 void __fastcall LoadRaceCar(uint8_t* self, void*, int slot, uint32_t id, uint32_t livery, int flag)
 {
+    const bool testVehicle = id == kAddonTestVehicleId;
     const uintptr_t list = reinterpret_cast<uintptr_t>(self) + g_offList;
+    if (testVehicle) {
+        LOGF("[standin][race-load] phase=before-find self=%p slot=%d requestedId=%u livery=%u list=%p listOffset=%08X",
+             self, slot, id, livery, reinterpret_cast<void*>(list), g_offList);
+    }
     const int vehicleIndex = g_findIndex(reinterpret_cast<void*>(list), nullptr, id);
     const bool listed = vehicleIndex >= 0;
+    if (testVehicle) {
+        LOGF("[standin][race-load] phase=after-find self=%p slot=%d requestedId=%u vehicleIndex=%d listed=%u",
+             self, slot, id, vehicleIndex, listed ? 1u : 0u);
+    }
     LogVehicleListSnapshot(list, id, vehicleIndex);
     // unknown counts as the player, as above
     const uint32_t gameLogic = U32(g_gameLogic);
     const uint32_t world = gameLogic ? U32(gameLogic + g_offLogicWorld) : 0;
     const bool local = !world || !U32(world + g_offLogicManager) ||
                        g_localSlot(reinterpret_cast<void*>(gameLogic), nullptr) == slot;
-    if (id && id != g_standIn && (!listed || !HasBundle(id, local))) {
+    bool bundlePresent = true;
+    if (id && id != g_standIn && listed)
+        bundlePresent = HasBundle(id, local);
+    const bool needsStandIn = id && id != g_standIn && (!listed || !bundlePresent);
+    if (testVehicle) {
+        LOGF("[standin][race-load] phase=decision self=%p slot=%d requestedId=%u livery=%u local=%u listed=%u vehicleIndex=%d bundlePresent=%u needsStandIn=%u standIn=%u",
+             self, slot, id, livery, local ? 1u : 0u, listed ? 1u : 0u,
+             vehicleIndex, bundlePresent ? 1u : 0u, needsStandIn ? 1u : 0u, g_standIn);
+    }
+    if (needsStandIn) {
         LOGF("[standin] race car %d: vehicle %u is %s, using %u", slot, id,
              listed ? (local ? "missing its _HI bundle" : "missing its _LO bundle") : "not in the vehicle list", g_standIn);
+        if (testVehicle)
+            LOGF("[standin][race-load] phase=before-standin-load self=%p slot=%d requestedId=%u standIn=%u",
+                 self, slot, id, g_standIn);
         g_load(self, nullptr, slot, g_standIn, 0, flag);
+        if (testVehicle)
+            LOGF("[standin][race-load] phase=after-standin-load self=%p slot=%d requestedId=%u standIn=%u",
+                 self, slot, id, g_standIn);
         // keep the ids that were asked for, or every network update for this car reloads it
         uint8_t* car = self + slot * kCarStride;
         memcpy(car + g_offCarId, &id, sizeof(id));
         memcpy(car + g_offCarLivery, &livery, sizeof(livery));
         return;
     }
+    if (testVehicle)
+        LOGF("[standin][race-load] phase=before-original-load self=%p slot=%d requestedId=%u livery=%u local=%u",
+             self, slot, id, livery, local ? 1u : 0u);
     g_load(self, nullptr, slot, id, livery, flag);
+    if (testVehicle)
+        LOGF("[standin][race-load] phase=after-original-load self=%p slot=%d requestedId=%u",
+             self, slot, id);
 }
 // the race car loader hook; false leaves it off
 bool InstallLoad(const lm_module_t& mod)
