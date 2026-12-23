@@ -1217,6 +1217,12 @@ constexpr uintptr_t kManufacturerResourceBuildRva = 0x0030CAA0; // sub_30BAA0
 const char kManufacturerResourceBuildSignature[] =
     "81 EC 20 01 00 00 53 56 8B F1 C6 86 79 2E 00 00 00 8B 0D ?? ?? ?? ?? 57 E8 ?? ?? ?? ?? 89 86 A4 2E 00 00 8B 46 04 80 B8 E8 00 00 00 00 74 36";
 
+// Check whether the just-created EasyDrive resource slot is still registered
+// in the 12-entry active-slot table before sub_30C580 chooses its next state.
+constexpr uintptr_t kManufacturerResourceSlotActiveRva = 0x00374F70; // sub_373F70
+const char kManufacturerResourceSlotActiveSignature[] =
+    "8B 54 24 ?? 33 C0 83 C1 2C";
+
 constexpr uintptr_t kManufacturerGroupStateEnableRva = 0x0033A240; // sub_339240
 const char kManufacturerGroupStateEnableSignature[] =
     "C6 81 E8 00 00 00 01 C3";
@@ -1326,6 +1332,10 @@ std::atomic<uint32_t> g_easyDriveContextRefreshHits{0};
 using ManufacturerResourceBuildFn = int (__thiscall*)(void* self);
 ManufacturerResourceBuildFn g_manufacturerResourceBuild = nullptr;
 std::atomic<uint32_t> g_manufacturerResourceBuildHits{0};
+
+using ManufacturerResourceSlotActiveFn = char (__thiscall*)(void* self, int slotIndex);
+ManufacturerResourceSlotActiveFn g_manufacturerResourceSlotActive = nullptr;
+std::atomic<uint32_t> g_manufacturerResourceSlotActiveHits{0};
 
 using ManufacturerStateInitializeFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerStateInitializeFn g_manufacturerStateInitialize = nullptr;
@@ -2094,6 +2104,49 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
     return result;
 }
 
+char __fastcall HookedManufacturerResourceSlotActive(void* self, void* edx,
+                                                        int slotIndex)
+{
+    if (!g_manufacturerResourceSlotActive)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t slotIds[12]{};
+    uint32_t readableMask = 0;
+    uint32_t matchingSlot = 0xFFFFFFFFu;
+
+    // sub_373F70 scans twelve records: this+0x2C, then one record every 0x30 bytes.
+    for (uint32_t i = 0; i < 12; ++i) {
+        if (ReadU32(object + 0x2C + static_cast<uintptr_t>(i) * 0x30,
+                    slotIds[i])) {
+            readableMask |= (1u << i);
+            if (slotIds[i] == static_cast<uint32_t>(slotIndex))
+                matchingSlot = i;
+        } else {
+            slotIds[i] = 0xFFFFFFFFu;
+        }
+    }
+
+    const char result = g_manufacturerResourceSlotActive(self, slotIndex);
+    const uint32_t hit =
+        g_manufacturerResourceSlotActiveHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    // 0x0070D6FE is the return address of sub_30C580's call to sub_373F70.
+    // Log all such EasyDrive checks, plus a small sample of other callers.
+    if (caller == 0x0070D6FE || hit <= 16) {
+        LOGF("[addon][manufacturer-resource-active] hit=%u self=%p caller=%08X requested=%08X result=%u matchingSlot=%u readableMask=%03X slots={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
+             hit, self, static_cast<uint32_t>(caller),
+             static_cast<uint32_t>(slotIndex),
+             static_cast<unsigned>(static_cast<uint8_t>(result)),
+             matchingSlot, readableMask,
+             slotIds[0], slotIds[1], slotIds[2], slotIds[3],
+             slotIds[4], slotIds[5], slotIds[6], slotIds[7],
+             slotIds[8], slotIds[9], slotIds[10], slotIds[11]);
+    }
+    return result;
+}
+
 int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
 {
     if (!g_manufacturerResourceBuild)
@@ -2690,6 +2743,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] Manufacturer resource-build signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceBuildTarget)));
+    }
+
+    const lm_address_t manufacturerResourceSlotActiveTarget =
+        static_cast<lm_address_t>(module.base + kManufacturerResourceSlotActiveRva);
+    if (LM_SigScan(kManufacturerResourceSlotActiveSignature,
+                   manufacturerResourceSlotActiveTarget, 64) ==
+        manufacturerResourceSlotActiveTarget) {
+        lm_address_t manufacturerResourceSlotActiveTrampoline = 0;
+        if (LM_HookCode(manufacturerResourceSlotActiveTarget,
+                        reinterpret_cast<lm_address_t>(&HookedManufacturerResourceSlotActive),
+                        &manufacturerResourceSlotActiveTrampoline)) {
+            g_manufacturerResourceSlotActive =
+                reinterpret_cast<ManufacturerResourceSlotActiveFn>(
+                    manufacturerResourceSlotActiveTrampoline);
+            LOGF("[addon] Manufacturer resource-active hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSlotActiveTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSlotActiveTrampoline)));
+        } else {
+            LOGF("[addon] Manufacturer resource-active hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSlotActiveTarget)));
+        }
+    } else {
+        LOGF("[addon] Manufacturer resource-active signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(manufacturerResourceSlotActiveTarget)));
     }
 
     const lm_address_t easyDriveContextRefreshTarget =
