@@ -175,6 +175,23 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
     uint32_t componentReadFailedCount = 0;
     bool selectedFound = false;
 
+    // Keep a compact read-only snapshot of the table so auxiliary keys from
+    // 0x45D55-bearing descriptors can be resolved against every key, including
+    // entries that do not themselves carry 0x45D55.
+    struct ResourceCandidate {
+        uint32_t key;
+        uint32_t entry;
+        uint32_t entryKey18;
+        uint32_t type1C;
+        uint32_t aux08C;
+        uint8_t descriptorReadable;
+        uint8_t has45D55;
+    };
+    constexpr uint32_t kMaxResourceCandidates = 1024;
+    ResourceCandidate candidates[kMaxResourceCandidates]{};
+    const uint32_t storedCandidateCount =
+        scanCount < kMaxResourceCandidates ? scanCount : kMaxResourceCandidates;
+
     LOGF("[addon][manufacturer-resource-table] hit=%u selected=%08X entryCount=%u scanCount=%u resource=%08X tableOffset=%08X chunk=%08X entries=%08X keyArray=%08X",
          hit, selectedKey, static_cast<unsigned>(entryCount), scanCount,
          resourceBase32, resourceOffset, resourceChunk32, entryArray32,
@@ -243,6 +260,17 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
         if (hasExpectedComponent)
             ++markerCount;
 
+        if (i < storedCandidateCount) {
+            ResourceCandidate& candidate = candidates[i];
+            candidate.key = candidateKey;
+            candidate.entry = entry32;
+            candidate.entryKey18 = entryKey18;
+            candidate.type1C = descriptorType1C;
+            candidate.aux08C = descriptorAux08C;
+            candidate.descriptorReadable = descriptorReadable ? 1u : 0u;
+            candidate.has45D55 = hasExpectedComponent ? 1u : 0u;
+        }
+
         const bool isSelected = candidateKey == selectedKey;
         if (isSelected)
             selectedFound = true;
@@ -259,6 +287,35 @@ void LogManufacturerResourceComponentCandidates(uintptr_t object,
                  nodeTypes[0], nodeTypes[1], nodeTypes[2], nodeTypes[3],
                  nodeTypes[4], nodeTypes[5], nodeTypes[6], nodeTypes[7]);
         }
+    }
+
+    // Resolve the three current-class candidates (type 0x0006941D) through
+    // the same key array that sub_2E64F0 searches. The target may be a row that
+    // lacks 0x45D55, so it must be looked up in the complete table snapshot.
+    for (uint32_t i = 0; i < storedCandidateCount; ++i) {
+        const ResourceCandidate& source = candidates[i];
+        if (!source.has45D55 || !source.descriptorReadable ||
+            source.type1C != 0x0006941D || !source.aux08C)
+            continue;
+
+        uint32_t targetIndex = 0xFFFFFFFFu;
+        const ResourceCandidate* target = nullptr;
+        for (uint32_t j = 0; j < storedCandidateCount; ++j) {
+            if (candidates[j].key == source.aux08C) {
+                targetIndex = j;
+                target = &candidates[j];
+                break;
+            }
+        }
+
+        LOGF("[addon][manufacturer-aux-target] hit=%u sourceIndex=%u sourceKey=%08X sourceType1C=%08X aux08C=%08X targetFound=%u targetIndex=%08X targetEntry=%08X targetEntryKey18=%08X targetTypeRead=%u targetType1C=%08X targetHas45D55=%u",
+             hit, i, source.key, source.type1C, source.aux08C,
+             target ? 1u : 0u, targetIndex,
+             target ? target->entry : 0u,
+             target ? target->entryKey18 : 0u,
+             target ? target->descriptorReadable : 0u,
+             target ? target->type1C : 0u,
+             target ? target->has45D55 : 0u);
     }
 
     LOGF("[addon][manufacturer-resource-table] hit=%u scanned=%u readable=%u unreadable=%u stateComponent45D55=%u componentReadFailed=%u selectedFound=%u truncated=%u",
