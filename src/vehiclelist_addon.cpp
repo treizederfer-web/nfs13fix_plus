@@ -2570,6 +2570,8 @@ using VehicleResourceQueuePumpFn =
     void (__thiscall*)(void* self, int updateFlag, char allowDrain);
 VehicleResourceQueuePumpFn g_vehicleResourceQueuePump = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
+std::atomic<uint32_t> g_vehicleResourceQueue3TraceRemaining{0};
+std::atomic<uintptr_t> g_vehicleResourceQueue3TraceManager{0};
 
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
@@ -3062,6 +3064,12 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
     const char result =
         g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
 
+    if (result) {
+        g_vehicleResourceQueue3TraceManager.store(
+            static_cast<uintptr_t>(managerIndex), std::memory_order_relaxed);
+        g_vehicleResourceQueue3TraceRemaining.store(128, std::memory_order_relaxed);
+    }
+
     if (hit <= 128) {
         LOGF("[addon][vehicle-resource-command-enqueue] hit=%u self=%p pathReadable=%u path=%s mode=%u queueId=%d command=%p words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} wordRead={%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u} trailingFlag=%02X trailingFlagRead=%u state=%u manager={%08X,%08X} progress=%08X resource={%08X,%08X,%08X} result=%d",
              hit, self, static_cast<unsigned>(pathReadable), path,
@@ -3170,11 +3178,15 @@ VehicleResourceQueueSnapshot ReadVehicleResourceQueue3(uintptr_t manager)
 
 void LogVehicleResourceQueue3Snapshot(
     const char* phase, uint32_t hit, uintptr_t manager,
+    uintptr_t targetManager, bool traceArmed,
     const VehicleResourceQueueSnapshot& snapshot, int updateFlag,
     char allowDrain)
 {
-    LOGF("[addon][vehicle-resource-queue3-pump] phase=%s hit=%u manager=%p updateFlag=%d allowDrain=%u gate218A0=%u queue=%08X vtable=%08X method1=%08X readable=%u ringA={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} targetCommand=%u",
-         phase, hit, reinterpret_cast<void*>(manager), updateFlag,
+    LOGF("[addon][vehicle-resource-queue3-pump] phase=%s hit=%u manager=%p targetManager=%08X managerMatch=%u traceArmed=%u updateFlag=%d allowDrain=%u gate218A0=%u queue=%08X vtable=%08X method1=%08X readable=%u ringA={table:%08X capacity:%u count:%u read:%u write:%u dataBase:%08X dataSize:%u tail:%08X} targetCommand=%u",
+         phase, hit, reinterpret_cast<void*>(manager),
+         static_cast<uint32_t>(targetManager),
+         static_cast<unsigned>(targetManager == manager),
+         static_cast<unsigned>(traceArmed), updateFlag,
          static_cast<unsigned>(static_cast<uint8_t>(allowDrain)),
          snapshot.dispatchGate, snapshot.queueObject, snapshot.vtable,
          snapshot.vtableMethod1, static_cast<unsigned>(snapshot.readable),
@@ -3194,19 +3206,35 @@ void __fastcall HookedVehicleResourceQueuePump(
 
     const uint32_t hit =
         g_vehicleResourceQueuePumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint32_t traceRemaining =
+        g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed);
+    const bool traceArmed = traceRemaining != 0;
+    const uintptr_t targetManager =
+        g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
 
-    const bool logThisCall =
-        before.targetCommandFound || (before.readable && before.count != 0);
-    if (logThisCall && hit <= 256)
+    const bool logThisCall = traceArmed || before.targetCommandFound ||
+        (before.readable && before.count != 0);
+    if (logThisCall && (traceArmed || hit <= 256))
         LogVehicleResourceQueue3Snapshot(
-            "before", hit, manager, before, updateFlag, allowDrain);
+            "before", hit, manager, targetManager, traceArmed,
+            before, updateFlag, allowDrain);
 
     g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
 
-    if (logThisCall && hit <= 256) {
+    if (logThisCall && (traceArmed || hit <= 256)) {
         const VehicleResourceQueueSnapshot after = ReadVehicleResourceQueue3(manager);
         LogVehicleResourceQueue3Snapshot(
-            "after", hit, manager, after, updateFlag, allowDrain);
+            "after", hit, manager, targetManager, traceArmed,
+            after, updateFlag, allowDrain);
+    }
+
+    if (traceArmed) {
+        uint32_t remaining =
+            g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed);
+        while (remaining != 0 &&
+               !g_vehicleResourceQueue3TraceRemaining.compare_exchange_weak(
+                   remaining, remaining - 1, std::memory_order_relaxed)) {
+        }
     }
 }
 
