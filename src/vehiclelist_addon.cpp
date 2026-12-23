@@ -48,6 +48,8 @@ constexpr uint32_t kAddonTestVehicleId = 2000000001; // positive signed ID; appe
 // 0x45D55-bearing resource instead of the current 0x5F62F resource.
 constexpr uint32_t kManufacturerProbeOriginalKey = 0x0005F62F;
 constexpr uint32_t kManufacturerProbeCandidateKey = 0x0010FEAF; // resource-table index 31
+// Keep the game on its native EasyDrive resource until candidate selection is proven safe.
+constexpr bool kEnableManufacturerProbeRedirect = false;
 
 struct MappingPair {
     uint32_t descriptorIndex;
@@ -2047,7 +2049,8 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
     uint32_t initKey = key;
     const uintptr_t probeTargetState =
         g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
-    if (key == kManufacturerProbeOriginalKey && probeTargetState &&
+    if (kEnableManufacturerProbeRedirect &&
+        key == kManufacturerProbeOriginalKey && probeTargetState &&
         object == probeTargetState) {
         initKey = kManufacturerProbeCandidateKey;
         LOGF("[addon][manufacturer-probe] action=redirect self=%p originalKey=%08X candidateKey=%08X caller=%08X",
@@ -2065,7 +2068,7 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
 
     // Enumerate this state's resource map once per early initialization so we can
     // identify any sibling resource entry that carries the required 0x45D55 component.
-    if (hit <= 8)
+    if (kEnableManufacturerProbeRedirect && hit <= 8)
         LogManufacturerResourceComponentCandidates(object, key, hit);
 
     if (hit <= 128) {
