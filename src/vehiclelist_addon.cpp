@@ -1418,6 +1418,12 @@ constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
     "81 EC 14 02 00 00 53 55 56 8B E9 E8 ?? ?? ?? ?? 6A 01 8D 8D 24 01 00 00";
 
+// Passive trace of sub_6D8F20, called at the head of sub_6DC1F0.
+// IDA EA 0x6D8F20 maps to PE RVA 0x006D9F20.
+constexpr uintptr_t kVehicleResourceEventPumpRva = 0x006D9F20;
+const char kVehicleResourceEventPumpSignature[] =
+    "83 EC 20 55 56 57 8B E9 33 FF 39 7D";
+
 // Trace the component-list lookup performed by sub_2EF6D0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
@@ -2539,6 +2545,10 @@ using VehicleResourceStateMachineFn = uint32_t (__fastcall*)(void* self, void* e
 VehicleResourceStateMachineFn g_vehicleResourceStateMachine = nullptr;
 std::atomic<uint32_t> g_vehicleResourceStateMachineHits{0};
 
+using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
+VehicleResourceEventPumpFn g_vehicleResourceEventPump = nullptr;
+std::atomic<uint32_t> g_vehicleResourceEventPumpHits{0};
+
 uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
@@ -2834,6 +2844,145 @@ void CopyVehicleResourcePath(uintptr_t object, char mode,
             break;
     }
     path[sizeof(path) - 1] = 0;
+}
+
+void LogVehicleResourceEventQueue(uintptr_t object, const char* queueName,
+                                     uint32_t baseOffset, uint32_t capacityOffset,
+                                     uint32_t countOffset, uint32_t cursorOffset)
+{
+    uint32_t queueBase = 0;
+    uint32_t capacity = 0;
+    uint32_t count = 0;
+    uint32_t cursor = 0;
+    const bool baseRead = ReadU32(object + baseOffset, queueBase);
+    const bool capacityRead = ReadU32(object + capacityOffset, capacity);
+    const bool countRead = ReadU32(object + countOffset, count);
+    const bool cursorRead = ReadU32(object + cursorOffset, cursor);
+
+    if (!baseRead || !capacityRead || !countRead || !cursorRead) {
+        LOGF("[addon][vehicle-resource-event-queue] queue=%s readable={%u,%u,%u,%u}",
+             queueName, static_cast<unsigned>(baseRead),
+             static_cast<unsigned>(capacityRead), static_cast<unsigned>(countRead),
+             static_cast<unsigned>(cursorRead));
+        return;
+    }
+
+    if (!count || !capacity || !queueBase)
+        return;
+
+    const uint32_t sampleCount = count < 4 ? count : 4;
+    LOGF("[addon][vehicle-resource-event-queue] queue=%s base=%08X capacity=%u count=%u cursor=%u sampled=%u",
+         queueName, queueBase, capacity, count, cursor, sampleCount);
+
+    for (uint32_t i = 0; i < sampleCount; ++i) {
+        const uint32_t index = static_cast<uint32_t>(
+            (static_cast<uint64_t>(cursor) + i) % capacity);
+        const uintptr_t slot = static_cast<uintptr_t>(queueBase) +
+                               static_cast<uintptr_t>(index) * 8;
+        uint32_t node = 0;
+        uint32_t slotAux = 0;
+        const bool nodeRead = ReadU32(slot, node);
+        const bool slotAuxRead = ReadU32(slot + 4, slotAux);
+
+        uint32_t fields[5]{};
+        bool fieldReads[5]{};
+        if (nodeRead && node) {
+            for (size_t field = 0; field < 5; ++field)
+                fieldReads[field] = ReadU32(static_cast<uintptr_t>(node) + field * 4,
+                                            fields[field]);
+        }
+
+        LOGF("[addon][vehicle-resource-event-queue-entry] queue=%s ordinal=%u index=%u slot={%08X,%08X} slotRead={%u,%u} node=%08X fields={%08X,%08X,%08X,%08X,%08X} fieldRead={%u,%u,%u,%u,%u}",
+             queueName, i, index, node, slotAux,
+             static_cast<unsigned>(nodeRead), static_cast<unsigned>(slotAuxRead),
+             node, fields[0], fields[1], fields[2], fields[3], fields[4],
+             static_cast<unsigned>(fieldReads[0]),
+             static_cast<unsigned>(fieldReads[1]),
+             static_cast<unsigned>(fieldReads[2]),
+             static_cast<unsigned>(fieldReads[3]),
+             static_cast<unsigned>(fieldReads[4]));
+    }
+}
+
+int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
+{
+    if (!g_vehicleResourceEventPump)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint8_t mode = 0;
+    ReadU8(object + 0x354, mode);
+
+    char path[160]{};
+    bool pathReadable = false;
+    CopyVehicleResourcePath(object, static_cast<char>(mode), path, pathReadable);
+    if (!std::strstr(path, "VEH_2000000001_"))
+        return g_vehicleResourceEventPump(self, edx);
+
+    const uint32_t hit =
+        g_vehicleResourceEventPumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint32_t stateBefore = 0;
+    uint32_t primaryCountBefore = 0;
+    uint32_t secondaryCountBefore = 0;
+    uint8_t flag358Before = 0;
+    uint8_t flag404Before = 0;
+    uint8_t flag405Before = 0;
+    uint8_t flag407Before = 0;
+    uint8_t flag408Before = 0;
+    ReadU32(object + 0x120, stateBefore);
+    ReadU32(object + 0x0C, primaryCountBefore);
+    ReadU32(object + 0x2C, secondaryCountBefore);
+    ReadU8(object + 0x358, flag358Before);
+    ReadU8(object + 0x404, flag404Before);
+    ReadU8(object + 0x405, flag405Before);
+    ReadU8(object + 0x407, flag407Before);
+    ReadU8(object + 0x408, flag408Before);
+
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-resource-events] phase=before hit=%u self=%p pathReadable=%u path=%s mode=%u state=%u flags={358:%u,404:%u,405:%u,407:%u,408:%u} queueCounts={primary:%u,secondary:%u}",
+             hit, self, static_cast<unsigned>(pathReadable), path,
+             static_cast<unsigned>(mode), stateBefore,
+             static_cast<unsigned>(flag358Before),
+             static_cast<unsigned>(flag404Before),
+             static_cast<unsigned>(flag405Before),
+             static_cast<unsigned>(flag407Before),
+             static_cast<unsigned>(flag408Before),
+             primaryCountBefore, secondaryCountBefore);
+        LogVehicleResourceEventQueue(object, "primary", 0x04, 0x08, 0x0C, 0x10);
+        LogVehicleResourceEventQueue(object, "events", 0x24, 0x28, 0x2C, 0x30);
+    }
+
+    const int result = g_vehicleResourceEventPump(self, edx);
+
+    uint32_t stateAfter = 0;
+    uint32_t primaryCountAfter = 0;
+    uint32_t secondaryCountAfter = 0;
+    uint8_t flag358After = 0;
+    uint8_t flag404After = 0;
+    uint8_t flag405After = 0;
+    uint8_t flag407After = 0;
+    uint8_t flag408After = 0;
+    ReadU32(object + 0x120, stateAfter);
+    ReadU32(object + 0x0C, primaryCountAfter);
+    ReadU32(object + 0x2C, secondaryCountAfter);
+    ReadU8(object + 0x358, flag358After);
+    ReadU8(object + 0x404, flag404After);
+    ReadU8(object + 0x405, flag405After);
+    ReadU8(object + 0x407, flag407After);
+    ReadU8(object + 0x408, flag408After);
+
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-resource-events] phase=after hit=%u result=%d state={%u,%u} flags={358:%u->%u,404:%u->%u,405:%u->%u,407:%u->%u,408:%u->%u} queueCounts={primary:%u->%u,secondary:%u->%u}",
+             hit, result, stateBefore, stateAfter,
+             static_cast<unsigned>(flag358Before), static_cast<unsigned>(flag358After),
+             static_cast<unsigned>(flag404Before), static_cast<unsigned>(flag404After),
+             static_cast<unsigned>(flag405Before), static_cast<unsigned>(flag405After),
+             static_cast<unsigned>(flag407Before), static_cast<unsigned>(flag407After),
+             static_cast<unsigned>(flag408Before), static_cast<unsigned>(flag408After),
+             primaryCountBefore, primaryCountAfter,
+             secondaryCountBefore, secondaryCountAfter);
+    }
+    return result;
 }
 
 int __fastcall HookedVehicleResourceLookup(
@@ -3942,6 +4091,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
     } else {
         LOGF("[addon] vehicle resource-state probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceStateMachineTarget)));
+    }
+
+    const lm_address_t vehicleResourceEventPumpTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceEventPumpRva);
+    if (LM_SigScan(kVehicleResourceEventPumpSignature,
+                   vehicleResourceEventPumpTarget, 64) ==
+        vehicleResourceEventPumpTarget) {
+        lm_address_t vehicleResourceEventPumpTrampoline = 0;
+        if (LM_HookCode(vehicleResourceEventPumpTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceEventPump),
+                        &vehicleResourceEventPumpTrampoline)) {
+            g_vehicleResourceEventPump =
+                reinterpret_cast<VehicleResourceEventPumpFn>(
+                    vehicleResourceEventPumpTrampoline);
+            LOGF("[addon] vehicle resource-event-pump probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceEventPumpTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceEventPumpTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-event-pump probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceEventPumpTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-event-pump signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceEventPumpTarget)));
     }
 
     const lm_address_t manufacturerResourceBuildTarget =
