@@ -71,6 +71,85 @@ using GameAllocFn = void* (__thiscall *)(
 
 std::mutex g_mutex;
 std::atomic<bool> g_enableDiagnostics{false};
+std::atomic<bool> g_enableLoadPerformanceTrace{false};
+
+struct AddonLoadPerfCounters {
+    std::atomic<uint64_t> calls{0};
+    std::atomic<uint64_t> totalUs{0};
+    std::atomic<uint64_t> maxUs{0};
+};
+
+AddonLoadPerfCounters g_perfBundleParse;
+AddonLoadPerfCounters g_perfRecordInsert;
+AddonLoadPerfCounters g_perfSlotResolve;
+AddonLoadPerfCounters g_perfDescriptorLookup;
+AddonLoadPerfCounters g_perfPrepare;
+AddonLoadPerfCounters g_perfComponentResolve;
+AddonLoadPerfCounters g_perfStateMachine;
+AddonLoadPerfCounters g_perfCompletion;
+AddonLoadPerfCounters g_perfQueue3Consume;
+AddonLoadPerfCounters g_perfQueuePump;
+AddonLoadPerfCounters g_perfQueue2Consume;
+AddonLoadPerfCounters g_perfQueue2Lookup;
+std::atomic<bool> g_perfSummaryLogged{false};
+
+uint64_t LoadPerfCounter()
+{
+    LARGE_INTEGER value{};
+    return QueryPerformanceCounter(&value)
+        ? static_cast<uint64_t>(value.QuadPart) : 0;
+}
+
+uint64_t LoadPerfElapsedUs(uint64_t start)
+{
+    if (!start)
+        return 0;
+    const uint64_t end = LoadPerfCounter();
+    if (end < start)
+        return 0;
+    static const uint64_t frequency = []() -> uint64_t {
+        LARGE_INTEGER value{};
+        return QueryPerformanceFrequency(&value)
+            ? static_cast<uint64_t>(value.QuadPart) : 0;
+    }();
+    return frequency ? ((end - start) * 1000000ull) / frequency : 0;
+}
+
+void RecordAddonLoadPerf(const char* operation, AddonLoadPerfCounters& counters,
+                         uint64_t elapsedUs)
+{
+    const uint64_t call = counters.calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t total = counters.totalUs.fetch_add(elapsedUs, std::memory_order_relaxed) + elapsedUs;
+    uint64_t maximum = counters.maxUs.load(std::memory_order_relaxed);
+    while (elapsedUs > maximum &&
+           !counters.maxUs.compare_exchange_weak(
+               maximum, elapsedUs, std::memory_order_relaxed)) {
+    }
+    if (elapsedUs >= 2000) {
+        LOGF("[addon][load-perf-slow] op=%s call=%llu elapsed_us=%llu accumulated_us=%llu",
+             operation, static_cast<unsigned long long>(call),
+             static_cast<unsigned long long>(elapsedUs),
+             static_cast<unsigned long long>(total));
+    }
+}
+
+void LogAddonLoadPerfSummary(const char* phase)
+{
+    LOGF("[addon][load-perf-summary] phase=%s bundle={%llu,%llu,%llu} insert={%llu,%llu,%llu} slot={%llu,%llu,%llu} descriptor={%llu,%llu,%llu} prepare={%llu,%llu,%llu} component={%llu,%llu,%llu} state={%llu,%llu,%llu} completion={%llu,%llu,%llu} queue3={%llu,%llu,%llu} pump={%llu,%llu,%llu} queue2={%llu,%llu,%llu} lookup={%llu,%llu,%llu}",
+         phase,
+         static_cast<unsigned long long>(g_perfBundleParse.calls.load()), static_cast<unsigned long long>(g_perfBundleParse.totalUs.load()), static_cast<unsigned long long>(g_perfBundleParse.maxUs.load()),
+         static_cast<unsigned long long>(g_perfRecordInsert.calls.load()), static_cast<unsigned long long>(g_perfRecordInsert.totalUs.load()), static_cast<unsigned long long>(g_perfRecordInsert.maxUs.load()),
+         static_cast<unsigned long long>(g_perfSlotResolve.calls.load()), static_cast<unsigned long long>(g_perfSlotResolve.totalUs.load()), static_cast<unsigned long long>(g_perfSlotResolve.maxUs.load()),
+         static_cast<unsigned long long>(g_perfDescriptorLookup.calls.load()), static_cast<unsigned long long>(g_perfDescriptorLookup.totalUs.load()), static_cast<unsigned long long>(g_perfDescriptorLookup.maxUs.load()),
+         static_cast<unsigned long long>(g_perfPrepare.calls.load()), static_cast<unsigned long long>(g_perfPrepare.totalUs.load()), static_cast<unsigned long long>(g_perfPrepare.maxUs.load()),
+         static_cast<unsigned long long>(g_perfComponentResolve.calls.load()), static_cast<unsigned long long>(g_perfComponentResolve.totalUs.load()), static_cast<unsigned long long>(g_perfComponentResolve.maxUs.load()),
+         static_cast<unsigned long long>(g_perfStateMachine.calls.load()), static_cast<unsigned long long>(g_perfStateMachine.totalUs.load()), static_cast<unsigned long long>(g_perfStateMachine.maxUs.load()),
+         static_cast<unsigned long long>(g_perfCompletion.calls.load()), static_cast<unsigned long long>(g_perfCompletion.totalUs.load()), static_cast<unsigned long long>(g_perfCompletion.maxUs.load()),
+         static_cast<unsigned long long>(g_perfQueue3Consume.calls.load()), static_cast<unsigned long long>(g_perfQueue3Consume.totalUs.load()), static_cast<unsigned long long>(g_perfQueue3Consume.maxUs.load()),
+         static_cast<unsigned long long>(g_perfQueuePump.calls.load()), static_cast<unsigned long long>(g_perfQueuePump.totalUs.load()), static_cast<unsigned long long>(g_perfQueuePump.maxUs.load()),
+         static_cast<unsigned long long>(g_perfQueue2Consume.calls.load()), static_cast<unsigned long long>(g_perfQueue2Consume.totalUs.load()), static_cast<unsigned long long>(g_perfQueue2Consume.maxUs.load()),
+         static_cast<unsigned long long>(g_perfQueue2Lookup.calls.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.totalUs.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.maxUs.load()));
+}
 std::unordered_set<uintptr_t> g_installedLists;
 
 bool IsReadableProtection(DWORD protection)
@@ -3312,9 +3391,14 @@ void __fastcall HookedVehicleResourceQueue3DescriptorTrace(void* self, void*)
     const uintptr_t previousManager = g_traceAddonResourceDescriptorManager;
     g_traceAddonResourceDescriptorLookup = true;
     g_traceAddonResourceDescriptorManager = manager;
+    const uint64_t start = g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)
+        ? LoadPerfCounter() : 0;
     g_vehicleResourceQueue3Consume(self);
+    const uint64_t elapsedUs = start ? LoadPerfElapsedUs(start) : 0;
     g_traceAddonResourceDescriptorManager = previousManager;
     g_traceAddonResourceDescriptorLookup = previousTrace;
+    if (start)
+        RecordAddonLoadPerf("queue3-consume", g_perfQueue3Consume, elapsedUs);
 }
 
 char __fastcall HookedVehicleResourceCommandEnqueue(
@@ -4217,6 +4301,14 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
     if (!g_traceAddonResourceDescriptorLookup)
         return g_vehicleResourceDescriptorLookup(self, key);
 
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uint64_t start = LoadPerfCounter();
+        const uint32_t result = g_vehicleResourceDescriptorLookup(self, key);
+        RecordAddonLoadPerf("descriptor-lookup", g_perfDescriptorLookup,
+                            LoadPerfElapsedUs(start));
+        return result;
+    }
+
     const uint32_t result = g_vehicleResourceDescriptorLookup(self, key);
     const uint32_t hit =
         g_vehicleResourceDescriptorLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4251,6 +4343,14 @@ char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
 
     if (!g_traceAddonResourceDescriptorLookup)
         return g_vehicleResourceBundleParse(self);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uint64_t start = LoadPerfCounter();
+        const char result = g_vehicleResourceBundleParse(self);
+        RecordAddonLoadPerf("bundle-parse", g_perfBundleParse,
+                            LoadPerfElapsedUs(start));
+        return result;
+    }
 
     const char result = g_vehicleResourceBundleParse(self);
     const uint32_t hit =
@@ -4291,6 +4391,15 @@ int __fastcall HookedVehicleResourceRecordInsert(
 
     if (!g_traceAddonResourceDescriptorLookup)
         return g_vehicleResourceRecordInsert(self, input, outputRecord, recordIndex, mode);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uint64_t start = LoadPerfCounter();
+        const int result = g_vehicleResourceRecordInsert(
+            self, input, outputRecord, recordIndex, mode);
+        RecordAddonLoadPerf("record-insert", g_perfRecordInsert,
+                            LoadPerfElapsedUs(start));
+        return result;
+    }
 
     const uintptr_t context = reinterpret_cast<uintptr_t>(self);
     uint32_t recordsBase = 0;
@@ -4402,6 +4511,15 @@ int __fastcall HookedVehicleResourceSlotResolve(
 
     if (!g_traceAddonResourceDescriptorLookup)
         return g_vehicleResourceSlotResolve(self, inputList, outputList, count, cleanup);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uint64_t start = LoadPerfCounter();
+        const int result = g_vehicleResourceSlotResolve(
+            self, inputList, outputList, count, cleanup);
+        RecordAddonLoadPerf("slot-resolve", g_perfSlotResolve,
+                            LoadPerfElapsedUs(start));
+        return result;
+    }
 
     const int result =
         g_vehicleResourceSlotResolve(self, inputList, outputList, count, cleanup);
@@ -4625,6 +4743,10 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     if (!g_vehicleResourceQueue2KeyLookup)
         return 0;
 
+    const bool performanceTrace =
+        g_enableLoadPerformanceTrace.load(std::memory_order_relaxed) &&
+        g_traceAddonQueue2ResourceLookup;
+    const uint64_t performanceStart = performanceTrace ? LoadPerfCounter() : 0;
     const int primaryResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
     int result = primaryResult;
@@ -4649,6 +4771,12 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
                 self, lookupKey, resourceType, outContext, allowInactive,
                 mask, resourceIndex);
         }
+    }
+
+    if (performanceTrace) {
+        RecordAddonLoadPerf("queue2-key-lookup", g_perfQueue2Lookup,
+                            LoadPerfElapsedUs(performanceStart));
+        return result;
     }
 
     if (g_traceAddonQueue2ResourceLookup) {
@@ -4761,6 +4889,20 @@ int __fastcall HookedVehicleResourceQueue2Consume(void* self)
     if (queueId != 2 || !manager || manager != targetManager ||
         !pending || !remaining)
         return g_vehicleResourceQueue2Consume(self);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        g_vehicleResourceQueue2TraceRemaining.fetch_sub(1, std::memory_order_relaxed);
+        const bool previousLookupTrace = g_traceAddonQueue2ResourceLookup;
+        g_traceAddonQueue2ResourceLookup = true;
+        const uint64_t start = LoadPerfCounter();
+        const int result = g_vehicleResourceQueue2Consume(self);
+        const uint64_t elapsedUs = LoadPerfElapsedUs(start);
+        g_traceAddonQueue2ResourceLookup = previousLookupTrace;
+        RecordAddonLoadPerf("queue2-consume", g_perfQueue2Consume, elapsedUs);
+        if (!g_perfSummaryLogged.exchange(true, std::memory_order_relaxed))
+            LogAddonLoadPerfSummary("first-queue2-consume");
+        return result;
+    }
 
     const uint32_t hit =
         g_vehicleResourceQueue2ConsumeHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -5188,6 +5330,17 @@ void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
 
     if (!traceThisCall) {
         g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+        return;
+    }
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+        g_traceAddonResourceRecordResolve = true;
+        const uint64_t start = LoadPerfCounter();
+        g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+        const uint64_t elapsedUs = LoadPerfElapsedUs(start);
+        g_traceAddonResourceRecordResolve = previousComponentTrace;
+        RecordAddonLoadPerf("queue-pump", g_perfQueuePump, elapsedUs);
         return;
     }
 
@@ -5844,6 +5997,20 @@ int __fastcall HookedVehicleResourcePrepare(
     if (!g_vehicleResourcePrepare)
         return 0;
 
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        char path[160]{};
+        bool pathReadable = false;
+        CopyVehicleResourcePath(object, mode, path, pathReadable);
+        if (!pathReadable || std::strstr(path, "VEH_2000000001_") == nullptr)
+            return g_vehicleResourcePrepare(self, mode, outRequest);
+        const uint64_t start = LoadPerfCounter();
+        const int result = g_vehicleResourcePrepare(self, mode, outRequest);
+        RecordAddonLoadPerf("resource-prepare", g_perfPrepare,
+                            LoadPerfElapsedUs(start));
+        return result;
+    }
+
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     char pathBefore[160]{};
     char pathAfter[160]{};
@@ -5916,6 +6083,15 @@ char __fastcall HookedVehicleResourceRecordResolve(
     if (!g_traceAddonResourceRecordResolve) {
         return g_vehicleResourceRecordResolve(
             self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+    }
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        const uint64_t start = LoadPerfCounter();
+        const char result = g_vehicleResourceRecordResolve(
+            self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+        RecordAddonLoadPerf("component-resolve", g_perfComponentResolve,
+                            LoadPerfElapsedUs(start));
+        return result;
     }
 
     const uintptr_t record = static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
@@ -5999,6 +6175,62 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
         std::strstr(pathBefore, "VEH_2000000001_") != nullptr;
     if (!targetPath)
         return g_vehicleResourceCompletion(self, edx);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        uint32_t primaryStream = 0;
+        uint32_t alternateStream = 0;
+        ReadU32(object + 0x238, primaryStream);
+        ReadU32(object + 0x34C, alternateStream);
+        const uint32_t stream = modeBefore ? alternateStream : primaryStream;
+        uint32_t streamVtable = 0;
+        uint32_t streamMethod0 = 0;
+        uint32_t secondaryStream = 0;
+        uint32_t secondaryVtable = 0;
+        uint32_t secondaryMethod0 = 0;
+        if (stream) {
+            ReadU32(stream, streamVtable);
+            ReadU32(static_cast<uintptr_t>(stream) + 0x0C, secondaryStream);
+        }
+        if (streamVtable)
+            ReadU32(streamVtable, streamMethod0);
+        if (secondaryStream)
+            ReadU32(secondaryStream, secondaryVtable);
+        if (secondaryVtable)
+            ReadU32(secondaryVtable, secondaryMethod0);
+
+        const uintptr_t imageBase =
+            reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+        const uintptr_t callbackTarget = imageBase + kVehicleResourceCallbackRva;
+        const uintptr_t secondaryCallbackTarget =
+            imageBase + kVehicleSecondaryStreamCallbackRva;
+        const bool callbackScopeMatch =
+            stream && streamMethod0 == callbackTarget;
+        const bool secondaryScopeMatch =
+            secondaryStream && secondaryMethod0 == secondaryCallbackTarget;
+
+        uintptr_t previousTargetCallback = 0;
+        if (callbackScopeMatch) {
+            previousTargetCallback = g_addonTestResourceCallback.exchange(
+                static_cast<uintptr_t>(stream), std::memory_order_relaxed);
+        }
+        uintptr_t previousSecondaryStream = 0;
+        if (secondaryScopeMatch) {
+            previousSecondaryStream = g_addonTestSecondaryStream.exchange(
+                static_cast<uintptr_t>(secondaryStream), std::memory_order_relaxed);
+        }
+
+        const uint64_t start = LoadPerfCounter();
+        const int result = g_vehicleResourceCompletion(self, edx);
+        const uint64_t elapsedUs = LoadPerfElapsedUs(start);
+
+        if (secondaryScopeMatch)
+            g_addonTestSecondaryStream.store(previousSecondaryStream, std::memory_order_relaxed);
+        if (callbackScopeMatch)
+            g_addonTestResourceCallback.store(previousTargetCallback, std::memory_order_relaxed);
+
+        RecordAddonLoadPerf("resource-completion", g_perfCompletion, elapsedUs);
+        return result;
+    }
 
     const uint32_t hit =
         g_vehicleResourceCompletionHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -6132,6 +6364,20 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
     bool pathBeforeReadable = false;
     CopyVehicleResourcePath(object, static_cast<char>(modeBefore),
                             pathBefore, pathBeforeReadable);
+
+    if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
+        if (std::strstr(pathBefore, "VEH_2000000001_") == nullptr)
+            return g_vehicleResourceStateMachine(self, edx);
+
+        const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+        g_traceAddonResourceRecordResolve = true;
+        const uint64_t start = LoadPerfCounter();
+        const uint32_t result = g_vehicleResourceStateMachine(self, edx);
+        const uint64_t elapsedUs = LoadPerfElapsedUs(start);
+        g_traceAddonResourceRecordResolve = previousComponentTrace;
+        RecordAddonLoadPerf("state-machine", g_perfStateMachine, elapsedUs);
+        return result;
+    }
 
     // In the lightweight trace mode, keep unrelated resource objects on a
     // minimal path: one path check and the original state-machine call. Only
@@ -7315,6 +7561,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDiagnostics = (options & 0x1) != 0;
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
+    const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -7374,7 +7621,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         LOGF("[addon] VehicleList loader core hook installed target=%p trampoline=%p; broad diagnostic probes disabled",
              reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
              reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
-        if (enableDescriptorLookupTrace)
+        if (enableDescriptorLookupTrace || enableLoadPerformanceTrace)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
@@ -8194,13 +8441,15 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 } // namespace
 
 void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
-          bool enableVehicleContextTrace)
+          bool enableVehicleContextTrace, bool enableLoadPerformanceTrace)
 {
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
+    g_enableLoadPerformanceTrace.store(enableLoadPerformanceTrace, std::memory_order_relaxed);
     const uintptr_t options =
         (enableDiagnostics ? 0x1u : 0u) |
         (enableDescriptorLookupTrace ? 0x2u : 0u) |
-        (enableVehicleContextTrace ? 0x4u : 0u);
+        (enableVehicleContextTrace ? 0x4u : 0u) |
+        (enableLoadPerformanceTrace ? 0x8u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
