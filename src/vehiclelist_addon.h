@@ -7,7 +7,7 @@ namespace vehiclelist_addon {
 // Called with the manager `this` pointer used by sub_5776A0.
 // Returns true if the test ADDON row is installed or was already installed.
 // Install the hook on the VehicleList resource-load state machine.
-void Init();
+void Init(bool enableDiagnostics);
 
 bool Ensure(void* vehicleManager);
 
