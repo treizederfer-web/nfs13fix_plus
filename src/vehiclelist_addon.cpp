@@ -2654,6 +2654,7 @@ using VehicleResourceDescriptorLookupFn =
 VehicleResourceDescriptorLookupFn g_vehicleResourceDescriptorLookup = nullptr;
 std::atomic<uint32_t> g_vehicleResourceDescriptorLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceDescriptorLookup = false;
+__declspec(thread) uintptr_t g_traceAddonResourceDescriptorManager = 0;
 
 using VehicleResourceFollowupEnqueueFn =
     char (__fastcall*)(void* self, void* edx, void* descriptor, int size, int ownerTag);
@@ -3913,7 +3914,7 @@ void LogVehicleResourceQueue3ConsumeSnapshot(
 }
 
 uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
-    void* self, void* edx, uint32_t key)
+    void* self, void*, uint32_t key)
 {
     if (!g_vehicleResourceDescriptorLookup)
         return 0;
@@ -3931,12 +3932,15 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
         uint32_t resultKey = 0;
         const bool countRead = ReadU32(table + 4, count);
         const bool pairsRead = ReadU32(table + 8, pairs);
+        const uintptr_t descriptor = static_cast<uintptr_t>(result);
         const bool resultKeyRead =
-            result && ReadU32(static_cast<uintptr_t>(result) + 0x24, resultKey);
+            result && descriptor <= std::numeric_limits<uintptr_t>::max() - 0x24 &&
+            ReadU32(descriptor + 0x24, resultKey);
         const uintptr_t caller =
             reinterpret_cast<uintptr_t>(_ReturnAddress());
-        LOGF("[addon][vehicle-resource-descriptor-lookup] hit=%u key=%08X result=%08X table={self:%08X,count:%u,pairs:%08X,reads:%u%u} resultKey={%08X,read:%u} caller=%08X",
-             hit, key, result, static_cast<uint32_t>(table), count, pairs,
+        LOGF("[addon][vehicle-resource-descriptor-lookup] hit=%u manager=%08X key=%08X result=%08X table={self:%08X,count:%u,pairs:%08X,reads:%u%u} resultKey={%08X,read:%u} caller=%08X",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             key, result, static_cast<uint32_t>(table), count, pairs,
              static_cast<unsigned>(countRead), static_cast<unsigned>(pairsRead),
              resultKey, static_cast<unsigned>(resultKeyRead),
              static_cast<uint32_t>(caller));
@@ -3997,8 +4001,12 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
 
     const bool previousDescriptorLookupTrace =
         g_traceAddonResourceDescriptorLookup;
+    const uintptr_t previousDescriptorLookupManager =
+        g_traceAddonResourceDescriptorManager;
     g_traceAddonResourceDescriptorLookup = traceThisCall;
+    g_traceAddonResourceDescriptorManager = traceThisCall ? manager : 0;
     g_vehicleResourceQueue3Consume(self);
+    g_traceAddonResourceDescriptorManager = previousDescriptorLookupManager;
     g_traceAddonResourceDescriptorLookup = previousDescriptorLookupTrace;
 
     if (traceThisCall) {
