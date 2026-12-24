@@ -4574,8 +4574,26 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     if (!g_vehicleResourceQueue2KeyLookup)
         return 0;
 
-    const int result = g_vehicleResourceQueue2KeyLookup(
+    const int primaryResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
+    int result = primaryResult;
+    uint32_t lookupKey = key;
+    bool donorFallbackTried = false;
+
+    // The test ADDON reuses the donor's original model bundle. Its resource
+    // records therefore remain keyed by the donor vehicle ID, while the
+    // queue-2 work items correctly carry the new ADDON ID. Retry only inside
+    // the targeted ADDON queue-2 consumer, and only when the ADDON-key lookup
+    // misses; ordinary game lookups are left untouched.
+    if (!result && g_traceAddonQueue2ResourceLookup &&
+        key == kAddonTestVehicleId) {
+        donorFallbackTried = true;
+        lookupKey = kDonorVehicleId;
+        result = g_vehicleResourceQueue2KeyLookup(
+            self, lookupKey, resourceType, outContext, allowInactive, mask,
+            resourceIndex);
+    }
+
     if (g_traceAddonQueue2ResourceLookup) {
         const uint32_t hit =
             g_vehicleResourceQueue2KeyLookupHits.fetch_add(
@@ -4586,9 +4604,11 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
             ReadU32(reinterpret_cast<uintptr_t>(outContext), resolvedContext);
         const bool indexRead = resourceIndex &&
             ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resolvedIndex);
-        LOGF("[addon][vehicle-resource-queue2-key-lookup] hit=%u slotContext=%08X key=%08X type=%08X allowInactive=%u mask=%02X outPtr=%08X out={%08X,read:%u} indexPtr=%08X index={%08X,read:%u} result=%08X",
+        LOGF("[addon][vehicle-resource-queue2-key-lookup] hit=%u slotContext=%08X key=%08X lookupKey=%08X type=%08X donorFallbackTried=%u primaryResult=%08X allowInactive=%u mask=%02X outPtr=%08X out={%08X,read:%u} indexPtr=%08X index={%08X,read:%u} result=%08X",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-             key, resourceType,
+             key, lookupKey, resourceType,
+             donorFallbackTried ? 1u : 0u,
+             static_cast<uint32_t>(primaryResult),
              static_cast<unsigned>(static_cast<uint8_t>(allowInactive)),
              static_cast<unsigned>(mask),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(outContext)),
