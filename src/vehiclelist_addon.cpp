@@ -4120,12 +4120,13 @@ char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
             }
         }
 
-        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X outputRecords=%08X indexMap=%08X activeFlags=%08X freeSlots={%u,read:%u} mappedRecords=%u descriptorRecords=%u",
+        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X outputRecords=%08X indexMap=%08X activeFlags=%08X freeSlots={%u,read:%u} mappedRecords=%u descriptorRecords=%u",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
              static_cast<unsigned>(bundleRead), static_cast<unsigned>(inputRead),
-             static_cast<unsigned>(entryRead), static_cast<unsigned>(outputRecordsRead),
-             groupCount, entryCount, inputRecords, outputRecords, indexMap,
+             static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
+             static_cast<unsigned>(outputRecordsRead), groupCount, entryCount,
+             inputRecords, outputRecords, indexMap,
              activeFlags, freeSlots, static_cast<unsigned>(freeSlotsRead),
              mappedRecords, descriptorRecords);
     }
