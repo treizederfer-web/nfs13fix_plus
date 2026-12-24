@@ -1424,8 +1424,16 @@ constexpr uintptr_t kVehicleResourceCallbackRva = 0x006D7640;
 const char kVehicleResourceCallbackSignature[] =
     "8B 54 24 04 55 56 8B F1 8B 4C 24 18 8B 46 18 8B 04 88 8B 48 38";
 
+// Passive trace of the 0xE8-byte request queue producer sub_6DEAE0.
+ // The matching consumer sub_6DEB20 copies the same 0xE8-byte item.
+ // Request path is at +0x08; request flags consumed as this+0x234 are at +0xDC.
+ // IDA EA 0x6DEAE0 maps to PE RVA 0x006DFAE0.
+constexpr uintptr_t kVehicleResourceRequestQueueEnqueueRva = 0x006DFAE0;
+const char kVehicleResourceRequestQueueEnqueueSignature[] =
+    "56 8B F1 8B 46 ?? 3B 06 75 ?? 32 C0 5E C2 08 00 8B 4C 24 ?? 57 51 8B CE E8 ?? ?? ?? ?? 8B F8 69 FF E8 00 00 00";
+
 // Trace the request-preparation helper that derives this+0x355 from this+0x234.
- // IDA EA 0x6DB200 maps to PE RVA 0x006DC200.
+// IDA EA 0x6DB200 maps to PE RVA 0x006DC200.
 constexpr uintptr_t kVehicleResourcePrepareRva = 0x006DC200;
 const char kVehicleResourcePrepareSignature[] =
     "81 EC 10 01 00 00 56 57 8B F1";
@@ -2623,6 +2631,12 @@ using VehicleResourceCallbackFn =
 VehicleResourceCallbackFn g_vehicleResourceCallback = nullptr;
 std::atomic<uintptr_t> g_addonTestResourceCallback{0};
 std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
+
+using VehicleResourceRequestQueueEnqueueFn =
+    char (__thiscall*)(void* self, const void* request, int priority);
+VehicleResourceRequestQueueEnqueueFn g_vehicleResourceRequestQueueEnqueue = nullptr;
+std::atomic<uint32_t> g_vehicleResourceRequestQueueEnqueueAddonHits{0};
+std::atomic<uint32_t> g_vehicleResourceRequestQueueEnqueueNativeHits{0};
 
 using VehicleResourcePrepareFn = int (__thiscall*)(void* self, char mode, uint32_t* outRequest);
 VehicleResourcePrepareFn g_vehicleResourcePrepare = nullptr;
@@ -4973,6 +4987,69 @@ void __fastcall HookedVehicleResourceCallback(
          static_cast<unsigned>(indexAfterRead));
 }
 
+char __fastcall HookedVehicleResourceRequestQueueEnqueue(
+    void* self, void*, const void* request, int priority)
+{
+    if (!g_vehicleResourceRequestQueueEnqueue)
+        return 0;
+
+    const uintptr_t requestAddress = reinterpret_cast<uintptr_t>(request);
+    const bool requestReadable = requestAddress &&
+        requestAddress <= std::numeric_limits<uintptr_t>::max() - 0xE8 &&
+        ReadableRange(requestAddress, 0xE8);
+
+    char path[160]{};
+    uint32_t requestFlags = 0;
+    bool requestFlagsRead = false;
+    if (requestReadable) {
+        std::memcpy(path, reinterpret_cast<const void*>(requestAddress + 0x08),
+                    sizeof(path) - 1);
+        path[sizeof(path) - 1] = 0;
+        requestFlagsRead = ReadU32(requestAddress + 0xDC, requestFlags);
+    }
+
+    const bool vehiclePath =
+        std::strstr(path, "VEHICLES\\VEH_") != nullptr;
+    const bool addonPath =
+        std::strstr(path, "VEH_2000000001_") != nullptr;
+
+    uint32_t queueCapacity = 0;
+    uint32_t queueCount = 0;
+    uint32_t queueData = 0;
+    const uintptr_t queueAddress = reinterpret_cast<uintptr_t>(self);
+    const bool queueCapacityRead = ReadU32(queueAddress, queueCapacity);
+    const bool queueCountRead = ReadU32(queueAddress + 4, queueCount);
+    const bool queueDataRead = ReadU32(queueAddress + 0x14, queueData);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+
+    const char result =
+        g_vehicleResourceRequestQueueEnqueue(self, request, priority);
+
+    if (!vehiclePath)
+        return result;
+
+    const uint32_t hit = addonPath
+        ? g_vehicleResourceRequestQueueEnqueueAddonHits.fetch_add(
+              1, std::memory_order_relaxed) + 1
+        : g_vehicleResourceRequestQueueEnqueueNativeHits.fetch_add(
+              1, std::memory_order_relaxed) + 1;
+    if (hit <= 32) {
+        LOGF("[addon][vehicle-resource-request-queue] kind=%s hit=%u queue=%p request=%p caller=%p priority=%d path=%s requestReadable=%u flagsDC=%08X flagsRead=%u mask20=%u mask40=%u queue={capacity:%u,count:%u,data:%08X} queueReads={%u,%u,%u} result=%u",
+             addonPath ? "addon" : "native", hit, self, request,
+             reinterpret_cast<void*>(caller), priority, path,
+             static_cast<unsigned>(requestReadable), requestFlags,
+             static_cast<unsigned>(requestFlagsRead),
+             static_cast<unsigned>((requestFlags & 0x20u) != 0),
+             static_cast<unsigned>((requestFlags & 0x40u) != 0),
+             queueCapacity, queueCount, queueData,
+             static_cast<unsigned>(queueCapacityRead),
+             static_cast<unsigned>(queueCountRead),
+             static_cast<unsigned>(queueDataRead),
+             static_cast<unsigned>(static_cast<uint8_t>(result)));
+    }
+    return result;
+}
+
 int __fastcall HookedVehicleResourcePrepare(
     void* self, void*, char mode, uint32_t* outRequest)
 {
@@ -5879,6 +5956,31 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-descriptor-lookup signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+    }
+
+    // Capture the incoming 0xE8 request before it is copied into the
+    // priority queue consumed by sub_6DEB20. This is filtered to vehicle BNDLs.
+    const lm_address_t requestQueueEnqueueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRequestQueueEnqueueRva);
+    if (LM_SigScan(kVehicleResourceRequestQueueEnqueueSignature,
+                   requestQueueEnqueueTarget, 64) == requestQueueEnqueueTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(requestQueueEnqueueTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceRequestQueueEnqueue),
+                        &trampoline)) {
+            g_vehicleResourceRequestQueueEnqueue =
+                reinterpret_cast<VehicleResourceRequestQueueEnqueueFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-request-queue trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueEnqueueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-request-queue trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueEnqueueTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-request-queue signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueEnqueueTarget)));
     }
 
     // Trace the producer of this+0x355 first. It derives that byte from
