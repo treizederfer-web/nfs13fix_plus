@@ -23,14 +23,16 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics);
         if (cfg.modLoader) {
             modloader::Init();
-            vehiclelist_addon::Init();
-            if (cfg.log)
+            const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
+            vehiclelist_addon::Init(addonDiagnostics);
+            if (addonDiagnostics) {
                 vehicle_resource_insert_trace::Init();
-            vehiclelist_membership_trace::Init();
+                vehiclelist_membership_trace::Init();
+            }
         }
         if (cfg.rolloutTrace && cfg.log)
             rollout_trace::Init();
