@@ -7608,6 +7608,57 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTarget)));
         }
 
+        // Keep the next availability gate observable in lightweight mode.
+        // The addon-specific hook logs only when the test vehicle is queried,
+        // while the caller-filtered path captures the actual Change Car selection.
+        const lm_address_t coreVehicleFilterAvailableTarget =
+            static_cast<lm_address_t>(module.base + kVehicleFilterIsVehicleAvailableRva);
+        if (LM_SigScan(kVehicleFilterIsVehicleAvailableSignature,
+                       coreVehicleFilterAvailableTarget, 66) ==
+            coreVehicleFilterAvailableTarget) {
+            lm_address_t coreVehicleFilterAvailableTrampoline = 0;
+            if (LM_HookCode(coreVehicleFilterAvailableTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleFilterIsAvailable),
+                            &coreVehicleFilterAvailableTrampoline)) {
+                g_vehicleFilterIsAvailable =
+                    reinterpret_cast<VehicleFilterIsAvailableFn>(
+                        coreVehicleFilterAvailableTrampoline);
+                LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTrampoline)));
+            } else {
+                LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)));
+            }
+        } else {
+            LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)));
+        }
+
+        const lm_address_t coreVehicleAvailabilityWrapperTarget =
+            static_cast<lm_address_t>(module.base + kVehicleAvailabilityWrapperRva);
+        if (LM_SigScan(kVehicleAvailabilityWrapperSignature,
+                       coreVehicleAvailabilityWrapperTarget, 64) ==
+            coreVehicleAvailabilityWrapperTarget) {
+            lm_address_t coreVehicleAvailabilityWrapperTrampoline = 0;
+            if (LM_HookCode(coreVehicleAvailabilityWrapperTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleAvailabilityWrapper),
+                            &coreVehicleAvailabilityWrapperTrampoline)) {
+                g_vehicleAvailabilityWrapper =
+                    reinterpret_cast<VehicleAvailabilityWrapperFn>(
+                        coreVehicleAvailabilityWrapperTrampoline);
+                LOGF("[addon] Vehicle availability-wrapper lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTrampoline)));
+            } else {
+                LOGF("[addon] Vehicle availability-wrapper lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
+            }
+        } else {
+            LOGF("[addon] Vehicle availability-wrapper lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
+        }
+
         lm_address_t coreVehicleListLoaderTrampoline = 0;
         if (!LM_HookCode(target,
                          reinterpret_cast<lm_address_t>(&HookedVehicleListLoader),
