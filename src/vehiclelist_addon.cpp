@@ -1487,6 +1487,12 @@ constexpr uintptr_t kVehicleResourceQueuePumpRva = 0x006D2F10;
 const char kVehicleResourceQueuePumpSignature[] =
     "83 EC 24 53 55 56 8B F1 57";
 
+// Passive trace of the queue-2 worker-event consumer sub_6DA7A0.
+// IDA EA 0x6DA7A0 maps to PE RVA 0x006DB7A0 (runtime VA 0xADB7A0).
+constexpr uintptr_t kVehicleResourceQueue2ConsumeRva = 0x006DB7A0;
+const char kVehicleResourceQueue2ConsumeSignature[] =
+    "81 EC 9C 00 00 00 55 56 8B F1 8B 46 10 99 F7 7E 08 8B 46 04 57";
+
 // Passive trace of the queue-3 consumer method sub_6DE170.
 // IDA EA 0x6DE170 maps to PE RVA 0x006DF170 (runtime VA 0xADF170).
 constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
@@ -2719,6 +2725,13 @@ std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
 // the matching manager is pumped. This remains separate from broad diagnostics.
 std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceRemaining{0};
 std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceHits{0};
+using VehicleResourceQueue2ConsumeFn = uint32_t (__thiscall*)(void* self);
+VehicleResourceQueue2ConsumeFn g_vehicleResourceQueue2Consume = nullptr;
+std::atomic<uint32_t> g_vehicleResourceQueue2ConsumeHits{0};
+std::atomic<uint32_t> g_vehicleResourceQueue2EnqueueHits{0};
+std::atomic<uint32_t> g_vehicleResourceQueue2TraceRemaining{0};
+std::atomic<uintptr_t> g_vehicleResourceQueue2TraceManager{0};
+
 using VehicleResourceQueue3ConsumeFn = void (__thiscall*)(void* self);
 VehicleResourceQueue3ConsumeFn g_vehicleResourceQueue3Consume = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueue3ConsumeHits{0};
@@ -3586,6 +3599,92 @@ char __fastcall HookedVehicleResourceRingAEnqueue(
         return result;
     }
 
+    // Queue 2 receives the 0x98-byte type-23 task events emitted while the
+    // target secondary stream drains its asynchronous work nodes.
+    uint32_t workManager = 0;
+    if (command && size >= 0x94)
+        ReadU32(command + 0x8C, workManager);
+    const uintptr_t targetSecondaryStream =
+        g_addonTestSecondaryStream.load(std::memory_order_relaxed);
+    const bool isAddonQueue2Work = manager && queueId == 2 &&
+        commandHeaderRead && commandType == 23 &&
+        commandMarker == 0xFFFFFFFE && size == 0x98 &&
+        targetSecondaryStream &&
+        static_cast<uintptr_t>(workManager) == targetSecondaryStream + 0x38;
+    if (isAddonQueue2Work) {
+        const uint32_t hit =
+            g_vehicleResourceQueue2EnqueueHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        // Arm before publishing the entry: the queue consumer may run on another
+        // thread as soon as the ring insertion commits.
+        g_vehicleResourceQueue2TraceManager.store(
+            static_cast<uintptr_t>(manager), std::memory_order_relaxed);
+        g_vehicleResourceQueue2TraceRemaining.store(128, std::memory_order_relaxed);
+
+        uint32_t eventWords[5]{};
+        ReadU32(command + 0x80, eventWords[0]);
+        ReadU32(command + 0x84, eventWords[1]);
+        ReadU32(command + 0x88, eventWords[2]);
+        ReadU32(command + 0x8C, eventWords[3]);
+        ReadU32(command + 0x90, eventWords[4]);
+
+        uint32_t workState = 0, workCompleted = 0, workArray = 0;
+        uint32_t workAux = 0, workCount = 0, taskNode = 0, taskDestination = 0;
+        uint32_t destination0 = 0, destination1 = 0;
+        if (workManager) {
+            ReadU32(static_cast<uintptr_t>(workManager) + 0x04, workState);
+            ReadU32(static_cast<uintptr_t>(workManager) + 0x08, workCompleted);
+            ReadU32(static_cast<uintptr_t>(workManager) + 0x18, workArray);
+            ReadU32(static_cast<uintptr_t>(workManager) + 0x1C, workAux);
+            ReadU32(static_cast<uintptr_t>(workManager) + 0x20, workCount);
+        }
+        const uint32_t taskIndex = eventWords[4];
+        if (workArray && taskIndex < workCount && taskIndex < 64 &&
+            ReadU32(static_cast<uintptr_t>(workArray) + taskIndex * sizeof(uint32_t), taskNode) &&
+            taskNode) {
+            ReadU32(static_cast<uintptr_t>(taskNode) + 0x24, taskDestination);
+            if (taskDestination) {
+                ReadU32(taskDestination, destination0);
+                ReadU32(static_cast<uintptr_t>(taskDestination) + 4, destination1);
+            }
+        }
+
+        const uintptr_t ring = queueObject + 4;
+        uint32_t tableBefore = 0, capacityBefore = 0, countBefore = 0;
+        uint32_t readBefore = 0, writeBefore = 0;
+        const bool ringBeforeRead =
+            ReadU32(ring + 0x00, tableBefore) &&
+            ReadU32(ring + 0x04, capacityBefore) &&
+            ReadU32(ring + 0x08, countBefore) &&
+            ReadU32(ring + 0x0C, readBefore) &&
+            ReadU32(ring + 0x10, writeBefore);
+
+        const char result =
+            g_vehicleResourceRingAEnqueue(self, descriptor, size, ownerTag);
+
+        uint32_t tableAfter = 0, capacityAfter = 0, countAfter = 0;
+        uint32_t readAfter = 0, writeAfter = 0;
+        const bool ringAfterRead =
+            ReadU32(ring + 0x00, tableAfter) &&
+            ReadU32(ring + 0x04, capacityAfter) &&
+            ReadU32(ring + 0x08, countAfter) &&
+            ReadU32(ring + 0x0C, readAfter) &&
+            ReadU32(ring + 0x10, writeAfter);
+
+        LOGF("[addon][vehicle-resource-queue2-enqueue] hit=%u queue=%08X manager=%08X qid=%u event=%08X size=%d ownerTag=%08X header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,index:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} ringRead={%u,%u} before={table:%08X,capacity:%u,count:%u,read:%u,write:%u} after={table:%08X,capacity:%u,count:%u,read:%u,write:%u} result=%d",
+             hit, static_cast<uint32_t>(queueObject), manager, queueId,
+             static_cast<uint32_t>(command), size, static_cast<uint32_t>(ownerTag),
+             commandType, commandMarker,
+             eventWords[0], eventWords[1], eventWords[2], eventWords[3],
+             eventWords[4], workState, workCompleted, workAux, workCount,
+             workArray, taskNode, taskDestination, destination0, destination1,
+             static_cast<unsigned>(ringBeforeRead),
+             static_cast<unsigned>(ringAfterRead),
+             tableBefore, capacityBefore, countBefore, readBefore, writeBefore,
+             tableAfter, capacityAfter, countAfter, readAfter, writeAfter,
+             static_cast<int>(result));
+        return result;
+    }
+
     const bool isAddonTarget = commandHeaderRead &&
         commandType == 5 && commandMarker == 0xFFFFFFFE &&
         size == 0xD4 && commandPathRead &&
@@ -4301,6 +4400,166 @@ int __fastcall HookedVehicleResourceSlotResolve(
              in2[0], in2[1], in2[2], in3[0], in3[1], in3[2],
              out0, out0Index, out1, out1Index, out2, out2Index, out3, out3Index);
     }
+    return result;
+}
+
+struct VehicleResourceQueue2EventSnapshot {
+    uint32_t message = 0;
+    uint32_t size = 0;
+    uint32_t type = 0;
+    uint32_t marker = 0;
+    uint32_t key = 0;
+    uint32_t resourceType = 0;
+    uint32_t slot = 0;
+    uint32_t workManager = 0;
+    uint32_t taskIndex = 0;
+    uint32_t workState = 0;
+    uint32_t workCompleted = 0;
+    uint32_t workArray = 0;
+    uint32_t workAux = 0;
+    uint32_t workCount = 0;
+    uint32_t taskNode = 0;
+    uint32_t taskDestination = 0;
+    uint32_t destination0 = 0;
+    uint32_t destination1 = 0;
+    bool readable = false;
+};
+
+struct VehicleResourceQueue2Snapshot {
+    uint32_t queueObject = 0;
+    uint32_t vtable = 0;
+    uint32_t queueId = 0;
+    uint32_t ownerManager = 0;
+    uint32_t ringTable = 0;
+    uint32_t ringCapacity = 0;
+    uint32_t ringCount = 0;
+    uint32_t ringRead = 0;
+    uint32_t ringWrite = 0;
+    uint32_t ringDataBase = 0;
+    uint32_t ringDataSize = 0;
+    uint32_t ringTail = 0;
+    uint32_t eventsRead = 0;
+    VehicleResourceQueue2EventSnapshot events[8]{};
+};
+
+VehicleResourceQueue2Snapshot ReadVehicleResourceQueue2Snapshot(uintptr_t queueObject)
+{
+    VehicleResourceQueue2Snapshot s{};
+    s.queueObject = static_cast<uint32_t>(queueObject);
+    ReadU32(queueObject, s.vtable);
+    ReadU32(queueObject + 0x44, s.queueId);
+    ReadU32(queueObject + 0x48, s.ownerManager);
+
+    const uintptr_t ring = queueObject + 4;
+    const bool ringReadable =
+        ReadU32(ring + 0x00, s.ringTable) &&
+        ReadU32(ring + 0x04, s.ringCapacity) &&
+        ReadU32(ring + 0x08, s.ringCount) &&
+        ReadU32(ring + 0x0C, s.ringRead) &&
+        ReadU32(ring + 0x10, s.ringWrite) &&
+        ReadU32(ring + 0x14, s.ringDataBase) &&
+        ReadU32(ring + 0x18, s.ringDataSize) &&
+        ReadU32(ring + 0x1C, s.ringTail);
+    if (!ringReadable || !s.ringTable || !s.ringCapacity)
+        return s;
+
+    const uint32_t count = s.ringCount < 8 ? s.ringCount : 8;
+    for (uint32_t i = 0; i < count; ++i) {
+        VehicleResourceQueue2EventSnapshot& e = s.events[i];
+        const uint32_t slotIndex = (s.ringRead + i) % s.ringCapacity;
+        const uintptr_t entry = static_cast<uintptr_t>(s.ringTable) +
+            static_cast<uintptr_t>(slotIndex) * 8;
+        if (!ReadU32(entry, e.message) || !ReadU32(entry + 4, e.size) ||
+            !e.message || e.size < 0x94 ||
+            !ReadableRange(static_cast<uintptr_t>(e.message), 0x94))
+            continue;
+
+        const uintptr_t message = static_cast<uintptr_t>(e.message);
+        const bool headerRead =
+            ReadU32(message, e.type) && ReadU32(message + 4, e.marker);
+        const bool payloadRead =
+            ReadU32(message + 0x80, e.key) &&
+            ReadU32(message + 0x84, e.resourceType) &&
+            ReadU32(message + 0x88, e.slot) &&
+            ReadU32(message + 0x8C, e.workManager) &&
+            ReadU32(message + 0x90, e.taskIndex);
+        e.readable = headerRead && payloadRead;
+        if (!e.readable || !e.workManager)
+            continue;
+
+        const uintptr_t work = static_cast<uintptr_t>(e.workManager);
+        ReadU32(work + 0x04, e.workState);
+        ReadU32(work + 0x08, e.workCompleted);
+        ReadU32(work + 0x18, e.workArray);
+        ReadU32(work + 0x1C, e.workAux);
+        ReadU32(work + 0x20, e.workCount);
+        if (e.workArray && e.taskIndex < e.workCount && e.taskIndex < 64 &&
+            ReadU32(static_cast<uintptr_t>(e.workArray) + e.taskIndex * 4,
+                    e.taskNode) && e.taskNode) {
+            ReadU32(static_cast<uintptr_t>(e.taskNode) + 0x24,
+                    e.taskDestination);
+            if (e.taskDestination) {
+                ReadU32(e.taskDestination, e.destination0);
+                ReadU32(static_cast<uintptr_t>(e.taskDestination) + 4,
+                        e.destination1);
+            }
+        }
+        ++s.eventsRead;
+    }
+    return s;
+}
+
+void LogVehicleResourceQueue2Snapshot(
+    const char* phase, uint32_t hit, const VehicleResourceQueue2Snapshot& s)
+{
+    LOGF("[addon][vehicle-resource-queue2-consume] phase=%s hit=%u queue=%08X qid=%u owner=%08X vtable=%08X ring={table:%08X,capacity:%u,count:%u,read:%u,write:%u,dataBase:%08X,dataSize:%u,tail:%08X} eventsRead=%u",
+         phase, hit, s.queueObject, s.queueId, s.ownerManager, s.vtable,
+         s.ringTable, s.ringCapacity, s.ringCount, s.ringRead, s.ringWrite,
+         s.ringDataBase, s.ringDataSize, s.ringTail, s.eventsRead);
+    for (uint32_t i = 0; i < s.eventsRead; ++i) {
+        const VehicleResourceQueue2EventSnapshot& e = s.events[i];
+        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}}",
+             phase, hit, i, e.message, e.size, e.type, e.marker,
+             e.key, e.resourceType, e.slot, e.workManager, e.taskIndex,
+             e.workState, e.workCompleted, e.workAux, e.workCount,
+             e.workArray, e.taskNode, e.taskDestination,
+             e.destination0, e.destination1);
+    }
+}
+
+uint32_t __fastcall HookedVehicleResourceQueue2Consume(void* self, void* edx)
+{
+    if (!g_vehicleResourceQueue2Consume)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t queueId = 0;
+    uint32_t managerValue = 0;
+    uint32_t pending = 0;
+    ReadU32(object + 0x44, queueId);
+    ReadU32(object + 0x48, managerValue);
+    ReadU32(object + 0x0C, pending);
+    const uintptr_t manager = static_cast<uintptr_t>(managerValue);
+    const uintptr_t targetManager =
+        g_vehicleResourceQueue2TraceManager.load(std::memory_order_relaxed);
+    const uint32_t remaining =
+        g_vehicleResourceQueue2TraceRemaining.load(std::memory_order_relaxed);
+    if (queueId != 2 || !manager || manager != targetManager ||
+        !pending || !remaining)
+        return g_vehicleResourceQueue2Consume(self);
+
+    const uint32_t hit =
+        g_vehicleResourceQueue2ConsumeHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_vehicleResourceQueue2TraceRemaining.fetch_sub(1, std::memory_order_relaxed);
+    const VehicleResourceQueue2Snapshot before =
+        ReadVehicleResourceQueue2Snapshot(object);
+    LogVehicleResourceQueue2Snapshot("before", hit, before);
+
+    const uint32_t result = g_vehicleResourceQueue2Consume(self);
+
+    const VehicleResourceQueue2Snapshot after =
+        ReadVehicleResourceQueue2Snapshot(object);
+    LogVehicleResourceQueue2Snapshot("after", hit, after);
     return result;
 }
 
@@ -7212,6 +7471,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] vehicle resource-queue-pump signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)));
+    }
+
+    const lm_address_t vehicleResourceQueue2ConsumeTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2ConsumeRva);
+    if (LM_SigScan(kVehicleResourceQueue2ConsumeSignature,
+                   vehicleResourceQueue2ConsumeTarget, 64) ==
+        vehicleResourceQueue2ConsumeTarget) {
+        lm_address_t vehicleResourceQueue2ConsumeTrampoline = 0;
+        if (LM_HookCode(vehicleResourceQueue2ConsumeTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2Consume),
+                        &vehicleResourceQueue2ConsumeTrampoline)) {
+            g_vehicleResourceQueue2Consume =
+                reinterpret_cast<VehicleResourceQueue2ConsumeFn>(
+                    vehicleResourceQueue2ConsumeTrampoline);
+            LOGF("[addon] vehicle resource-queue2-consume probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-queue2-consume probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-queue2-consume probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
     }
 
     const lm_address_t vehicleResourceQueue3ConsumeTarget =
