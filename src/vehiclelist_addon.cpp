@@ -6505,11 +6505,81 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     }
 }
 
+void InstallVehicleContextTraceHooks(const lm_module_t& module)
+{
+        const lm_address_t vehicleResourceRequestTarget =
+            static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
+        if (LM_SigScan(kVehicleResourceRequestSignature,
+                       vehicleResourceRequestTarget, 64) == vehicleResourceRequestTarget) {
+            lm_address_t vehicleResourceRequestTrampoline = 0;
+            if (LM_HookCode(vehicleResourceRequestTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest),
+                            &vehicleResourceRequestTrampoline)) {
+                g_vehicleResourceRequest =
+                    reinterpret_cast<VehicleResourceRequestFn>(vehicleResourceRequestTrampoline);
+                LOGF("[addon] vehicle resource-request probe installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTrampoline)));
+            } else {
+                LOGF("[addon] vehicle resource-request probe installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
+            }
+        } else {
+            LOGF("[addon] vehicle resource-request probe signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
+        }
+    
+        const lm_address_t vehicleContextUpdateTarget =
+            static_cast<lm_address_t>(module.base + kVehicleContextUpdateRva);
+        if (LM_SigScan(kVehicleContextUpdateSignature,
+                       vehicleContextUpdateTarget, 64) == vehicleContextUpdateTarget) {
+            lm_address_t vehicleContextUpdateTrampoline = 0;
+            if (LM_HookCode(vehicleContextUpdateTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleContextUpdate),
+                            &vehicleContextUpdateTrampoline)) {
+                g_vehicleContextUpdate =
+                    reinterpret_cast<VehicleContextUpdateFn>(vehicleContextUpdateTrampoline);
+                LOGF("[addon] vehicle context-update probe installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTrampoline)));
+            } else {
+                LOGF("[addon] vehicle context-update probe installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
+            }
+        } else {
+            LOGF("[addon] vehicle context-update probe signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
+        }
+    
+        const lm_address_t vehicleLoadSchedulerTarget =
+            static_cast<lm_address_t>(module.base + kVehicleLoadSchedulerRva);
+        if (LM_SigScan(kVehicleLoadSchedulerSignature,
+                       vehicleLoadSchedulerTarget, 64) == vehicleLoadSchedulerTarget) {
+            lm_address_t vehicleLoadSchedulerTrampoline = 0;
+            if (LM_HookCode(vehicleLoadSchedulerTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleLoadScheduler),
+                            &vehicleLoadSchedulerTrampoline)) {
+                g_vehicleLoadScheduler =
+                    reinterpret_cast<VehicleLoadSchedulerFn>(vehicleLoadSchedulerTrampoline);
+                LOGF("[addon] vehicle load-scheduler probe installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTrampoline)));
+            } else {
+                LOGF("[addon] vehicle load-scheduler probe installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
+            }
+        } else {
+            LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
+        }
+}
+
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
     const uintptr_t options = reinterpret_cast<uintptr_t>(parameter);
     const bool enableDiagnostics = (options & 0x1) != 0;
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
+    const bool enableVehicleContextTrace = (options & 0x4) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -6571,6 +6641,8 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
         if (enableDescriptorLookupTrace)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
+        if (enableVehicleContextTrace)
+            InstallVehicleContextTraceHooks(module);
         return 0;
     }
 
@@ -6795,71 +6867,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
     }
 
-    const lm_address_t vehicleResourceRequestTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
-    if (LM_SigScan(kVehicleResourceRequestSignature,
-                   vehicleResourceRequestTarget, 64) == vehicleResourceRequestTarget) {
-        lm_address_t vehicleResourceRequestTrampoline = 0;
-        if (LM_HookCode(vehicleResourceRequestTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest),
-                        &vehicleResourceRequestTrampoline)) {
-            g_vehicleResourceRequest =
-                reinterpret_cast<VehicleResourceRequestFn>(vehicleResourceRequestTrampoline);
-            LOGF("[addon] vehicle resource-request probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-request probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-request probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRequestTarget)));
-    }
-
-    const lm_address_t vehicleContextUpdateTarget =
-        static_cast<lm_address_t>(module.base + kVehicleContextUpdateRva);
-    if (LM_SigScan(kVehicleContextUpdateSignature,
-                   vehicleContextUpdateTarget, 64) == vehicleContextUpdateTarget) {
-        lm_address_t vehicleContextUpdateTrampoline = 0;
-        if (LM_HookCode(vehicleContextUpdateTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleContextUpdate),
-                        &vehicleContextUpdateTrampoline)) {
-            g_vehicleContextUpdate =
-                reinterpret_cast<VehicleContextUpdateFn>(vehicleContextUpdateTrampoline);
-            LOGF("[addon] vehicle context-update probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTrampoline)));
-        } else {
-            LOGF("[addon] vehicle context-update probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle context-update probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleContextUpdateTarget)));
-    }
-
-    const lm_address_t vehicleLoadSchedulerTarget =
-        static_cast<lm_address_t>(module.base + kVehicleLoadSchedulerRva);
-    if (LM_SigScan(kVehicleLoadSchedulerSignature,
-                   vehicleLoadSchedulerTarget, 64) == vehicleLoadSchedulerTarget) {
-        lm_address_t vehicleLoadSchedulerTrampoline = 0;
-        if (LM_HookCode(vehicleLoadSchedulerTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleLoadScheduler),
-                        &vehicleLoadSchedulerTrampoline)) {
-            g_vehicleLoadScheduler =
-                reinterpret_cast<VehicleLoadSchedulerFn>(vehicleLoadSchedulerTrampoline);
-            LOGF("[addon] vehicle load-scheduler probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTrampoline)));
-        } else {
-            LOGF("[addon] vehicle load-scheduler probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
-    }
+    InstallVehicleContextTraceHooks(module);
 
     const lm_address_t vehicleResourceManagerFinalizeTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceManagerFinalizeRva);

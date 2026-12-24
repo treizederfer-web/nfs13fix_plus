@@ -18,6 +18,7 @@ struct Settings {
     bool log = false;       // NFS13Fix.log and NFS13Upscaler.log
     bool addonDiagnostics = false; // broad ADDON reverse-engineering hooks; requires Log=1
     bool resourceDescriptorLookupTrace = false; // narrow resource-key lookup trace; requires Log=1
+    bool vehicleContextTrace = false; // focused vehicle request/scheduler/context trace; requires Log=1
     bool rolloutTrace = false; // diagnostic RolloutManager availability-mask hooks
 };
 

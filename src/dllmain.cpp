@@ -23,12 +23,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d ResourceDescriptorLookupTrace=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.resourceDescriptorLookupTrace);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace);
         if (cfg.modLoader) {
             modloader::Init();
             const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
-            vehiclelist_addon::Init(addonDiagnostics, cfg.log && cfg.resourceDescriptorLookupTrace);
+            vehiclelist_addon::Init(addonDiagnostics, cfg.log && cfg.resourceDescriptorLookupTrace, cfg.log && cfg.vehicleContextTrace);
             if (addonDiagnostics) {
                 vehicle_resource_insert_trace::Init();
                 vehiclelist_membership_trace::Init();
