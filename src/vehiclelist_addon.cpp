@@ -4082,7 +4082,19 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
             result && descriptor <= std::numeric_limits<uintptr_t>::max() - 0x24 &&
             ReadU32(descriptor + 0x24, resultKey);
         const uintptr_t caller =
-            reintechar __fastcall HookedVehicleResourceBundleParse(void* self, void*)
+            reinterpret_cast<uintptr_t>(_ReturnAddress());
+
+        LOGF("[addon][vehicle-resource-descriptor-lookup] hit=%u manager=%08X key=%08X result=%08X table={self:%08X,count:%u,pairs:%08X,reads:%u%u} resultKey={%08X,read:%u} caller=%08X",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             key, result, static_cast<uint32_t>(table), count, pairs,
+             static_cast<unsigned>(countRead), static_cast<unsigned>(pairsRead),
+             resultKey, static_cast<unsigned>(resultKeyRead),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
 {
     if (!g_vehicleResourceBundleParse)
         return 0;
@@ -4099,7 +4111,6 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
         uint32_t groupCount = 0;
         uint32_t entryCount = 0;
         uint32_t inputRecords = 0;
-        uint32_t lastInsertedRecord = 0;
         uint32_t slotIndexMap = 0;
         const bool bundleRead = ReadU32(object + 0x12C, bundle);
         const bool groupRead = bundleRead && bundle &&
@@ -4108,18 +4119,15 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
             ReadU32(static_cast<uintptr_t>(bundle) + 0x24, entryCount);
         const bool inputRecordsRead = bundleRead && bundle &&
             ReadU32(static_cast<uintptr_t>(bundle) + 0x0C, inputRecords);
-        // +0x140 is an output pointer supplied to sub_6D17F0, not the
-        // base of the 72-byte record array. The insert hook logs that array.
-        const bool lastRecordRead = ReadU32(object + 0x140, lastInsertedRecord);
         const bool slotIndexMapRead = ReadU32(object + 0x2F4, slotIndexMap);
 
-        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X lastInsertedRecord=%08X lastRecordRead=%u slotIndexMap=%08X slotIndexMapRead=%u",
+        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X slotIndexMap=%08X slotIndexMapRead=%u",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
              static_cast<unsigned>(bundleRead), static_cast<unsigned>(groupRead),
              static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
-             static_cast<unsigned>(lastRecordRead), groupCount, entryCount,
-             inputRecords, lastInsertedRecord, slotIndexMap,
+             static_cast<unsigned>(slotIndexMapRead), groupCount, entryCount,
+             inputRecords, slotIndexMap,
              static_cast<unsigned>(slotIndexMapRead));
     }
     return result;
@@ -4222,17 +4230,6 @@ int __fastcall HookedVehicleResourceRecordInsert(
              static_cast<unsigned>(referenceCountRead), resourceCount,
              static_cast<unsigned>(resourceCountRead), outputPointer,
              static_cast<unsigned>(outputPointerRead));
-    }
-    return result;
-}
-  hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
-             static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
-             static_cast<unsigned>(bundleRead), static_cast<unsigned>(inputRead),
-             static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
-             static_cast<unsigned>(outputRecordsRead), groupCount, entryCount,
-             inputRecords, outputRecords, indexMap,
-             activeFlags, freeSlots, static_cast<unsigned>(freeSlotsRead),
-             mappedRecords, descriptorRecords);
     }
     return result;
 }
