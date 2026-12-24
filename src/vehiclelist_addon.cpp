@@ -1419,6 +1419,12 @@ const char kVehicleResourceLookupSignature[] =
 constexpr uintptr_t kVehicleResourceCallbackRva = 0x006D7640;
 const char kVehicleResourceCallbackSignature[] =
     "8B 54 24 04 55 56 8B F1 8B 4C 24 18 8B 46 18 8B 04 88 8B 48 38";
+ 
+// Secondary stream callback reached by sub_6DB050 through stream+0x0C.
+// IDA EA 0x6DA450 maps to PE RVA 0x006DB450.
+constexpr uintptr_t kVehicleSecondaryStreamCallbackRva = 0x006DB450;
+const char kVehicleSecondaryStreamCallbackSignature[] =
+    "56 8B F1 8B 46 60 83 C0 FE 83 F8 04 77 ??";
 
 // Trace the request queue consumer sub_6DEB20, which copies the selected
  // 0xE8-byte request into the active resource object. IDA EA 0x6DEB20 ->
@@ -2643,6 +2649,12 @@ using VehicleResourceCallbackFn =
 VehicleResourceCallbackFn g_vehicleResourceCallback = nullptr;
 std::atomic<uintptr_t> g_addonTestResourceCallback{0};
 std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
+using VehicleSecondaryStreamCallbackFn =
+    void (__thiscall*)(void* self, const uint32_t* descriptor,
+                       uint32_t descriptorSize, uint32_t owner, uint32_t slot);
+VehicleSecondaryStreamCallbackFn g_vehicleSecondaryStreamCallback = nullptr;
+std::atomic<uintptr_t> g_addonTestSecondaryStream{0};
+std::atomic<uint32_t> g_vehicleSecondaryStreamCallbackHits{0};
 
 using VehicleResourceRequestQueueDequeueFn =
     char (__thiscall*)(void* self, void* outRequest);
@@ -5086,6 +5098,100 @@ void __fastcall HookedVehicleResourceCallback(
          static_cast<unsigned>(indexAfterRead));
 }
 
+void __fastcall HookedVehicleSecondaryStreamCallback(
+    void* self, void* edx, const uint32_t* descriptor,
+    uint32_t descriptorSize, uint32_t owner, uint32_t slot)
+{
+    if (!g_vehicleSecondaryStreamCallback)
+        return;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t target =
+        g_addonTestSecondaryStream.load(std::memory_order_relaxed);
+    if (!target || object != target) {
+        g_vehicleSecondaryStreamCallback(self, descriptor, descriptorSize, owner, slot);
+        return;
+    }
+
+    uint32_t words[8]{};
+    uint32_t wordsReadMask = 0;
+    const uintptr_t descriptorAddress = reinterpret_cast<uintptr_t>(descriptor);
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (ReadU32(descriptorAddress + i * sizeof(uint32_t), words[i]))
+            wordsReadMask |= (1u << i);
+    }
+
+    struct Snapshot {
+        uint32_t state14 = 0;
+        uint32_t state60 = 0;
+        uint32_t list64 = 0;
+        uint32_t list6C = 0;
+        uint32_t list70 = 0;
+        uint8_t flag7C = 0;
+        uint32_t workState = 0;
+        uint32_t workCompleted = 0;
+        uint32_t workHead = 0;
+        uint32_t workArray = 0;
+        uint32_t workAux = 0;
+        uint32_t workCount = 0;
+        uint32_t node4 = 0;
+        uint32_t node8 = 0;
+        uint32_t nodeC = 0;
+        uint32_t node10 = 0;
+        uint32_t node14 = 0;
+    };
+    auto readSnapshot = [object]() {
+        Snapshot value{};
+        ReadU32(object + 0x14, value.state14);
+        ReadU32(object + 0x60, value.state60);
+        ReadU32(object + 0x64, value.list64);
+        ReadU32(object + 0x6C, value.list6C);
+        ReadU32(object + 0x70, value.list70);
+        ReadU8(object + 0x7C, value.flag7C);
+
+        const uintptr_t work = object + 0x38;
+        ReadU32(work + 0x04, value.workState);
+        ReadU32(work + 0x08, value.workCompleted);
+        ReadU32(work + 0x10, value.workHead);
+        ReadU32(work + 0x18, value.workArray);
+        ReadU32(work + 0x1C, value.workAux);
+        ReadU32(work + 0x20, value.workCount);
+
+        if (value.list64) {
+            const uintptr_t node = static_cast<uintptr_t>(value.list64);
+            ReadU32(node + 0x04, value.node4);
+            ReadU32(node + 0x08, value.node8);
+            ReadU32(node + 0x0C, value.nodeC);
+            ReadU32(node + 0x10, value.node10);
+            ReadU32(node + 0x14, value.node14);
+        }
+        return value;
+    };
+
+    const Snapshot before = readSnapshot();
+    const uint32_t hit =
+        g_vehicleSecondaryStreamCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_vehicleSecondaryStreamCallback(self, descriptor, descriptorSize, owner, slot);
+    const Snapshot after = readSnapshot();
+
+    LOGF("[addon][vehicle-secondary-stream-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} state14={%u,%u} state60={%u,%u} list64={%08X,%08X} list6C={%08X,%08X} list70={%08X,%08X} flag7C={%u,%u} work={state:%u->%u,completed:%u->%u,head:%08X->%08X,array:%08X->%08X,aux:%08X->%08X,count:%u->%u} firstNode={%08X,%08X,%08X,%08X,%08X}->{%08X,%08X,%08X,%08X,%08X}",
+         hit, self, descriptor, descriptorSize, owner, slot,
+         wordsReadMask, words[0], words[1], words[2], words[3],
+         words[4], words[5], words[6], words[7],
+         before.state14, after.state14, before.state60, after.state60,
+         before.list64, after.list64, before.list6C, after.list6C,
+         before.list70, after.list70, static_cast<unsigned>(before.flag7C),
+         static_cast<unsigned>(after.flag7C),
+         before.workState, after.workState,
+         before.workCompleted, after.workCompleted,
+         before.workHead, after.workHead,
+         before.workArray, after.workArray,
+         before.workAux, after.workAux,
+         before.workCount, after.workCount,
+         before.node4, before.node8, before.nodeC, before.node10, before.node14,
+         after.node4, after.node8, after.nodeC, after.node10, after.node14);
+}
+
 char __fastcall HookedVehicleResourceRequestQueueDequeue(
     void* self, void*, void* outRequest)
 {
@@ -5434,9 +5540,14 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
         kVehicleResourceCallbackRva;
     const bool callbackScopeMatch =
         stream && streamMethod0 == callbackTarget;
+    const uintptr_t secondaryCallbackTarget =
+        reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)) +
+        kVehicleSecondaryStreamCallbackRva;
+    const bool secondaryScopeMatch =
+        secondaryStream && secondaryMethod0 == secondaryCallbackTarget;
 
     const uint32_t streamContext = modeBefore ? alternateContext : primaryContext;
-    LOGF("[addon][vehicle-resource-complete] phase=before hit=%u self=%08X path=%s pathReadable=%u mode={%u,read:%u} state=%u flags={405:%u,408:%u} objectVtable=%08X objectCallback=%08X owner=%08X stream={%08X,ctx:%08X,vtable:%08X,method0:%08X} secondary={%08X,vtable:%08X,method0:%08X} callbackScope={match:%u,target:%08X} metadata={%08X,%08X,%08X}",
+    LOGF("[addon][vehicle-resource-complete] phase=before hit=%u self=%08X path=%s pathReadable=%u mode={%u,read:%u} state=%u flags={405:%u,408:%u} objectVtable=%08X objectCallback=%08X owner=%08X stream={%08X,ctx:%08X,vtable:%08X,method0:%08X} secondary={%08X,vtable:%08X,method0:%08X} callbackScope={match:%u,target:%08X} secondaryScope={match:%u,target:%08X} metadata={%08X,%08X,%08X}",
          hit, static_cast<uint32_t>(object), pathBefore,
          static_cast<unsigned>(pathBeforeReadable),
          static_cast<unsigned>(modeBefore), static_cast<unsigned>(modeBeforeRead),
@@ -5446,6 +5557,8 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
          secondaryStream, secondaryVtable, secondaryMethod0,
          static_cast<unsigned>(callbackScopeMatch),
          static_cast<uint32_t>(callbackTarget),
+         static_cast<unsigned>(secondaryScopeMatch),
+         static_cast<uint32_t>(secondaryCallbackTarget),
          resourceObject, resourceOffset, resourceIndex);
 
     uintptr_t previousTargetCallback = 0;
@@ -5454,7 +5567,17 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
             g_addonTestResourceCallback.exchange(
                 static_cast<uintptr_t>(stream), std::memory_order_relaxed);
     }
+    uintptr_t previousSecondaryStream = 0;
+    if (secondaryScopeMatch) {
+        previousSecondaryStream =
+            g_addonTestSecondaryStream.exchange(
+                static_cast<uintptr_t>(secondaryStream), std::memory_order_relaxed);
+    }
     const int result = g_vehicleResourceCompletion(self, edx);
+    if (secondaryScopeMatch) {
+        g_addonTestSecondaryStream.store(previousSecondaryStream,
+                                         std::memory_order_relaxed);
+    }
     if (callbackScopeMatch) {
         g_addonTestResourceCallback.store(previousTargetCallback,
                                           std::memory_order_relaxed);
@@ -6514,6 +6637,30 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
         LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
     }
+    const lm_address_t secondaryStreamCallbackTarget =
+        static_cast<lm_address_t>(module.base + kVehicleSecondaryStreamCallbackRva);
+    if (LM_SigScan(kVehicleSecondaryStreamCallbackSignature,
+                   secondaryStreamCallbackTarget, 64) ==
+        secondaryStreamCallbackTarget) {
+        lm_address_t secondaryStreamCallbackTrampoline = 0;
+        if (LM_HookCode(secondaryStreamCallbackTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleSecondaryStreamCallback),
+                        &secondaryStreamCallbackTrampoline)) {
+            g_vehicleSecondaryStreamCallback =
+                reinterpret_cast<VehicleSecondaryStreamCallbackFn>(
+                    secondaryStreamCallbackTrampoline);
+            LOGF("[addon] vehicle secondary-stream-callback probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(secondaryStreamCallbackTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(secondaryStreamCallbackTrampoline)));
+        } else {
+            LOGF("[addon] vehicle secondary-stream-callback probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(secondaryStreamCallbackTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle secondary-stream-callback probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(secondaryStreamCallbackTarget)));
+    }
+
     const lm_address_t vehicleResourceCallbackTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceCallbackRva);
     if (LM_SigScan(kVehicleResourceCallbackSignature,
