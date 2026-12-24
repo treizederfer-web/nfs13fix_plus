@@ -6,6 +6,7 @@
 #include <libmem/libmem.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -194,10 +195,36 @@ DWORD WINAPI InstallThread(LPVOID)
         if (FindGameModule(&module)) {
             const uintptr_t target =
                 static_cast<uintptr_t>(module.base) + kInsertRva;
-            if (LM_SigScan(kInsertSignature, static_cast<lm_address_t>(target), 64) !=
-                static_cast<lm_address_t>(target)) {
-                LOGF("[addon][vehicle-command-insert] signature mismatch at %p",
-                     reinterpret_cast<void*>(target));
+            const lm_address_t scanResult =
+                LM_SigScan(kInsertSignature, static_cast<lm_address_t>(target), 64);
+
+            uint8_t actual[16]{};
+            char actualText[16 * 3]{};
+            if (ReadableRange(target, sizeof(actual))) {
+                std::memcpy(actual, reinterpret_cast<const void*>(target), sizeof(actual));
+                std::snprintf(actualText, sizeof(actualText),
+                    "%02X %02X %02X %02X %02X %02X %02X %02X "
+                    "%02X %02X %02X %02X %02X %02X %02X %02X",
+                    actual[0], actual[1], actual[2], actual[3],
+                    actual[4], actual[5], actual[6], actual[7],
+                    actual[8], actual[9], actual[10], actual[11],
+                    actual[12], actual[13], actual[14], actual[15]);
+            } else {
+                std::strcpy(actualText, "<unreadable>");
+            }
+
+            if (scanResult != static_cast<lm_address_t>(target)) {
+                MEMORY_BASIC_INFORMATION mbi{};
+                const bool queried =
+                    VirtualQuery(reinterpret_cast<const void*>(target), &mbi, sizeof(mbi)) != 0;
+                LOGF("[addon][vehicle-command-insert] signature mismatch moduleBase=%p target=%p scanResult=%p expected=\"%s\" actual=\"%s\" memoryState=%08X protect=%08X allocationBase=%p",
+                     reinterpret_cast<void*>(module.base),
+                     reinterpret_cast<void*>(target),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(scanResult)),
+                     kInsertSignature, actualText,
+                     queried ? mbi.State : 0,
+                     queried ? mbi.Protect : 0,
+                     queried ? mbi.AllocationBase : nullptr);
                 return 0;
             }
 
