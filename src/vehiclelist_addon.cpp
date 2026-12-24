@@ -1502,7 +1502,7 @@ const char kVehicleResourceBundleParseSignature[] =
 // IDA EA 0x6D17F0 -> PE RVA 0x006D27F0.
 constexpr uintptr_t kVehicleResourceRecordInsertRva = 0x006D27F0;
 const char kVehicleResourceRecordInsertSignature[] =
-    "80 7C 24 20 00 53 55 8B 6C 24 1C 8B D9 8B 8B 40 01 00 00 56 57";
+    "80 7C 24 10 00 53 55 8B 6C 24 14 8B D9 8B 8B 40 01 00 00 56 57";
 
 // Post-parse resource allocation/handle resolver called by sub_6D2460.
 // IDA EA 0x6D1230 -> PE RVA 0x006D2230.
