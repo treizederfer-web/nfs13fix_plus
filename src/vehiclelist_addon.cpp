@@ -3108,6 +3108,80 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     return result;
 }
 
+// Minimal arming hook used by ResourceDescriptorLookupTrace. Unlike the full
+// ADDON diagnostics wrapper, this performs only the path/header checks needed to
+// identify the test bundle and does not snapshot or log the surrounding queues.
+char __fastcall HookedVehicleResourceCommandEnqueueDescriptorTrace(
+    void* self, void* edx, int queueId, void* descriptor)
+{
+    if (!g_vehicleResourceCommandEnqueue)
+        return 0;
+
+    if (queueId == 3 && descriptor) {
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        const uintptr_t command = reinterpret_cast<uintptr_t>(descriptor);
+        uint32_t commandType = 0;
+        uint32_t commandMarker = 0;
+        if (ReadU32(command, commandType) && ReadU32(command + 4, commandMarker) &&
+            commandType == 10 && commandMarker == 0xFFFFFFFE) {
+            uint8_t mode = 0;
+            ReadU8(object + 0x354, mode);
+            char path[160]{};
+            bool pathReadable = false;
+            CopyVehicleResourcePath(object, static_cast<char>(mode), path, pathReadable);
+            if (pathReadable && std::strstr(path, "VEH_2000000001_")) {
+                uint32_t manager = 0;
+                if (ReadU32(object + 0x48, manager) && manager) {
+                    // Arm before enqueue publishes the command; queue 3 may be
+                    // serviced immediately on another thread.
+                    g_vehicleResourceQueue3TraceManager.store(
+                        static_cast<uintptr_t>(manager), std::memory_order_relaxed);
+                    g_vehicleResourceQueue3TraceRemaining.store(128, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
+    return g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
+}
+
+// Minimal queue-3 wrapper: scope the descriptor lookup trace to a bounded
+// number of calls for the manager armed by the matching ADDON command.
+void __fastcall HookedVehicleResourceQueue3DescriptorTrace(void* self, void*)
+{
+    if (!g_vehicleResourceQueue3Consume)
+        return;
+
+    uint32_t managerValue = 0;
+    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x48, managerValue);
+    const uintptr_t manager = static_cast<uintptr_t>(managerValue);
+    const uintptr_t targetManager =
+        g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
+
+    uint32_t remaining = g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed);
+    bool traceThisCall = false;
+    while (manager && manager == targetManager && remaining != 0) {
+        if (g_vehicleResourceQueue3TraceRemaining.compare_exchange_weak(
+                remaining, remaining - 1, std::memory_order_relaxed)) {
+            traceThisCall = true;
+            break;
+        }
+    }
+
+    if (!traceThisCall) {
+        g_vehicleResourceQueue3Consume(self);
+        return;
+    }
+
+    const bool previousTrace = g_traceAddonResourceDescriptorLookup;
+    const uintptr_t previousManager = g_traceAddonResourceDescriptorManager;
+    g_traceAddonResourceDescriptorLookup = true;
+    g_traceAddonResourceDescriptorManager = manager;
+    g_vehicleResourceQueue3Consume(self);
+    g_traceAddonResourceDescriptorManager = previousManager;
+    g_traceAddonResourceDescriptorLookup = previousTrace;
+}
+
 char __fastcall HookedVehicleResourceCommandEnqueue(
     void* self, void* edx, int queueId, void* descriptor)
 {
@@ -5413,9 +5487,80 @@ char __fastcall HookedVehicleListLoader(void* self, void* edx)
     return result;
 }
 
+void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
+{
+    const lm_address_t commandEnqueueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceCommandEnqueueRva);
+    if (LM_SigScan(kVehicleResourceCommandEnqueueSignature, commandEnqueueTarget, 64) ==
+        commandEnqueueTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(commandEnqueueTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceCommandEnqueueDescriptorTrace),
+                        &trampoline)) {
+            g_vehicleResourceCommandEnqueue =
+                reinterpret_cast<VehicleResourceCommandEnqueueFn>(trampoline);
+            LOGF("[addon] lightweight resource-descriptor trace arming hook installed target=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(commandEnqueueTarget)));
+        } else {
+            LOGF("[addon] lightweight resource-descriptor trace arming hook failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(commandEnqueueTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight resource-descriptor trace arming signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(commandEnqueueTarget)));
+    }
+
+    const lm_address_t queue3ConsumeTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueue3ConsumeRva);
+    if (LM_SigScan(kVehicleResourceQueue3ConsumeSignature, queue3ConsumeTarget, 64) ==
+        queue3ConsumeTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(queue3ConsumeTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceQueue3DescriptorTrace),
+                        &trampoline)) {
+            g_vehicleResourceQueue3Consume =
+                reinterpret_cast<VehicleResourceQueue3ConsumeFn>(trampoline);
+            LOGF("[addon] lightweight resource-descriptor queue-3 trace hook installed target=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(queue3ConsumeTarget)));
+        } else {
+            LOGF("[addon] lightweight resource-descriptor queue-3 trace hook failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(queue3ConsumeTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight resource-descriptor queue-3 signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(queue3ConsumeTarget)));
+    }
+
+    const lm_address_t descriptorLookupTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceDescriptorLookupRva);
+    if (LM_SigScan(kVehicleResourceDescriptorLookupSignature, descriptorLookupTarget, 64) ==
+        descriptorLookupTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(descriptorLookupTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceDescriptorLookup),
+                        &trampoline)) {
+            g_vehicleResourceDescriptorLookup =
+                reinterpret_cast<VehicleResourceDescriptorLookupFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-descriptor-lookup trace installed target=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-descriptor-lookup trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-descriptor-lookup signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+    }
+}
+
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
-    const bool enableDiagnostics = reinterpret_cast<uintptr_t>(parameter) != 0;
+    const uintptr_t options = reinterpret_cast<uintptr_t>(parameter);
+    const bool enableDiagnostics = (options & 0x1) != 0;
+    const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -5472,9 +5617,11 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         }
         g_vehicleListLoader =
             reinterpret_cast<VehicleListLoaderFn>(coreVehicleListLoaderTrampoline);
-        LOGF("[addon] VehicleList loader core hook installed target=%p trampoline=%p; diagnostic probes disabled",
+        LOGF("[addon] VehicleList loader core hook installed target=%p trampoline=%p; broad diagnostic probes disabled",
              reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
              reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
+        if (enableDescriptorLookupTrace)
+            InstallVehicleResourceDescriptorLookupTraceHooks(module);
         return 0;
     }
 
@@ -6422,11 +6569,13 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 }
 } // namespace
 
-void Init(bool enableDiagnostics)
+void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace)
 {
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
-    LPVOID parameter = reinterpret_cast<LPVOID>(
-        static_cast<uintptr_t>(enableDiagnostics ? 1 : 0));
+    const uintptr_t options =
+        (enableDiagnostics ? 0x1u : 0u) |
+        (enableDescriptorLookupTrace ? 0x2u : 0u);
+    LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
     else
