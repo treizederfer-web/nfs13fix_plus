@@ -47,6 +47,8 @@ const char kDefaults[] =
     "VehicleContextTrace=0\r\n"
     "; install only the filtered resource descriptor-key lookup trace (requires Log=1)\r\n"
     "ResourceDescriptorLookupTrace=0\r\n"
+    "; low-noise ADDON load timing profiler (keeps required resource fallback hooks; requires Log=1)\r\n"
+    "AddonLoadPerformanceTrace=0\r\n"
     "\r\n"
     "; trace RolloutManager availability masks (requires Log=1)\r\n"
     "RolloutTrace=0\r\n";
@@ -123,6 +125,7 @@ const Settings& Load(HMODULE self)
     g_settings.addonDiagnostics = get("AddonDiagnostics", 0) != 0;
     g_settings.resourceDescriptorLookupTrace = get("ResourceDescriptorLookupTrace", 0) != 0;
     g_settings.vehicleContextTrace = get("VehicleContextTrace", 0) != 0;
+    g_settings.addonLoadPerformanceTrace = get("AddonLoadPerformanceTrace", 0) != 0;
     g_settings.rolloutTrace = get("RolloutTrace", 0) != 0;
     return g_settings;
 }
