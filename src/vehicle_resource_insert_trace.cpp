@@ -105,7 +105,9 @@ void LogPhase(const char* phase, uintptr_t descriptor, uint32_t encoded,
         return;
 
     uint32_t index = 0;
-    const bool indexRead = ReadU32(descriptor + 0x18, index);
+    const bool indexRead = phase[0] == 'a'
+        ? (index = result, result != 0xFFFFFFFFu)
+        : ReadU32(descriptor + 0x18, index);
     const Snapshot s = Capture(descriptor, indexRead ? index : 0);
 
     LOGF("[addon][vehicle-command-insert] phase=%s caller=%08X descriptor=%08X index=%u indexRead=%u encoded=%08X op=%u fieldA=%u fieldB=%u payload=%08X result=%u root=%08X count=%u scratch=%08X tableA=%08X tableB=%08X capacityA=%u capacityB=%u slotA=%08X slotB=%08X readMask=%03X",
@@ -152,11 +154,18 @@ extern "C" __declspec(naked) void HookInsert()
         popad
         popfd
 
+    wait_for_trampoline:
         mov eax, dword ptr [g_original]
         test eax, eax
-        jz wait_for_trampoline
+        jz wait_pause
         call eax
+        jmp after_original
 
+    wait_pause:
+        pause
+        jmp wait_for_trampoline
+
+    after_original:
         pushfd
         pushad
         mov eax, [esp + 4]       // saved ESI: descriptor
@@ -175,9 +184,6 @@ extern "C" __declspec(naked) void HookInsert()
         popfd
         ret
 
-    wait_for_trampoline:
-        pause
-        jmp wait_for_trampoline
     }
 }
 
