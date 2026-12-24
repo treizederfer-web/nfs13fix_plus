@@ -7525,12 +7525,14 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 }
 } // namespace
 
-void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace)
+void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
+          bool enableVehicleContextTrace)
 {
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
     const uintptr_t options =
         (enableDiagnostics ? 0x1u : 0u) |
-        (enableDescriptorLookupTrace ? 0x2u : 0u);
+        (enableDescriptorLookupTrace ? 0x2u : 0u) |
+        (enableVehicleContextTrace ? 0x4u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
