@@ -5138,11 +5138,10 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
         uint32_t slotPairObject = 0;
         uint32_t slotPairOffset = 0;
         uint8_t slotPairRead = 0;
-        uint32_t node4 = 0;
-        uint32_t node8 = 0;
-        uint32_t nodeC = 0;
-        uint32_t node10 = 0;
-        uint32_t node14 = 0;
+        uint32_t workNodeAddresses[4]{};
+        uint32_t workNodeValues[4][8]{};
+        uint8_t workNodeReadMasks[4]{};
+        uint32_t workNodeCountRead = 0;
     };
     auto readSnapshot = [object]() {
         Snapshot value{};
@@ -5170,13 +5169,23 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
                 ReadU32(slotPairAddress + 4, value.slotPairOffset));
         }
 
-        if (value.list64) {
-            const uintptr_t node = static_cast<uintptr_t>(value.list64);
-            ReadU32(node + 0x04, value.node4);
-            ReadU32(node + 0x08, value.node8);
-            ReadU32(node + 0x0C, value.nodeC);
-            ReadU32(node + 0x10, value.node10);
-            ReadU32(node + 0x14, value.node14);
+        // sub_6DA450 drains the work list rooted at work+0x10. Each
+        // sub_6D9EF0 node is 0x30 bytes; +0x28 links to the next node.
+        // Capture the first four task nodes, not object+0x64 (a separate list).
+        static constexpr uintptr_t kWorkNodeOffsets[8] = {
+            0x00, 0x10, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C
+        };
+        uintptr_t node = static_cast<uintptr_t>(value.workHead);
+        for (uint32_t i = 0; i < 4 && node; ++i) {
+            value.workNodeAddresses[i] = static_cast<uint32_t>(node);
+            for (uint32_t field = 0; field < 8; ++field) {
+                if (ReadU32(node + kWorkNodeOffsets[field],
+                            value.workNodeValues[i][field])) {
+                    value.workNodeReadMasks[i] |= static_cast<uint8_t>(1u << field);
+                }
+            }
+            ++value.workNodeCountRead;
+            node = static_cast<uintptr_t>(value.workNodeValues[i][6]);
         }
         return value;
     };
@@ -5187,7 +5196,7 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
     g_vehicleSecondaryStreamCallback(self, descriptor, descriptorSize, owner, slot);
     const Snapshot after = readSnapshot();
 
-    LOGF("[addon][vehicle-secondary-stream-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} state14={%u,%u} state60={%u,%u} list64={%08X,%08X} list6C={%08X,%08X} list70={%08X,%08X} flag7C={%u,%u} work={state:%u->%u,completed:%u->%u,head:%08X->%08X,array:%08X->%08X,aux:%08X->%08X,count:%u->%u} slotPair={%08X,{%08X,%08X},%u}->{%08X,{%08X,%08X},%u} firstNode={%08X,%08X,%08X,%08X,%08X}->{%08X,%08X,%08X,%08X,%08X}",
+    LOGF("[addon][vehicle-secondary-stream-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} state14={%u,%u} state60={%u,%u} list64={%08X,%08X} list6C={%08X,%08X} list70={%08X,%08X} flag7C={%u,%u} work={state:%u->%u,completed:%u->%u,head:%08X->%08X,array:%08X->%08X,aux:%08X->%08X,count:%u->%u,nodesRead:%u->%u} slotPair={%08X,{%08X,%08X},%u}->{%08X,{%08X,%08X},%u}",
          hit, self, descriptor, descriptorSize, owner, slot,
          wordsReadMask, words[0], words[1], words[2], words[3],
          words[4], words[5], words[6], words[7],
@@ -5201,12 +5210,28 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
          before.workArray, after.workArray,
          before.workAux, after.workAux,
          before.workCount, after.workCount,
+         before.workNodeCountRead, after.workNodeCountRead,
          before.slotPairAddress, before.slotPairObject, before.slotPairOffset,
          static_cast<unsigned>(before.slotPairRead),
          after.slotPairAddress, after.slotPairObject, after.slotPairOffset,
-         static_cast<unsigned>(after.slotPairRead),
-         before.node4, before.node8, before.nodeC, before.node10, before.node14,
-         after.node4, after.node8, after.nodeC, after.node10, after.node14);
+         static_cast<unsigned>(after.slotPairRead));
+
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (!before.workNodeAddresses[i] && !after.workNodeAddresses[i])
+            continue;
+        LOGF("[addon][vehicle-secondary-work-node] hit=%u index=%u before={node:%08X,read:%02X,fields:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}} after={node:%08X,read:%02X,fields:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}}",
+             hit, i,
+             before.workNodeAddresses[i], before.workNodeReadMasks[i],
+             before.workNodeValues[i][0], before.workNodeValues[i][1],
+             before.workNodeValues[i][2], before.workNodeValues[i][3],
+             before.workNodeValues[i][4], before.workNodeValues[i][5],
+             before.workNodeValues[i][6], before.workNodeValues[i][7],
+             after.workNodeAddresses[i], after.workNodeReadMasks[i],
+             after.workNodeValues[i][0], after.workNodeValues[i][1],
+             after.workNodeValues[i][2], after.workNodeValues[i][3],
+             after.workNodeValues[i][4], after.workNodeValues[i][5],
+             after.workNodeValues[i][6], after.workNodeValues[i][7]);
+    }
 }
 
 char __fastcall HookedVehicleResourceRequestQueueDequeue(
