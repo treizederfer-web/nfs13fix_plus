@@ -7659,6 +7659,56 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
         }
 
+        // Trace the next catalogue stage: resolving the ADDON's manufacturer row.
+        // These wrappers only observe lookups for the reserved test manufacturer.
+        const lm_address_t coreManufacturerFindByIdTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerFindByIdRva);
+        if (LM_SigScan(kManufacturerFindByIdSignature,
+                       coreManufacturerFindByIdTarget, 64) ==
+            coreManufacturerFindByIdTarget) {
+            lm_address_t coreManufacturerFindByIdTrampoline = 0;
+            if (LM_HookCode(coreManufacturerFindByIdTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerFindById),
+                            &coreManufacturerFindByIdTrampoline)) {
+                g_manufacturerFindById =
+                    reinterpret_cast<ManufacturerFindByIdFn>(
+                        coreManufacturerFindByIdTrampoline);
+                LOGF("[addon] ManufacturerList FindById lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerList FindById lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerList FindById lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)));
+        }
+
+        const lm_address_t coreManufacturerFindIndexByIdTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerFindIndexByIdRva);
+        if (LM_SigScan(kManufacturerFindIndexByIdSignature,
+                       coreManufacturerFindIndexByIdTarget, 64) ==
+            coreManufacturerFindIndexByIdTarget) {
+            lm_address_t coreManufacturerFindIndexByIdTrampoline = 0;
+            if (LM_HookCode(coreManufacturerFindIndexByIdTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerFindIndexById),
+                            &coreManufacturerFindIndexByIdTrampoline)) {
+                g_manufacturerFindIndexById =
+                    reinterpret_cast<ManufacturerFindIndexByIdFn>(
+                        coreManufacturerFindIndexByIdTrampoline);
+                LOGF("[addon] ManufacturerList FindIndexById lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerList FindIndexById lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerList FindIndexById lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
+        }
+
         lm_address_t coreVehicleListLoaderTrampoline = 0;
         if (!LM_HookCode(target,
                          reinterpret_cast<lm_address_t>(&HookedVehicleListLoader),
