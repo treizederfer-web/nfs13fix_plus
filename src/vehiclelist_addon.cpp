@@ -1424,6 +1424,12 @@ constexpr uintptr_t kVehicleResourceCallbackRva = 0x006D7640;
 const char kVehicleResourceCallbackSignature[] =
     "8B 54 24 04 55 56 8B F1 8B 4C 24 18 8B 46 18 8B 04 88 8B 48 38";
 
+// Trace the request-preparation helper that derives this+0x355 from this+0x234.
+ // IDA EA 0x6DB200 maps to PE RVA 0x006DC200.
+constexpr uintptr_t kVehicleResourcePrepareRva = 0x006DC200;
+const char kVehicleResourcePrepareSignature[] =
+    "81 EC 10 01 00 00 56 57 8B F1";
+
 // Passive trace of sub_6DC1F0. IDA EA 0x6DC1F0 maps to PE RVA 0x006DD1F0.
 constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
@@ -2617,6 +2623,10 @@ using VehicleResourceCallbackFn =
 VehicleResourceCallbackFn g_vehicleResourceCallback = nullptr;
 std::atomic<uintptr_t> g_addonTestResourceCallback{0};
 std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
+
+using VehicleResourcePrepareFn = int (__thiscall*)(void* self, char mode, uint32_t* outRequest);
+VehicleResourcePrepareFn g_vehicleResourcePrepare = nullptr;
+std::atomic<uint32_t> g_vehicleResourcePrepareHits{0};
 
 using VehicleResourceStateMachineFn = uint32_t (__fastcall*)(void* self, void* edx);
 VehicleResourceStateMachineFn g_vehicleResourceStateMachine = nullptr;
@@ -4963,6 +4973,74 @@ void __fastcall HookedVehicleResourceCallback(
          static_cast<unsigned>(indexAfterRead));
 }
 
+int __fastcall HookedVehicleResourcePrepare(
+    void* self, void*, char mode, uint32_t* outRequest)
+{
+    if (!g_vehicleResourcePrepare)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    char pathBefore[160]{};
+    char pathAfter[160]{};
+    bool pathBeforeReadable = false;
+    bool pathAfterReadable = false;
+    CopyVehicleResourcePath(object, mode, pathBefore, pathBeforeReadable);
+
+    uint32_t sourceFlagsBefore = 0;
+    uint32_t requestPtrBefore = 0;
+    uint8_t derivedFlagBefore = 0;
+    const bool sourceFlagsBeforeRead = ReadU32(object + 0x234, sourceFlagsBefore);
+    const bool requestPtrBeforeRead = ReadU32(object + 0x22C, requestPtrBefore);
+    const bool derivedFlagBeforeRead = ReadU8(object + 0x355, derivedFlagBefore);
+
+    uint32_t outBefore = 0;
+    const bool outBeforeRead = outRequest &&
+        ReadU32(reinterpret_cast<uintptr_t>(outRequest), outBefore);
+
+    const int result = g_vehicleResourcePrepare(self, mode, outRequest);
+
+    CopyVehicleResourcePath(object, mode, pathAfter, pathAfterReadable);
+    uint32_t sourceFlagsAfter = 0;
+    uint32_t requestPtrAfter = 0;
+    uint8_t derivedFlagAfter = 0;
+    const bool sourceFlagsAfterRead = ReadU32(object + 0x234, sourceFlagsAfter);
+    const bool requestPtrAfterRead = ReadU32(object + 0x22C, requestPtrAfter);
+    const bool derivedFlagAfterRead = ReadU8(object + 0x355, derivedFlagAfter);
+    uint32_t outAfter = 0;
+    const bool outAfterRead = outRequest &&
+        ReadU32(reinterpret_cast<uintptr_t>(outRequest), outAfter);
+
+    const bool targetPath =
+        std::strstr(pathBefore, "VEH_2000000001_") != nullptr ||
+        std::strstr(pathAfter, "VEH_2000000001_") != nullptr;
+    if (!targetPath)
+        return result;
+
+    const uint32_t hit =
+        g_vehicleResourcePrepareHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        LOGF("[addon][vehicle-resource-prepare] hit=%u self=%p mode=%u path=%s pathReadable={%u,%u} sourceFlags={%08X,%08X} sourceFlagsRead={%u,%u} requestPtr={%08X,%08X} requestPtrRead={%u,%u} derived355={%u,%u} derivedRead={%u,%u} out={%08X,%08X} outRead={%u,%u} result=%d",
+             hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
+             pathAfter[0] ? pathAfter : pathBefore,
+             static_cast<unsigned>(pathBeforeReadable),
+             static_cast<unsigned>(pathAfterReadable),
+             sourceFlagsBefore, sourceFlagsAfter,
+             static_cast<unsigned>(sourceFlagsBeforeRead),
+             static_cast<unsigned>(sourceFlagsAfterRead),
+             requestPtrBefore, requestPtrAfter,
+             static_cast<unsigned>(requestPtrBeforeRead),
+             static_cast<unsigned>(requestPtrAfterRead),
+             static_cast<unsigned>(derivedFlagBefore),
+             static_cast<unsigned>(derivedFlagAfter),
+             static_cast<unsigned>(derivedFlagBeforeRead),
+             static_cast<unsigned>(derivedFlagAfterRead),
+             outBefore, outAfter,
+             static_cast<unsigned>(outBeforeRead),
+             static_cast<unsigned>(outAfterRead), result);
+    }
+    return result;
+}
+
 char __fastcall HookedVehicleResourceRecordResolve(
     void* self, void* edx, int resourceRecord, int* component,
     int arg4, void* fallbackManager, int arg6, int arg7, int arg8)
@@ -5794,6 +5872,28 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-descriptor-lookup signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+    }
+
+    // Trace the producer of this+0x355 first. It derives that byte from
+    // this+0x234 (bit 0x40 when mode==0) before the state-machine branches.
+    const lm_address_t prepareTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourcePrepareRva);
+    if (LM_SigScan(kVehicleResourcePrepareSignature, prepareTarget, 64) == prepareTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(prepareTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourcePrepare),
+                        &trampoline)) {
+            g_vehicleResourcePrepare = reinterpret_cast<VehicleResourcePrepareFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-prepare trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(prepareTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-prepare trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(prepareTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-prepare signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(prepareTarget)));
     }
 
     // Install the component resolver before the state-machine wrapper so its
