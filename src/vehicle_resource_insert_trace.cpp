@@ -20,7 +20,7 @@ constexpr uintptr_t kTargetCallerRva = 0x006D7B82; // return after sub_AD7AA0's 
 const char kInsertSignature[] =
     "8B 46 18 8B 56 20 57 8B 3E 50 FF 76 18 6A FF 50 56 E8";
 
-uintptr_t g_original = 0;
+volatile LONG g_original = 0;
 
 bool ReadableRange(uintptr_t address, size_t size)
 {
@@ -205,10 +205,10 @@ DWORD WINAPI InstallThread(LPVOID)
             if (LM_HookCode(static_cast<lm_address_t>(target),
                             reinterpret_cast<lm_address_t>(&HookInsert),
                             &trampoline) && trampoline) {
-                g_original = static_cast<uintptr_t>(trampoline);
+                InterlockedExchange(&g_original, static_cast<LONG>(trampoline));
                 LOGF("[addon] vehicle-command-insert trace installed target=%p trampoline=%p caller=%p",
                      reinterpret_cast<void*>(target),
-                     reinterpret_cast<void*>(g_original),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(g_original)),
                      reinterpret_cast<void*>(module.base + kTargetCallerRva));
                 return 0;
             }
