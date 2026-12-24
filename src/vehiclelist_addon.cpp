@@ -1365,6 +1365,14 @@ constexpr uintptr_t kManufacturerCatalogBuildRva = 0x00306C90;
 const char kManufacturerCatalogBuildSignature[] =
     "83 EC 2C 53 55 56 57 8B F9 8B 4F";
 
+// Dirty-flag wrappers which conditionally trigger the manufacturer catalogue build.
+constexpr uintptr_t kManufacturerCatalogRefreshARva = 0x003080A0; // IDA sub_3070A0
+const char kManufacturerCatalogRefreshASignature[] =
+    "56 8B F1 80 7E ? ? 74 ? 8B 46 ? 8B 88 ? ? ? ? 8B 51 ?";
+constexpr uintptr_t kManufacturerCatalogRefreshBRva = 0x003085E0; // IDA sub_3075E0
+const char kManufacturerCatalogRefreshBSignature[] =
+    "56 8B F1 80 7E ? ? 74 ? 8B 46 ? 8B 88 ? ? ? ? 8B 51 ?";
+
 constexpr uintptr_t kVehicleFindIndexByIdRva = 0x0002E110; // runtime VA 0x0042E110
 const char kVehicleFindIndexByIdSignature[] =
     "51 8B 81 00 01 00 00 8B 14 C1 53 56 8B B1 04 01 00 00 57 8B B9 08 21 00 00 8D 1C C1 8B 42 28 8B 53 04 03 FE 6B FF 70 03 7C 10 0C";
@@ -1655,6 +1663,12 @@ std::atomic<uint32_t> g_testManufacturerIndexHits{0};
 using ManufacturerCatalogBuildFn = int (__fastcall*)(void* self, void* edx);
 ManufacturerCatalogBuildFn g_manufacturerCatalogBuild = nullptr;
 std::atomic<uint32_t> g_manufacturerCatalogBuildHits{0};
+
+using ManufacturerCatalogRefreshFn = void (__fastcall*)(void* self, void* edx);
+ManufacturerCatalogRefreshFn g_manufacturerCatalogRefreshA = nullptr;
+ManufacturerCatalogRefreshFn g_manufacturerCatalogRefreshB = nullptr;
+std::atomic<uint32_t> g_manufacturerCatalogRefreshAHits{0};
+std::atomic<uint32_t> g_manufacturerCatalogRefreshBHits{0};
 using VehicleFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t vehicleId);
 VehicleFindIndexByIdFn g_vehicleFindIndexById = nullptr;
 using VehicleFindEntryByIdFn = void* (__thiscall*)(void* self, uint32_t vehicleId);
@@ -1797,12 +1811,10 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
     if (!g_manufacturerCatalogBuild)
         return 0;
 
-    uint32_t context40Before = 0;
-    uint32_t contextA4Before = 0;
+    uint32_t contextIndex = 0;
     uint8_t dirtyBefore = 0;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    ReadU32(object + 0x28, context40Before);
-    ReadU32(object + 0xA4, contextA4Before);
+    ReadU32(object + 0x28, contextIndex);
     ReadU8(object + 0x20, dirtyBefore);
 
     const int result = g_manufacturerCatalogBuild(self, edx);
@@ -1812,12 +1824,60 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerCatalogBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-catalog-build] hit=%u self=%p context40=%u contextA4=%u dirty={before:%u,after:%u} result=%d",
-             hit, self, context40Before, contextA4Before,
+        LOGF("[addon][manufacturer-catalog-build] hit=%u self=%p contextIndex=%u dirty={before:%u,after:%u} result=%d",
+             hit, self, contextIndex,
              static_cast<unsigned>(dirtyBefore),
              static_cast<unsigned>(dirtyAfter), result);
     }
     return result;
+}
+
+void HookedManufacturerCatalogRefreshA(void* self, void* edx)
+{
+    if (!g_manufacturerCatalogRefreshA)
+        return;
+
+    uint32_t contextIndex = 0;
+    uint8_t dirtyBefore = 0;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    ReadU32(object + 0x28, contextIndex);
+    ReadU8(object + 0x20, dirtyBefore);
+    g_manufacturerCatalogRefreshA(self, edx);
+    uint8_t dirtyAfter = 0;
+    ReadU8(object + 0x20, dirtyAfter);
+
+    const uint32_t hit =
+        g_manufacturerCatalogRefreshAHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-catalog-refresh-A] hit=%u self=%p contextIndex=%u dirty={before:%u,after:%u}",
+             hit, self, contextIndex,
+             static_cast<unsigned>(dirtyBefore),
+             static_cast<unsigned>(dirtyAfter));
+    }
+}
+
+void HookedManufacturerCatalogRefreshB(void* self, void* edx)
+{
+    if (!g_manufacturerCatalogRefreshB)
+        return;
+
+    uint32_t contextIndex = 0;
+    uint8_t dirtyBefore = 0;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    ReadU32(object + 0x28, contextIndex);
+    ReadU8(object + 0x20, dirtyBefore);
+    g_manufacturerCatalogRefreshB(self, edx);
+    uint8_t dirtyAfter = 0;
+    ReadU8(object + 0x20, dirtyAfter);
+
+    const uint32_t hit =
+        g_manufacturerCatalogRefreshBHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-catalog-refresh-B] hit=%u self=%p contextIndex=%u dirty={before:%u,after:%u}",
+             hit, self, contextIndex,
+             static_cast<unsigned>(dirtyBefore),
+             static_cast<unsigned>(dirtyAfter));
+    }
 }
 
 bool ResolveVehicleEntryForLookup(uintptr_t list, int32_t index,
@@ -7760,6 +7820,52 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerList FindIndexById lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
+        }
+
+        const lm_address_t coreManufacturerCatalogRefreshATarget =
+            static_cast<lm_address_t>(module.base + kManufacturerCatalogRefreshARva);
+        if (LM_SigScan(kManufacturerCatalogRefreshASignature,
+                       coreManufacturerCatalogRefreshATarget, 64) ==
+            coreManufacturerCatalogRefreshATarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(coreManufacturerCatalogRefreshATarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerCatalogRefreshA),
+                            &trampoline)) {
+                g_manufacturerCatalogRefreshA =
+                    reinterpret_cast<ManufacturerCatalogRefreshFn>(trampoline);
+                LOGF("[addon] Solo manufacturer-catalogue refresh-A gate trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshATarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] Solo manufacturer-catalogue refresh-A gate trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshATarget)));
+            }
+        } else {
+            LOGF("[addon] Solo manufacturer-catalogue refresh-A signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshATarget)));
+        }
+
+        const lm_address_t coreManufacturerCatalogRefreshBTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerCatalogRefreshBRva);
+        if (LM_SigScan(kManufacturerCatalogRefreshBSignature,
+                       coreManufacturerCatalogRefreshBTarget, 64) ==
+            coreManufacturerCatalogRefreshBTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(coreManufacturerCatalogRefreshBTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerCatalogRefreshB),
+                            &trampoline)) {
+                g_manufacturerCatalogRefreshB =
+                    reinterpret_cast<ManufacturerCatalogRefreshFn>(trampoline);
+                LOGF("[addon] Solo manufacturer-catalogue refresh-B gate trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshBTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] Solo manufacturer-catalogue refresh-B gate trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshBTarget)));
+            }
+        } else {
+            LOGF("[addon] Solo manufacturer-catalogue refresh-B signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogRefreshBTarget)));
         }
 
         const lm_address_t coreManufacturerCatalogBuildTarget =
