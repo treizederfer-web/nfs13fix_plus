@@ -6987,6 +6987,61 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
     }
 }
 
+
+void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
+{
+    // Keep only the targeted ADDON work-event instrumentation enabled in the
+    // lightweight path. The broader queue/event probes remain diagnostics-only.
+    const lm_address_t vehicleResourceRingAEnqueueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRingAEnqueueRva);
+    if (LM_SigScan(kVehicleResourceRingAEnqueueSignature,
+                   vehicleResourceRingAEnqueueTarget, 64) ==
+        vehicleResourceRingAEnqueueTarget) {
+        lm_address_t vehicleResourceRingAEnqueueTrampoline = 0;
+        if (LM_HookCode(vehicleResourceRingAEnqueueTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRingAEnqueue),
+                        &vehicleResourceRingAEnqueueTrampoline)) {
+            g_vehicleResourceRingAEnqueue =
+                reinterpret_cast<VehicleResourceRingAEnqueueFn>(
+                    vehicleResourceRingAEnqueueTrampoline);
+            LOGF("[addon] vehicle resource ring-A enqueue probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource ring-A enqueue probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource ring-A enqueue signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
+    }
+
+    const lm_address_t vehicleResourceQueue2ConsumeTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2ConsumeRva);
+    if (LM_SigScan(kVehicleResourceQueue2ConsumeSignature,
+                   vehicleResourceQueue2ConsumeTarget, 64) ==
+        vehicleResourceQueue2ConsumeTarget) {
+        lm_address_t vehicleResourceQueue2ConsumeTrampoline = 0;
+        if (LM_HookCode(vehicleResourceQueue2ConsumeTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2Consume),
+                        &vehicleResourceQueue2ConsumeTrampoline)) {
+            g_vehicleResourceQueue2Consume =
+                reinterpret_cast<VehicleResourceQueue2ConsumeFn>(
+                    vehicleResourceQueue2ConsumeTrampoline);
+            LOGF("[addon] vehicle resource-queue2-consume probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-queue2-consume probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-queue2-consume probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
+    }
+
+}
+
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
     const uintptr_t options = reinterpret_cast<uintptr_t>(parameter);
@@ -7056,6 +7111,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
+        InstallVehicleResourceQueue2TraceHooks(module);
         return 0;
     }
 
@@ -7281,6 +7337,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     }
 
     InstallVehicleContextTraceHooks(module);
+    InstallVehicleResourceQueue2TraceHooks(module);
 
     const lm_address_t vehicleResourceManagerFinalizeTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceManagerFinalizeRva);
@@ -7425,30 +7482,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     }
 
 
-    const lm_address_t vehicleResourceRingAEnqueueTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceRingAEnqueueRva);
-    if (LM_SigScan(kVehicleResourceRingAEnqueueSignature,
-                   vehicleResourceRingAEnqueueTarget, 64) ==
-        vehicleResourceRingAEnqueueTarget) {
-        lm_address_t vehicleResourceRingAEnqueueTrampoline = 0;
-        if (LM_HookCode(vehicleResourceRingAEnqueueTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRingAEnqueue),
-                        &vehicleResourceRingAEnqueueTrampoline)) {
-            g_vehicleResourceRingAEnqueue =
-                reinterpret_cast<VehicleResourceRingAEnqueueFn>(
-                    vehicleResourceRingAEnqueueTrampoline);
-            LOGF("[addon] vehicle resource ring-A enqueue probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource ring-A enqueue probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource ring-A enqueue signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
-    }
-
     const lm_address_t vehicleResourceQueuePumpTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceQueuePumpRva);
     if (LM_SigScan(kVehicleResourceQueuePumpSignature,
@@ -7471,30 +7504,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] vehicle resource-queue-pump signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueuePumpTarget)));
-    }
-
-    const lm_address_t vehicleResourceQueue2ConsumeTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2ConsumeRva);
-    if (LM_SigScan(kVehicleResourceQueue2ConsumeSignature,
-                   vehicleResourceQueue2ConsumeTarget, 64) ==
-        vehicleResourceQueue2ConsumeTarget) {
-        lm_address_t vehicleResourceQueue2ConsumeTrampoline = 0;
-        if (LM_HookCode(vehicleResourceQueue2ConsumeTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2Consume),
-                        &vehicleResourceQueue2ConsumeTrampoline)) {
-            g_vehicleResourceQueue2Consume =
-                reinterpret_cast<VehicleResourceQueue2ConsumeFn>(
-                    vehicleResourceQueue2ConsumeTrampoline);
-            LOGF("[addon] vehicle resource-queue2-consume probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-queue2-consume probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-queue2-consume probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
     }
 
     const lm_address_t vehicleResourceQueue3ConsumeTarget =
