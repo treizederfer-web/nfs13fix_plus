@@ -5134,6 +5134,10 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
         uint32_t workArray = 0;
         uint32_t workAux = 0;
         uint32_t workCount = 0;
+        uint32_t slotPairAddress = 0;
+        uint32_t slotPairObject = 0;
+        uint32_t slotPairOffset = 0;
+        uint8_t slotPairRead = 0;
         uint32_t node4 = 0;
         uint32_t node8 = 0;
         uint32_t nodeC = 0;
@@ -5157,6 +5161,15 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
         ReadU32(work + 0x1C, value.workAux);
         ReadU32(work + 0x20, value.workCount);
 
+        const uintptr_t slotPairAddress =
+            g_addonTestPairAddress.load(std::memory_order_relaxed);
+        value.slotPairAddress = static_cast<uint32_t>(slotPairAddress);
+        if (slotPairAddress) {
+            value.slotPairRead = static_cast<uint8_t>(
+                ReadU32(slotPairAddress, value.slotPairObject) &&
+                ReadU32(slotPairAddress + 4, value.slotPairOffset));
+        }
+
         if (value.list64) {
             const uintptr_t node = static_cast<uintptr_t>(value.list64);
             ReadU32(node + 0x04, value.node4);
@@ -5174,7 +5187,7 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
     g_vehicleSecondaryStreamCallback(self, descriptor, descriptorSize, owner, slot);
     const Snapshot after = readSnapshot();
 
-    LOGF("[addon][vehicle-secondary-stream-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} state14={%u,%u} state60={%u,%u} list64={%08X,%08X} list6C={%08X,%08X} list70={%08X,%08X} flag7C={%u,%u} work={state:%u->%u,completed:%u->%u,head:%08X->%08X,array:%08X->%08X,aux:%08X->%08X,count:%u->%u} firstNode={%08X,%08X,%08X,%08X,%08X}->{%08X,%08X,%08X,%08X,%08X}",
+    LOGF("[addon][vehicle-secondary-stream-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} state14={%u,%u} state60={%u,%u} list64={%08X,%08X} list6C={%08X,%08X} list70={%08X,%08X} flag7C={%u,%u} work={state:%u->%u,completed:%u->%u,head:%08X->%08X,array:%08X->%08X,aux:%08X->%08X,count:%u->%u} slotPair={%08X,{%08X,%08X},%u}->{%08X,{%08X,%08X},%u} firstNode={%08X,%08X,%08X,%08X,%08X}->{%08X,%08X,%08X,%08X,%08X}",
          hit, self, descriptor, descriptorSize, owner, slot,
          wordsReadMask, words[0], words[1], words[2], words[3],
          words[4], words[5], words[6], words[7],
@@ -5188,6 +5201,10 @@ void __fastcall HookedVehicleSecondaryStreamCallback(
          before.workArray, after.workArray,
          before.workAux, after.workAux,
          before.workCount, after.workCount,
+         before.slotPairAddress, before.slotPairObject, before.slotPairOffset,
+         static_cast<unsigned>(before.slotPairRead),
+         after.slotPairAddress, after.slotPairObject, after.slotPairOffset,
+         static_cast<unsigned>(after.slotPairRead),
          before.node4, before.node8, before.nodeC, before.node10, before.node14,
          after.node4, after.node8, after.nodeC, after.node10, after.node14);
 }
