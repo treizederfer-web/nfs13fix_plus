@@ -1424,8 +1424,15 @@ constexpr uintptr_t kVehicleResourceCallbackRva = 0x006D7640;
 const char kVehicleResourceCallbackSignature[] =
     "8B 54 24 04 55 56 8B F1 8B 4C 24 18 8B 46 18 8B 04 88 8B 48 38";
 
+// Trace the request queue consumer sub_6DEB20, which copies the selected
+ // 0xE8-byte request into the active resource object. IDA EA 0x6DEB20 ->
+ // PE RVA 0x006DFB20.
+constexpr uintptr_t kVehicleResourceRequestQueueDequeueRva = 0x006DFB20;
+const char kVehicleResourceRequestQueueDequeueSignature[] =
+    "51 53 8B D9 83 7B ?? ?? 75 ?? 32 C0 5B 59 C2 04 00 56 57 8D 44 24 ?? 50 E8 ?? ?? ?? ?? 8B 44 24 ?? 8B 7C 24 ?? 8B F0 69 F6 E8 00 00 00";
+
 // Passive trace of the 0xE8-byte request queue producer sub_6DEAE0.
- // The matching consumer sub_6DEB20 copies the same 0xE8-byte item.
+// The matching consumer sub_6DEB20 copies the same 0xE8-byte item.
  // Request path is at +0x08; request flags consumed as this+0x234 are at +0xDC.
  // IDA EA 0x6DEAE0 maps to PE RVA 0x006DFAE0.
 constexpr uintptr_t kVehicleResourceRequestQueueEnqueueRva = 0x006DFAE0;
@@ -2631,6 +2638,12 @@ using VehicleResourceCallbackFn =
 VehicleResourceCallbackFn g_vehicleResourceCallback = nullptr;
 std::atomic<uintptr_t> g_addonTestResourceCallback{0};
 std::atomic<uint32_t> g_vehicleResourceCallbackHits{0};
+
+using VehicleResourceRequestQueueDequeueFn =
+    char (__thiscall*)(void* self, void* outRequest);
+VehicleResourceRequestQueueDequeueFn g_vehicleResourceRequestQueueDequeue = nullptr;
+std::atomic<uint32_t> g_vehicleResourceRequestQueueDequeueAddonHits{0};
+std::atomic<uint32_t> g_vehicleResourceRequestQueueDequeueNativeHits{0};
 
 using VehicleResourceRequestQueueEnqueueFn =
     char (__thiscall*)(void* self, const void* request, int priority);
@@ -4987,6 +5000,70 @@ void __fastcall HookedVehicleResourceCallback(
          static_cast<unsigned>(indexAfterRead));
 }
 
+char __fastcall HookedVehicleResourceRequestQueueDequeue(
+    void* self, void*, void* outRequest)
+{
+    if (!g_vehicleResourceRequestQueueDequeue)
+        return 0;
+
+    uint32_t queueCapacity = 0;
+    uint32_t queueCountBefore = 0;
+    uint32_t queueData = 0;
+    const uintptr_t queueAddress = reinterpret_cast<uintptr_t>(self);
+    const bool queueCapacityRead = ReadU32(queueAddress, queueCapacity);
+    const bool queueCountBeforeRead = ReadU32(queueAddress + 4, queueCountBefore);
+    const bool queueDataRead = ReadU32(queueAddress + 0x14, queueData);
+
+    const char result =
+        g_vehicleResourceRequestQueueDequeue(self, outRequest);
+
+    const uintptr_t requestAddress = reinterpret_cast<uintptr_t>(outRequest);
+    const bool requestReadable = result && requestAddress &&
+        requestAddress <= std::numeric_limits<uintptr_t>::max() - 0xE8 &&
+        ReadableRange(requestAddress, 0xE8);
+    char path[160]{};
+    uint32_t requestFlags = 0;
+    bool requestFlagsRead = false;
+    if (requestReadable) {
+        for (size_t i = 0; i + 1 < sizeof(path); ++i) {
+            uint8_t value = 0;
+            if (!ReadU8(requestAddress + 0x08 + i, value))
+                break;
+            path[i] = static_cast<char>(value);
+            if (!value)
+                break;
+        }
+        requestFlagsRead = ReadU32(requestAddress + 0xDC, requestFlags);
+    }
+
+    const bool vehiclePath =
+        std::strstr(path, "VEHICLES\\VEH_") != nullptr;
+    const bool addonPath =
+        std::strstr(path, "VEH_2000000001_") != nullptr;
+    if (vehiclePath) {
+        const uint32_t hit = addonPath
+            ? g_vehicleResourceRequestQueueDequeueAddonHits.fetch_add(
+                  1, std::memory_order_relaxed) + 1
+            : g_vehicleResourceRequestQueueDequeueNativeHits.fetch_add(
+                  1, std::memory_order_relaxed) + 1;
+        if (hit <= 32) {
+            LOGF("[addon][vehicle-resource-request-dequeue] kind=%s hit=%u queue=%p output=%p path=%s requestReadable=%u flagsDC=%08X flagsRead=%u mask20=%u mask40=%u queue={capacity:%u,countBefore:%u,data:%08X} queueReads={%u,%u,%u} result=%u",
+                 addonPath ? "addon" : "native", hit, self, outRequest, path,
+                 static_cast<unsigned>(requestReadable), requestFlags,
+                 static_cast<unsigned>(requestFlagsRead),
+                 static_cast<unsigned>((requestFlags & 0x20u) != 0),
+                 static_cast<unsigned>((requestFlags & 0x40u) != 0),
+                 queueCapacity, queueCountBefore, queueData,
+                 static_cast<unsigned>(queueCapacityRead),
+                 static_cast<unsigned>(queueCountBeforeRead),
+                 static_cast<unsigned>(queueDataRead),
+                 static_cast<unsigned>(static_cast<uint8_t>(result)));
+        }
+    }
+
+    return result;
+}
+
 char __fastcall HookedVehicleResourceRequestQueueEnqueue(
     void* self, void*, const void* request, int priority)
 {
@@ -5956,6 +6033,32 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-descriptor-lookup signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+    }
+
+    // Trace the selected request at dequeue time. This function is known
+    // to run on the active ADDON path (state 2 -> 6), so this probe does not
+    // depend on identifying the insertion-side virtual method.
+    const lm_address_t requestQueueDequeueTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRequestQueueDequeueRva);
+    if (LM_SigScan(kVehicleResourceRequestQueueDequeueSignature,
+                   requestQueueDequeueTarget, 64) == requestQueueDequeueTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(requestQueueDequeueTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceRequestQueueDequeue),
+                        &trampoline)) {
+            g_vehicleResourceRequestQueueDequeue =
+                reinterpret_cast<VehicleResourceRequestQueueDequeueFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-request-dequeue trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueDequeueTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-request-dequeue trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueDequeueTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-request-dequeue signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueDequeueTarget)));
     }
 
     // Capture the incoming 0xE8 request before it is copied into the
