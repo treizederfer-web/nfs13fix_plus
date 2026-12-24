@@ -4355,10 +4355,24 @@ int __fastcall HookedVehicleResourceRecordInsert(
 
     const uint32_t hit =
         g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 512) {
-        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
-             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
-             static_cast<uint32_t>(context), recordIndex, mode, result,
+    uint32_t slotContextBase = 0;
+    const uintptr_t descriptorManager =
+        g_traceAddonResourceDescriptorManager;
+    const bool slotContextBaseRead = descriptorManager &&
+        ReadU32(descriptorManager + 4, slotContextBase);
+    const uintptr_t slot10Context = slotContextBaseRead
+        ? static_cast<uintptr_t>(slotContextBase) + 10u * 528u
+        : 0;
+    const bool targetSlot10 = slotContextBaseRead &&
+        context == slot10Context;
+    // Keep the original first 512 samples, then continue tracing only the
+    // slot-10 records that the unresolved generic queue-2 task will search.
+    if (hit <= 512 || targetSlot10) {
+        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X targetSlot10=%u slot10Context=%08X slotBaseRead=%u index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
+             hit, static_cast<uint32_t>(descriptorManager),
+             static_cast<uint32_t>(context), targetSlot10 ? 1u : 0u,
+             static_cast<uint32_t>(slot10Context),
+             slotContextBaseRead ? 1u : 0u, recordIndex, mode, result,
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input)),
              static_cast<unsigned>(inputReadable), resourceKey, resourceType,
              sourceDescriptor, sourceTail,
@@ -4448,6 +4462,20 @@ struct VehicleResourceQueue2EventSnapshot {
     uint32_t workObserver = 0;
     uint32_t workObserverVtable = 0;
     uint32_t workObserverMethod0 = 0;
+    uint32_t observerState14 = 0;
+    uint32_t observerState60 = 0;
+    uint32_t observerList64 = 0;
+    uint32_t observerList6C = 0;
+    uint32_t observerList70 = 0;
+    uint8_t observerFlag7C = 0;
+    uint32_t observerWorkState = 0;
+    uint32_t observerWorkCompleted = 0;
+    uint32_t observerWorkHead = 0;
+    uint32_t observerWorkArray = 0;
+    uint32_t observerWorkAux = 0;
+    uint32_t observerWorkCount = 0;
+    char descriptorPath[121]{};
+    bool descriptorPathReadable = false;
     bool readable = false;
 };
 
@@ -4510,7 +4538,28 @@ VehicleResourceQueue2Snapshot ReadVehicleResourceQueue2Snapshot(uintptr_t queueO
             ReadU32(message + 0x8C, e.workManager) &&
             ReadU32(message + 0x90, e.taskIndex);
         e.readable = headerRead && payloadRead;
-        if (!e.readable || !e.workManager)
+        if (!e.readable)
+            continue;
+
+        // Type-0 work items are built from a resource path: sub_6CF2A0
+        // copies its 120-byte descriptor string at message+8 and stores
+        // CRC32(path) at message+0x80. Preserve that path for the missing key.
+        if (e.resourceType == 0 &&
+            ReadableRange(message + 8, 120)) {
+            bool pathReadable = true;
+            for (size_t j = 0; j < 120; ++j) {
+                uint8_t ch = 0;
+                if (!ReadU8(message + 8 + j, ch)) {
+                    pathReadable = false;
+                    break;
+                }
+                e.descriptorPath[j] = static_cast<char>(ch);
+                if (!ch)
+                    break;
+            }
+            e.descriptorPathReadable = pathReadable;
+        }
+        if (!e.workManager)
             continue;
 
         const uintptr_t work = static_cast<uintptr_t>(e.workManager);
@@ -4554,13 +4603,14 @@ void LogVehicleResourceQueue2Snapshot(
          s.ringDataBase, s.ringDataSize, s.ringTail, s.eventsRead);
     for (uint32_t i = 0; i < s.eventsRead; ++i) {
         const VehicleResourceQueue2EventSnapshot& e = s.events[i];
-        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} callback={vtable:%08X,method:%08X,observer:%08X,observerVtable:%08X,observerMethod:%08X}",
+        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} callback={vtable:%08X,method:%08X,observer:%08X,observerVtable:%08X,observerMethod:%08X} descriptorPathReadable=%u descriptorPath=\"%s\"",
              phase, hit, i, e.message, e.size, e.type, e.marker,
              e.key, e.resourceType, e.slot, e.workManager, e.taskIndex,
              e.workState, e.workCompleted, e.workAux, e.workCount,
              e.workArray, e.taskNode, e.taskDestination,
              e.destination0, e.destination1, e.workVtable, e.workMethod0,
-             e.workObserver, e.workObserverVtable, e.workObserverMethod0);
+             e.workObserver, e.workObserverVtable, e.workObserverMethod0,
+             e.descriptorPathReadable ? 1u : 0u, e.descriptorPath);
     }
 }
 
@@ -4632,6 +4682,12 @@ void LogVehicleResourceQueue2Results(
         uint32_t state = 0, completed = 0, aux = 0, count = 0, array = 0;
         uint32_t node = 0, destination = 0, value0 = 0, value1 = 0;
         uint32_t observer = 0, vtable = 0, method0 = 0;
+        uint32_t observerState14 = 0, observerState60 = 0;
+        uint32_t observerList64 = 0, observerList6C = 0, observerList70 = 0;
+        uint8_t observerFlag7C = 0;
+        uint32_t observerWorkState = 0, observerWorkCompleted = 0;
+        uint32_t observerWorkHead = 0, observerWorkArray = 0;
+        uint32_t observerWorkAux = 0, observerWorkCount = 0;
         ReadU32(work + 0x04, state);
         ReadU32(work + 0x08, completed);
         ReadU32(work + 0x1C, aux);
@@ -4648,15 +4704,33 @@ void LogVehicleResourceQueue2Results(
             ReadU32(static_cast<uintptr_t>(destination), value0) &&
             ReadU32(static_cast<uintptr_t>(destination) + 4, value1);
         if (observer) {
-            ReadU32(static_cast<uintptr_t>(observer), vtable);
+            const uintptr_t observerObject = static_cast<uintptr_t>(observer);
+            ReadU32(observerObject, vtable);
             if (vtable)
                 ReadU32(static_cast<uintptr_t>(vtable), method0);
+            ReadU32(observerObject + 0x14, observerState14);
+            ReadU32(observerObject + 0x60, observerState60);
+            ReadU32(observerObject + 0x64, observerList64);
+            ReadU32(observerObject + 0x6C, observerList6C);
+            ReadU32(observerObject + 0x70, observerList70);
+            ReadU8(observerObject + 0x7C, observerFlag7C);
+            const uintptr_t observerWork = observerObject + 0x38;
+            ReadU32(observerWork + 0x04, observerWorkState);
+            ReadU32(observerWork + 0x08, observerWorkCompleted);
+            ReadU32(observerWork + 0x10, observerWorkHead);
+            ReadU32(observerWork + 0x18, observerWorkArray);
+            ReadU32(observerWork + 0x1C, observerWorkAux);
+            ReadU32(observerWork + 0x20, observerWorkCount);
         }
-        LOGF("[addon][vehicle-resource-queue2-result] hit=%u task=%u key=%08X type=%08X slot=%08X work=%08X workState=%u completed=%u aux=%u count=%u node={before:%08X,after:%08X} destination={before:%08X,after:%08X} valuesBefore={%08X,%08X} valuesAfter={%08X,%08X} valuesRead=%u observer={%08X,vtable:%08X,method:%08X}",
+        LOGF("[addon][vehicle-resource-queue2-result] hit=%u task=%u key=%08X type=%08X slot=%08X work=%08X workState=%u completed=%u aux=%u count=%u node={before:%08X,after:%08X} destination={before:%08X,after:%08X} valuesBefore={%08X,%08X} valuesAfter={%08X,%08X} valuesRead=%u observer={%08X,vtable:%08X,method:%08X,state14:%u,state60:%u,list64:%08X,list6C:%08X,list70:%08X,flag7C:%u,work:{state:%u,completed:%u,head:%08X,array:%08X,aux:%08X,count:%u}}",
              hit, e.taskIndex, e.key, e.resourceType, e.slot, e.workManager,
              state, completed, aux, count, e.taskNode, node,
              e.taskDestination, destination, e.destination0, e.destination1,
-             value0, value1, valuesRead ? 1u : 0u, observer, vtable, method0);
+             value0, value1, valuesRead ? 1u : 0u, observer, vtable, method0,
+             observerState14, observerState60, observerList64,
+             observerList6C, observerList70, static_cast<unsigned>(observerFlag7C),
+             observerWorkState, observerWorkCompleted, observerWorkHead,
+             observerWorkArray, observerWorkAux, observerWorkCount);
     }
 }
 
