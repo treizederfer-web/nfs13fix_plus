@@ -4121,14 +4121,13 @@ char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
             ReadU32(static_cast<uintptr_t>(bundle) + 0x0C, inputRecords);
         const bool slotIndexMapRead = ReadU32(object + 0x2F4, slotIndexMap);
 
-        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X slotIndexMap=%08X slotIndexMapRead=%u",
+        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={bundle:%u,groups:%u,entries:%u,inputRecords:%u,slotMap:%u} groupCount=%u entryCount=%u inputRecords=%08X slotIndexMap=%08X",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
              static_cast<unsigned>(bundleRead), static_cast<unsigned>(groupRead),
              static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
              static_cast<unsigned>(slotIndexMapRead), groupCount, entryCount,
-             inputRecords, slotIndexMap,
-             static_cast<unsigned>(slotIndexMapRead));
+             inputRecords, slotIndexMap);
     }
     return result;
 }
