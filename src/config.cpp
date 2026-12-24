@@ -41,6 +41,9 @@ const char kDefaults[] =
     "; write NFS13Fix.log\r\n"
     "Log=0\r\n"
     "\r\n"
+    "; install heavy ADDON reverse-engineering probes (requires Log=1)\r\n"
+    "AddonDiagnostics=0\r\n"
+    "\r\n"
     "; trace RolloutManager availability masks (requires Log=1)\r\n"
     "RolloutTrace=0\r\n";
 
@@ -113,6 +116,7 @@ const Settings& Load(HMODULE self)
     const char letter = static_cast<char>(toupper(static_cast<unsigned char>(preset[0])));
     g_settings.dlssPreset = letter >= 'J' && letter <= 'M' && !preset[1] ? letter - 'A' + 1 : 0;
     g_settings.log = get("Log", 0) != 0;
+    g_settings.addonDiagnostics = get("AddonDiagnostics", 0) != 0;
     g_settings.rolloutTrace = get("RolloutTrace", 0) != 0;
     return g_settings;
 }
