@@ -4307,7 +4307,17 @@ void __fastcall HookedVehicleResourceQueuePump(
             "before", hit, manager, targetManager, traceArmed,
             before, updateFlag, allowDrain);
 
+    // Queue 7's sub_6DB980 path calls sub_6D99D0, which can resolve
+    // bundle components outside the main sub_6DC1F0 state-machine hook.
+    // Reuse the existing thread-local resolver trace only while the targeted
+    // addon queue-7 completion is being pumped.
+    const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+    if (traceQueue7)
+        g_traceAddonResourceRecordResolve = true;
+
     g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+
+    g_traceAddonResourceRecordResolve = previousComponentTrace;
 
     if (traceQueue5) {
         LogVehicleResourceQueue5Snapshot("after-manager-pump", manager);
