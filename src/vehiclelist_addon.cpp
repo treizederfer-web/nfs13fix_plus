@@ -5051,6 +5051,46 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
     CopyVehicleResourcePath(object, static_cast<char>(modeBefore),
                             pathBefore, pathBeforeReadable);
 
+    // In the lightweight trace mode, keep unrelated resource objects on a
+    // minimal path: one path check and the original state-machine call. Only
+    // the target ADDON gets snapshots and component-resolution tracing.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        if (std::strstr(pathBefore, "VEH_2000000001_") == nullptr)
+            return g_vehicleResourceStateMachine(self, edx);
+
+        uint32_t stateBefore = 0;
+        uint32_t stateAfter = 0;
+        uint8_t flag355Before = 0;
+        uint8_t flag357Before = 0;
+        uint8_t flag355After = 0;
+        uint8_t flag357After = 0;
+        ReadU32(object + 0x120, stateBefore);
+        ReadU8(object + 0x355, flag355Before);
+        ReadU8(object + 0x357, flag357Before);
+
+        const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+        g_traceAddonResourceRecordResolve = true;
+        const uint32_t result = g_vehicleResourceStateMachine(self, edx);
+        g_traceAddonResourceRecordResolve = previousComponentTrace;
+
+        ReadU32(object + 0x120, stateAfter);
+        ReadU8(object + 0x355, flag355After);
+        ReadU8(object + 0x357, flag357After);
+
+        const uint32_t hit =
+            g_vehicleResourceStateMachineHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            LOGF("[addon][vehicle-resource-state] hit=%u probe=light self=%p path=%s pathReadable=%u mode=%u state={%u,%u} flags355={%02X,%02X} flags357={%02X,%02X} result=%u",
+                 hit, self, pathBefore,
+                 static_cast<unsigned>(pathBeforeReadable),
+                 static_cast<unsigned>(modeBefore),
+                 stateBefore, stateAfter,
+                 flag355Before, flag355After,
+                 flag357Before, flag357After, result);
+        }
+        return result;
+    }
+
     uint32_t stateBefore = 0;
     uint32_t streamBefore = 0;
     uint32_t streamAuxBefore = 0;
@@ -5754,6 +5794,52 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-descriptor-lookup signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(descriptorLookupTarget)));
+    }
+
+    // Install the component resolver before the state-machine wrapper so its
+    // trampoline is ready before the wrapper enables the thread-local filter.
+    const lm_address_t recordResolveTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRecordResolveRva);
+    if (LM_SigScan(kVehicleResourceRecordResolveSignature, recordResolveTarget, 64) ==
+        recordResolveTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(recordResolveTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRecordResolve),
+                        &trampoline)) {
+            g_vehicleResourceRecordResolve =
+                reinterpret_cast<VehicleResourceRecordResolveFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-component-resolve trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(recordResolveTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-component-resolve trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(recordResolveTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-component-resolve signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(recordResolveTarget)));
+    }
+
+    const lm_address_t stateMachineTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceStateMachineRva);
+    if (LM_SigScan(kVehicleResourceStateMachineSignature, stateMachineTarget, 64) ==
+        stateMachineTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(stateMachineTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceStateMachine),
+                        &trampoline)) {
+            g_vehicleResourceStateMachine =
+                reinterpret_cast<VehicleResourceStateMachineFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-state trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(stateMachineTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-state trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(stateMachineTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-state signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(stateMachineTarget)));
     }
 }
 
