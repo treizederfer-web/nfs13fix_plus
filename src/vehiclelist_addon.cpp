@@ -1424,7 +1424,7 @@ const char kVehicleResourceCallbackSignature[] =
 // IDA EA 0x6DA450 maps to PE RVA 0x006DB450.
 constexpr uintptr_t kVehicleSecondaryStreamCallbackRva = 0x006DB450;
 const char kVehicleSecondaryStreamCallbackSignature[] =
-    "56 8B F1 8B 46 60 83 C0 FE 83 F8 04 77 ??";
+    "56 8B F1 8B 46 60 83 C0 FE 83 F8 04 0F 87 ?? ?? ?? ??";
 
 // Trace the request queue consumer sub_6DEB20, which copies the selected
  // 0xE8-byte request into the active resource object. IDA EA 0x6DEB20 ->
