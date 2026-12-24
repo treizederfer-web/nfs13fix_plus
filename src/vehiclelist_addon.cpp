@@ -6572,6 +6572,51 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
         LOGF("[addon] vehicle load-scheduler probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleLoadSchedulerTarget)));
     }
+    const lm_address_t vehicleResourceDispatchTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceDispatchRva);
+    if (LM_SigScan(kVehicleResourceDispatchSignature, vehicleResourceDispatchTarget, 64) ==
+        vehicleResourceDispatchTarget) {
+        lm_address_t vehicleResourceDispatchTrampoline = 0;
+        if (LM_HookCode(vehicleResourceDispatchTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceDispatch),
+                        &vehicleResourceDispatchTrampoline)) {
+            g_vehicleResourceDispatch =
+                reinterpret_cast<VehicleResourceDispatchFn>(vehicleResourceDispatchTrampoline);
+            LOGF("[addon] vehicle resource-dispatch probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-dispatch probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-dispatch probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
+    }
+
+    const lm_address_t vehicleResourceCallbackTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceCallbackRva);
+    if (LM_SigScan(kVehicleResourceCallbackSignature,
+                   vehicleResourceCallbackTarget, 64) ==
+        vehicleResourceCallbackTarget) {
+        lm_address_t vehicleResourceCallbackTrampoline = 0;
+        if (LM_HookCode(vehicleResourceCallbackTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceCallback),
+                        &vehicleResourceCallbackTrampoline)) {
+            g_vehicleResourceCallback =
+                reinterpret_cast<VehicleResourceCallbackFn>(
+                    vehicleResourceCallbackTrampoline);
+            LOGF("[addon] vehicle resource-callback probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-callback probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-callback probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
+    }
 }
 
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
@@ -6913,52 +6958,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] vehicle resource-lookup probe signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceLookupTarget)));
-    }
-
-    const lm_address_t vehicleResourceDispatchTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceDispatchRva);
-    if (LM_SigScan(kVehicleResourceDispatchSignature, vehicleResourceDispatchTarget, 64) ==
-        vehicleResourceDispatchTarget) {
-        lm_address_t vehicleResourceDispatchTrampoline = 0;
-        if (LM_HookCode(vehicleResourceDispatchTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceDispatch),
-                        &vehicleResourceDispatchTrampoline)) {
-            g_vehicleResourceDispatch =
-                reinterpret_cast<VehicleResourceDispatchFn>(vehicleResourceDispatchTrampoline);
-            LOGF("[addon] vehicle resource-dispatch probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-dispatch probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-dispatch probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceDispatchTarget)));
-    }
-
-    const lm_address_t vehicleResourceCallbackTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceCallbackRva);
-    if (LM_SigScan(kVehicleResourceCallbackSignature,
-                   vehicleResourceCallbackTarget, 64) ==
-        vehicleResourceCallbackTarget) {
-        lm_address_t vehicleResourceCallbackTrampoline = 0;
-        if (LM_HookCode(vehicleResourceCallbackTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceCallback),
-                        &vehicleResourceCallbackTrampoline)) {
-            g_vehicleResourceCallback =
-                reinterpret_cast<VehicleResourceCallbackFn>(
-                    vehicleResourceCallbackTrampoline);
-            LOGF("[addon] vehicle resource-callback probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-callback probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-callback probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceCallbackTarget)));
     }
 
     const lm_address_t vehicleResourceStateMachineTarget =
