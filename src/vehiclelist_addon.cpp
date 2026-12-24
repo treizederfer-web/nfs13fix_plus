@@ -1493,6 +1493,13 @@ constexpr uintptr_t kVehicleResourceQueue2ConsumeRva = 0x006DB7A0;
 const char kVehicleResourceQueue2ConsumeSignature[] =
     "81 EC 9C 00 00 00 55 56 8B F1 8B 46 10 99 F7 7E 08 8B 46 04 57";
 
+// sub_61C640 computes the case-insensitive CRC32 used as a resource-name key.
+// IDA EA 0x61C640 maps to PE RVA 0x0061D640. Trace only the missing queue-2 key.
+// The short unique signature was generated from the current PC executable.
+constexpr uintptr_t kVehicleResourceNameHashRva = 0x0061D640;
+const char kVehicleResourceNameHashSignature[] =
+    "56 8B 74 24 ? 8A 0E 33 C0";
+
 // sub_6CFFD0 resolves an ADDON work-item's (key, resource type) against the
 // per-slot resource map before the queue-2 consumer publishes its type-24 reply.
 // IDA EA 0x6CFFD0 maps to PE RVA 0x006D0FD0.
@@ -2738,6 +2745,10 @@ std::atomic<uint32_t> g_vehicleResourceQueue2ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2EnqueueHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue2TraceManager{0};
+using VehicleResourceNameHashFn = uint32_t (__cdecl*)(const char* path);
+VehicleResourceNameHashFn g_vehicleResourceNameHash = nullptr;
+std::atomic<uint32_t> g_vehicleResourceNameHashHits{0};
+
 using VehicleResourceQueue2KeyLookupFn =
     int (__thiscall*)(void* self, uint32_t key, uint32_t resourceType,
                       uint32_t* outContext, char allowInactive,
@@ -4355,24 +4366,13 @@ int __fastcall HookedVehicleResourceRecordInsert(
 
     const uint32_t hit =
         g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint32_t slotContextBase = 0;
-    const uintptr_t descriptorManager =
-        g_traceAddonResourceDescriptorManager;
-    const bool slotContextBaseRead = descriptorManager &&
-        ReadU32(descriptorManager + 4, slotContextBase);
-    const uintptr_t slot10Context = slotContextBaseRead
-        ? static_cast<uintptr_t>(slotContextBase) + 10u * 528u
-        : 0;
-    const bool targetSlot10 = slotContextBaseRead &&
-        context == slot10Context;
-    // Keep the original first 512 samples, then continue tracing only the
-    // slot-10 records that the unresolved generic queue-2 task will search.
-    if (hit <= 512 || targetSlot10) {
-        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X targetSlot10=%u slot10Context=%08X slotBaseRead=%u index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
-             hit, static_cast<uint32_t>(descriptorManager),
-             static_cast<uint32_t>(context), targetSlot10 ? 1u : 0u,
-             static_cast<uint32_t>(slot10Context),
-             slotContextBaseRead ? 1u : 0u, recordIndex, mode, result,
+    // The first pass captured only 512 records overall. Keep those samples,
+    // but continue tracing every type-0 insertion: queue 2's remaining miss
+    // uses key 6D718E48 with resourceType 0 and slot 10.
+    if (hit <= 512 || resourceType == 0 || resourceKey == 0x6D718E48u) {
+        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             static_cast<uint32_t>(context), recordIndex, mode, result,
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input)),
              static_cast<unsigned>(inputReadable), resourceKey, resourceType,
              sourceDescriptor, sourceTail,
@@ -4462,20 +4462,6 @@ struct VehicleResourceQueue2EventSnapshot {
     uint32_t workObserver = 0;
     uint32_t workObserverVtable = 0;
     uint32_t workObserverMethod0 = 0;
-    uint32_t observerState14 = 0;
-    uint32_t observerState60 = 0;
-    uint32_t observerList64 = 0;
-    uint32_t observerList6C = 0;
-    uint32_t observerList70 = 0;
-    uint8_t observerFlag7C = 0;
-    uint32_t observerWorkState = 0;
-    uint32_t observerWorkCompleted = 0;
-    uint32_t observerWorkHead = 0;
-    uint32_t observerWorkArray = 0;
-    uint32_t observerWorkAux = 0;
-    uint32_t observerWorkCount = 0;
-    char descriptorPath[121]{};
-    bool descriptorPathReadable = false;
     bool readable = false;
 };
 
@@ -4541,24 +4527,6 @@ VehicleResourceQueue2Snapshot ReadVehicleResourceQueue2Snapshot(uintptr_t queueO
         if (!e.readable)
             continue;
 
-        // Type-0 work items are built from a resource path: sub_6CF2A0
-        // copies its 120-byte descriptor string at message+8 and stores
-        // CRC32(path) at message+0x80. Preserve that path for the missing key.
-        if (e.resourceType == 0 &&
-            ReadableRange(message + 8, 120)) {
-            bool pathReadable = true;
-            for (size_t j = 0; j < 120; ++j) {
-                uint8_t ch = 0;
-                if (!ReadU8(message + 8 + j, ch)) {
-                    pathReadable = false;
-                    break;
-                }
-                e.descriptorPath[j] = static_cast<char>(ch);
-                if (!ch)
-                    break;
-            }
-            e.descriptorPathReadable = pathReadable;
-        }
         if (!e.workManager)
             continue;
 
@@ -4603,17 +4571,47 @@ void LogVehicleResourceQueue2Snapshot(
          s.ringDataBase, s.ringDataSize, s.ringTail, s.eventsRead);
     for (uint32_t i = 0; i < s.eventsRead; ++i) {
         const VehicleResourceQueue2EventSnapshot& e = s.events[i];
-        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} callback={vtable:%08X,method:%08X,observer:%08X,observerVtable:%08X,observerMethod:%08X} descriptorPathReadable=%u descriptorPath=\"%s\"",
+        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} callback={vtable:%08X,method:%08X,observer:%08X,observerVtable:%08X,observerMethod:%08X} ",
              phase, hit, i, e.message, e.size, e.type, e.marker,
              e.key, e.resourceType, e.slot, e.workManager, e.taskIndex,
              e.workState, e.workCompleted, e.workAux, e.workCount,
              e.workArray, e.taskNode, e.taskDestination,
              e.destination0, e.destination1, e.workVtable, e.workMethod0,
-             e.workObserver, e.workObserverVtable, e.workObserverMethod0,
-             e.descriptorPathReadable ? 1u : 0u, e.descriptorPath);
+             e.workObserver, e.workObserverVtable, e.workObserverMethod0);
     }
 }
 
+
+uint32_t __cdecl HookedVehicleResourceNameHash(const char* path)
+{
+    if (!g_vehicleResourceNameHash)
+        return 0;
+
+    const uint32_t hash = g_vehicleResourceNameHash(path);
+    if (hash == 0x6D718E48u) {
+        char pathCopy[121]{};
+        bool pathReadable = path != nullptr;
+        if (pathReadable) {
+            const uintptr_t address = reinterpret_cast<uintptr_t>(path);
+            for (size_t i = 0; i + 1 < sizeof(pathCopy); ++i) {
+                uint8_t ch = 0;
+                if (!ReadU8(address + i, ch)) {
+                    pathReadable = false;
+                    break;
+                }
+                pathCopy[i] = static_cast<char>(ch);
+                if (!ch)
+                    break;
+            }
+            pathCopy[sizeof(pathCopy) - 1] = '\\0';
+        }
+        const uint32_t hit =
+            g_vehicleResourceNameHashHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        LOGF("[addon][vehicle-resource-name-hash] hit=%u hash=%08X pathReadable=%u path=\"%s\"",
+             hit, hash, pathReadable ? 1u : 0u, pathCopy);
+    }
+    return hash;
+}
 
 int __fastcall HookedVehicleResourceQueue2KeyLookup(
     void* self, void* edx, uint32_t key, uint32_t resourceType,
@@ -7227,6 +7225,30 @@ void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
     }
 
+
+    const lm_address_t vehicleResourceNameHashTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceNameHashRva);
+    if (LM_SigScan(kVehicleResourceNameHashSignature,
+                   vehicleResourceNameHashTarget, 64) ==
+        vehicleResourceNameHashTarget) {
+        lm_address_t vehicleResourceNameHashTrampoline = 0;
+        if (LM_HookCode(vehicleResourceNameHashTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceNameHash),
+                        &vehicleResourceNameHashTrampoline)) {
+            g_vehicleResourceNameHash =
+                reinterpret_cast<VehicleResourceNameHashFn>(
+                    vehicleResourceNameHashTrampoline);
+            LOGF("[addon] targeted resource-name CRC32 trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTrampoline)));
+        } else {
+            LOGF("[addon] targeted resource-name CRC32 trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)));
+        }
+    } else {
+        LOGF("[addon] targeted resource-name CRC32 signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)));
+    }
 
     const lm_address_t vehicleResourceQueue2KeyLookupTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceQueue2KeyLookupRva);
