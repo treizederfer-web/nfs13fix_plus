@@ -43,7 +43,7 @@ const char kDefaults[] =
     "\r\n"
     "; install broad ADDON reverse-engineering probes (requires Log=1)\r\n"
     "AddonDiagnostics=0\r\n"
-    "; trace vehicle request, scheduler success callback and context update only (requires Log=1)\r\n"
+    "; trace vehicle request, resource callbacks, scheduler success callback and context update only (requires Log=1)\r\n"
     "VehicleContextTrace=0\r\n"
     "; install only the filtered resource descriptor-key lookup trace (requires Log=1)\r\n"
     "ResourceDescriptorLookupTrace=0\r\n"
