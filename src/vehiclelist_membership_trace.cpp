@@ -203,14 +203,14 @@ int __cdecl HookCandidateSelector()
 {
     const CandidateSelectorFn original = WaitForOriginal();
     const uint32_t hit = g_hits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit > kMaxLoggedCalls)
+        return original();
+
     const Snapshot before = Capture();
     const int result = original();
-
-    if (hit <= kMaxLoggedCalls) {
-        LogSnapshot("before", hit, before, result);
-        const Snapshot after = Capture();
-        LogSnapshot("after ", hit, after, result);
-    }
+    LogSnapshot("before", hit, before, result);
+    const Snapshot after = Capture();
+    LogSnapshot("after ", hit, after, result);
     return result;
 }
 
