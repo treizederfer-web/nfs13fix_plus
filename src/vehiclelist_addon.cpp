@@ -1360,6 +1360,11 @@ constexpr uintptr_t kManufacturerFindIndexByIdRva = 0x0002ABF0; // IDA VA 0x0042
 const char kManufacturerFindIndexByIdSignature[] =
     "8B 51 04 33 C0 56 85 D2 7E 12 8B 09 8B 74 24 08 39 31 74 0B 40 83 C1 14 3B C2 7C F4 83 C8 FF 5E C2 04 00";
 
+// Solo manufacturer-group catalogue builder (IDA sub_305C90).
+constexpr uintptr_t kManufacturerCatalogBuildRva = 0x00306C90;
+const char kManufacturerCatalogBuildSignature[] =
+    "83 EC 2C 53 55 56 57 8B F9 8B 4F";
+
 constexpr uintptr_t kVehicleFindIndexByIdRva = 0x0002E110; // runtime VA 0x0042E110
 const char kVehicleFindIndexByIdSignature[] =
     "51 8B 81 00 01 00 00 8B 14 C1 53 56 8B B1 04 01 00 00 57 8B B9 08 21 00 00 8D 1C C1 8B 42 28 8B 53 04 03 FE 6B FF 70 03 7C 10 0C";
@@ -1646,6 +1651,10 @@ using ManufacturerFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t m
 ManufacturerFindIndexByIdFn g_manufacturerFindIndexById = nullptr;
 std::atomic<uint32_t> g_testManufacturerLookupHits{0};
 std::atomic<uint32_t> g_testManufacturerIndexHits{0};
+
+using ManufacturerCatalogBuildFn = int (__fastcall*)(void* self, void* edx);
+ManufacturerCatalogBuildFn g_manufacturerCatalogBuild = nullptr;
+std::atomic<uint32_t> g_manufacturerCatalogBuildHits{0};
 using VehicleFindIndexByIdFn = int32_t (__thiscall*)(void* self, uint32_t vehicleId);
 VehicleFindIndexByIdFn g_vehicleFindIndexById = nullptr;
 using VehicleFindEntryByIdFn = void* (__thiscall*)(void* self, uint32_t vehicleId);
@@ -1783,6 +1792,34 @@ int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
     return result;
 }
 
+int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
+{
+    if (!g_manufacturerCatalogBuild)
+        return 0;
+
+    uint32_t context40Before = 0;
+    uint32_t context41Before = 0;
+    uint8_t dirtyBefore = 0;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    ReadU32(object + 0x28, context40Before);
+    ReadU32(object + 0x2C, context41Before);
+    ReadU8(object + 0x20, dirtyBefore);
+
+    const int result = g_manufacturerCatalogBuild(self, edx);
+
+    uint8_t dirtyAfter = 0;
+    ReadU8(object + 0x20, dirtyAfter);
+    const uint32_t hit =
+        g_manufacturerCatalogBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        LOGF("[addon][manufacturer-catalog-build] hit=%u self=%p context40=%u context41=%u dirty={before:%u,after:%u} result=%d",
+             hit, self, context40Before, context41Before,
+             static_cast<unsigned>(dirtyBefore),
+             static_cast<unsigned>(dirtyAfter), result);
+    }
+    return result;
+}
+
 bool ResolveVehicleEntryForLookup(uintptr_t list, int32_t index,
                                   uintptr_t& entry, uint32_t& descriptorIndex,
                                   uint32_t& localIndex)
@@ -1893,8 +1930,24 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
     const bool addonVehicle = vehicleId == kAddonTestVehicleId;
     const bool diagnostics =
         g_enableDiagnostics.load(std::memory_order_relaxed);
-    if (addonVehicle && !diagnostics)
+    if (addonVehicle && !diagnostics) {
+        const BOOL originalResult = g_vehicleFilterContains(self, vehicleId);
+        const uint32_t hit =
+            g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            uint32_t array = 0, count = 0, object2C = 0;
+            const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
+            ReadU32(filter + 0x04, array);
+            ReadU32(filter + 0x0C, count);
+            ReadU32(filter + 0x2C, object2C);
+            const uintptr_t caller =
+                reinterpret_cast<uintptr_t>(_ReturnAddress());
+            LOGF("[addon][vehicle-filter] hit=%u source=lightweight filter=%p requested=%u original=%d forced=1 array=%08X count=%u object2C=%08X caller=%08X",
+                 hit, self, vehicleId, static_cast<int>(originalResult),
+                 array, count, object2C, static_cast<uint32_t>(caller));
+        }
         return TRUE;
+    }
 
     const BOOL result = g_vehicleFilterContains(self, vehicleId);
     if (addonVehicle) {
@@ -7707,6 +7760,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerList FindIndexById lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
+        }
+
+        const lm_address_t coreManufacturerCatalogBuildTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerCatalogBuildRva);
+        if (LM_SigScan(kManufacturerCatalogBuildSignature,
+                       coreManufacturerCatalogBuildTarget, 64) ==
+            coreManufacturerCatalogBuildTarget) {
+            lm_address_t coreManufacturerCatalogBuildTrampoline = 0;
+            if (LM_HookCode(coreManufacturerCatalogBuildTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerCatalogBuild),
+                            &coreManufacturerCatalogBuildTrampoline)) {
+                g_manufacturerCatalogBuild =
+                    reinterpret_cast<ManufacturerCatalogBuildFn>(
+                        coreManufacturerCatalogBuildTrampoline);
+                LOGF("[addon] Solo manufacturer-catalogue builder lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTrampoline)));
+            } else {
+                LOGF("[addon] Solo manufacturer-catalogue builder lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
+            }
+        } else {
+            LOGF("[addon] Solo manufacturer-catalogue builder lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
         }
 
         lm_address_t coreVehicleListLoaderTrampoline = 0;
