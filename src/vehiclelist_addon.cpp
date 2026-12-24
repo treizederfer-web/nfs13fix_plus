@@ -1464,6 +1464,13 @@ constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
 const char kVehicleResourceQueue3ConsumeSignature[] =
     "83 EC 50 56 8B F1 8B 86 28 01 00 00 83 F8 08 0F 87";
 
+// Read-only lookup used by sub_6DDB10 to map bundle component keys to
+// resource descriptors. The trace is enabled only while the targeted
+// ADDON's queue-3 consumer is executing.
+constexpr uintptr_t kVehicleResourceDescriptorLookupRva = 0x006CFDE0; // IDA 0x6CEDE0 + .text RVA
+const char kVehicleResourceDescriptorLookupSignature[] =
+    "8B 51 ?? 56 33 C0 57 85 D2 7E ?? 8B 71 ?? 8B 7C 24 ?? 8B CE 39 39 74 ?? 40 83 C1 08";
+
 // Trace the type-11 follow-up enqueued by sub_6DE170 through sub_6D6DF0.
 // IDA EA 0x6D6DF0 maps to PE RVA 0x006D7DF0.
 constexpr uintptr_t kVehicleResourceFollowupEnqueueRva = 0x006D7DF0;
@@ -2641,6 +2648,12 @@ VehicleResourceQueue3ConsumeFn g_vehicleResourceQueue3Consume = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueue3ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue3TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue3TraceManager{0};
+
+using VehicleResourceDescriptorLookupFn =
+    uint32_t (__thiscall*)(void* self, uint32_t key);
+VehicleResourceDescriptorLookupFn g_vehicleResourceDescriptorLookup = nullptr;
+std::atomic<uint32_t> g_vehicleResourceDescriptorLookupHits{0};
+__declspec(thread) bool g_traceAddonResourceDescriptorLookup = false;
 
 using VehicleResourceFollowupEnqueueFn =
     char (__fastcall*)(void* self, void* edx, void* descriptor, int size, int ownerTag);
@@ -3899,6 +3912,38 @@ void LogVehicleResourceQueue3ConsumeSnapshot(
          queue4.writeIndex, queue4.vtableMethod1);
 }
 
+uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
+    void* self, void* edx, uint32_t key)
+{
+    if (!g_vehicleResourceDescriptorLookup)
+        return 0;
+
+    if (!g_traceAddonResourceDescriptorLookup)
+        return g_vehicleResourceDescriptorLookup(self, key);
+
+    const uint32_t result = g_vehicleResourceDescriptorLookup(self, key);
+    const uint32_t hit =
+        g_vehicleResourceDescriptorLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 256) {
+        const uintptr_t table = reinterpret_cast<uintptr_t>(self);
+        uint32_t count = 0;
+        uint32_t pairs = 0;
+        uint32_t resultKey = 0;
+        const bool countRead = ReadU32(table + 4, count);
+        const bool pairsRead = ReadU32(table + 8, pairs);
+        const bool resultKeyRead =
+            result && ReadU32(static_cast<uintptr_t>(result) + 0x24, resultKey);
+        const uintptr_t caller =
+            reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][vehicle-resource-descriptor-lookup] hit=%u key=%08X result=%08X table={self:%08X,count:%u,pairs:%08X,reads:%u%u} resultKey={%08X,read:%u} caller=%08X",
+             hit, key, result, static_cast<uint32_t>(table), count, pairs,
+             static_cast<unsigned>(countRead), static_cast<unsigned>(pairsRead),
+             resultKey, static_cast<unsigned>(resultKeyRead),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
 {
     if (!g_vehicleResourceQueue3Consume)
@@ -3950,7 +3995,11 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
             progress118, words, queue3, queue4);
     }
 
+    const bool previousDescriptorLookupTrace =
+        g_traceAddonResourceDescriptorLookup;
+    g_traceAddonResourceDescriptorLookup = traceThisCall;
     g_vehicleResourceQueue3Consume(self);
+    g_traceAddonResourceDescriptorLookup = previousDescriptorLookupTrace;
 
     if (traceThisCall) {
         uint32_t state = 0;
@@ -5967,6 +6016,35 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] vehicle resource-queue3-consume signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue3ConsumeTarget)));
+    }
+
+    const lm_address_t vehicleResourceDescriptorLookupTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceDescriptorLookupRva);
+    if (LM_SigScan(kVehicleResourceDescriptorLookupSignature,
+                   vehicleResourceDescriptorLookupTarget, 64) ==
+        vehicleResourceDescriptorLookupTarget) {
+        lm_address_t vehicleResourceDescriptorLookupTrampoline = 0;
+        if (LM_HookCode(vehicleResourceDescriptorLookupTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceDescriptorLookup),
+                        &vehicleResourceDescriptorLookupTrampoline)) {
+            g_vehicleResourceDescriptorLookup =
+                reinterpret_cast<VehicleResourceDescriptorLookupFn>(
+                    vehicleResourceDescriptorLookupTrampoline);
+            LOGF("[addon] vehicle resource-descriptor-lookup trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(
+                     static_cast<uintptr_t>(vehicleResourceDescriptorLookupTarget)),
+                 reinterpret_cast<void*>(
+                     static_cast<uintptr_t>(vehicleResourceDescriptorLookupTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-descriptor-lookup trace installation failed at %p",
+                 reinterpret_cast<void*>(
+                     static_cast<uintptr_t>(vehicleResourceDescriptorLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-descriptor-lookup signature mismatch at %p",
+             reinterpret_cast<void*>(
+                 static_cast<uintptr_t>(vehicleResourceDescriptorLookupTarget)));
     }
 
     const lm_address_t vehicleResourceFollowupEnqueueTarget =
