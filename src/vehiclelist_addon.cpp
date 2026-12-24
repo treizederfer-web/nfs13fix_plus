@@ -1471,6 +1471,18 @@ constexpr uintptr_t kVehicleResourceDescriptorLookupRva = 0x006CFDE0; // IDA 0x6
 const char kVehicleResourceDescriptorLookupSignature[] =
     "8B 51 ?? 56 33 C0 57 85 D2 7E ?? 8B 71 ?? 8B 7C 24 ?? 8B CE 39 39 74 ?? 40 83 C1 08";
 
+// The bundle parser copies each successful descriptor lookup into record +0x38.
+// IDA EA 0x6DDB10 -> PE RVA 0x006DEB10.
+constexpr uintptr_t kVehicleResourceBundleParseRva = 0x006DEB10;
+const char kVehicleResourceBundleParseSignature[] =
+    "83 EC 54 53 55 56 8B F1";
+
+// Post-parse resource allocation/handle resolver called by sub_6D2460.
+// IDA EA 0x6D1230 -> PE RVA 0x006D2230.
+constexpr uintptr_t kVehicleResourceSlotResolveRva = 0x006D2230;
+const char kVehicleResourceSlotResolveSignature[] =
+    "83 EC 08 53 55 8B E9 33 DB";
+
 // Trace the type-11 follow-up enqueued by sub_6DE170 through sub_6D6DF0.
 // IDA EA 0x6D6DF0 maps to PE RVA 0x006D7DF0.
 constexpr uintptr_t kVehicleResourceFollowupEnqueueRva = 0x006D7DF0;
@@ -2655,6 +2667,16 @@ VehicleResourceDescriptorLookupFn g_vehicleResourceDescriptorLookup = nullptr;
 std::atomic<uint32_t> g_vehicleResourceDescriptorLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceDescriptorLookup = false;
 __declspec(thread) uintptr_t g_traceAddonResourceDescriptorManager = 0;
+
+using VehicleResourceBundleParseFn = char (__fastcall*)(void* self);
+VehicleResourceBundleParseFn g_vehicleResourceBundleParse = nullptr;
+std::atomic<uint32_t> g_vehicleResourceBundleParseHits{0};
+
+using VehicleResourceSlotResolveFn =
+    int (__thiscall*)(void* self, int inputList, int outputList,
+                      uint32_t count, char cleanup);
+VehicleResourceSlotResolveFn g_vehicleResourceSlotResolve = nullptr;
+std::atomic<uint32_t> g_vehicleResourceSlotResolveHits{0};
 
 using VehicleResourceFollowupEnqueueFn =
     char (__fastcall*)(void* self, void* edx, void* descriptor, int size, int ownerTag);
@@ -4018,6 +4040,142 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
              static_cast<unsigned>(countRead), static_cast<unsigned>(pairsRead),
              resultKey, static_cast<unsigned>(resultKeyRead),
              static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
+{
+    if (!g_vehicleResourceBundleParse)
+        return 0;
+
+    if (!g_traceAddonResourceDescriptorLookup)
+        return g_vehicleResourceBundleParse(self);
+
+    const char result = g_vehicleResourceBundleParse(self);
+    const uint32_t hit =
+        g_vehicleResourceBundleParseHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 8) {
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        uint32_t bundle = 0;
+        uint32_t groupCount = 0;
+        uint32_t entryCount = 0;
+        uint32_t inputRecords = 0;
+        uint32_t outputRecords = 0;
+        uint32_t indexMap = 0;
+        uint32_t activeFlags = 0;
+        uint16_t freeSlots = 0;
+        const bool bundleRead = ReadU32(object + 0x12C, bundle);
+        const bool inputRead = bundleRead && bundle &&
+            ReadU32(static_cast<uintptr_t>(bundle) + 8, groupCount);
+        const bool entryRead = bundleRead && bundle &&
+            ReadU32(static_cast<uintptr_t>(bundle) + 0x24, entryCount);
+        const bool inputRecordsRead = bundleRead && bundle &&
+            ReadU32(static_cast<uintptr_t>(bundle) + 0x0C, inputRecords);
+        const bool outputRecordsRead = ReadU32(object + 0x140, outputRecords);
+        const bool indexMapRead = ReadU32(object + 0x2F4, indexMap);
+        const bool activeFlagsRead = ReadU32(object + 0x148, activeFlags);
+        const bool freeSlotsRead = ReadU16(object + 0x16A, freeSlots);
+
+        uint32_t mappedRecords = 0;
+        uint32_t descriptorRecords = 0;
+        if (result && entryRead && entryCount <= 1024 &&
+            outputRecordsRead && outputRecords && indexMapRead && indexMap &&
+            activeFlagsRead && activeFlags) {
+            for (uint32_t i = 0; i < entryCount; ++i) {
+                uint16_t recordIndex = 0;
+                if (!ReadU16(static_cast<uintptr_t>(indexMap) + i * 2, recordIndex) ||
+                    recordIndex == 0xFFFF)
+                    continue;
+                if (recordIndex >= 4096)
+                    continue;
+                const uintptr_t record =
+                    static_cast<uintptr_t>(outputRecords) +
+                    static_cast<uintptr_t>(recordIndex) * 72;
+                uint32_t descriptor = 0;
+                uint8_t active = 0;
+                if (!ReadableRange(record, 0x3C) ||
+                    !ReadU32(record + 0x38, descriptor) ||
+                    !ReadU8(static_cast<uintptr_t>(activeFlags) + recordIndex, active))
+                    continue;
+                ++mappedRecords;
+                if (descriptor)
+                    ++descriptorRecords;
+
+                if (i < 6) {
+                    uint32_t field0 = 0, field1 = 0;
+                    uint32_t handle28 = 0, handle2C = 0;
+                    uint32_t handle30 = 0, handle34 = 0;
+                    ReadU32(record, field0);
+                    ReadU32(record + 4, field1);
+                    ReadU32(record + 0x28, handle28);
+                    ReadU32(record + 0x2C, handle2C);
+                    ReadU32(record + 0x30, handle30);
+                    ReadU32(record + 0x34, handle34);
+                    LOGF("[addon][vehicle-resource-bundle-record] parseHit=%u ordinal=%u recordIndex=%u active=%u fields={%08X,%08X} handles={%08X,%08X,%08X,%08X} descriptor38=%08X",
+                         hit, i, recordIndex, static_cast<unsigned>(active),
+                         field0, field1, handle28, handle2C, handle30, handle34,
+                         descriptor);
+                }
+            }
+        }
+
+        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X outputRecords=%08X indexMap=%08X activeFlags=%08X freeSlots={%u,read:%u} mappedRecords=%u descriptorRecords=%u",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
+             static_cast<unsigned>(bundleRead), static_cast<unsigned>(inputRead),
+             static_cast<unsigned>(entryRead), static_cast<unsigned>(outputRecordsRead),
+             groupCount, entryCount, inputRecords, outputRecords, indexMap,
+             activeFlags, freeSlots, static_cast<unsigned>(freeSlotsRead),
+             mappedRecords, descriptorRecords);
+    }
+    return result;
+}
+
+int __fastcall HookedVehicleResourceSlotResolve(
+    void* self, void*, int inputList, int outputList,
+    uint32_t count, char cleanup)
+{
+    if (!g_vehicleResourceSlotResolve)
+        return 0;
+
+    if (!g_traceAddonResourceDescriptorLookup)
+        return g_vehicleResourceSlotResolve(self, inputList, outputList, count, cleanup);
+
+    const int result =
+        g_vehicleResourceSlotResolve(self, inputList, outputList, count, cleanup);
+    const uint32_t hit =
+        g_vehicleResourceSlotResolveHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        const uintptr_t inputs = static_cast<uintptr_t>(static_cast<uint32_t>(inputList));
+        const uintptr_t outputs = static_cast<uintptr_t>(static_cast<uint32_t>(outputList));
+        uint32_t in0[3]{}, in1[3]{}, in2[3]{}, in3[3]{};
+        uint32_t out0 = 0, out1 = 0, out2 = 0, out3 = 0;
+        uint16_t out0Index = 0, out1Index = 0, out2Index = 0, out3Index = 0;
+        if (count > 0) {
+            ReadU32(inputs, in0[0]); ReadU32(inputs + 4, in0[1]); ReadU32(inputs + 8, in0[2]);
+            ReadU32(outputs, out0); ReadU16(outputs + 4, out0Index);
+        }
+        if (count > 1) {
+            ReadU32(inputs + 12, in1[0]); ReadU32(inputs + 16, in1[1]); ReadU32(inputs + 20, in1[2]);
+            ReadU32(outputs + 8, out1); ReadU16(outputs + 12, out1Index);
+        }
+        if (count > 2) {
+            ReadU32(inputs + 24, in2[0]); ReadU32(inputs + 28, in2[1]); ReadU32(inputs + 32, in2[2]);
+            ReadU32(outputs + 16, out2); ReadU16(outputs + 20, out2Index);
+        }
+        if (count > 3) {
+            ReadU32(inputs + 36, in3[0]); ReadU32(inputs + 40, in3[1]); ReadU32(inputs + 44, in3[2]);
+            ReadU32(outputs + 24, out3); ReadU16(outputs + 28, out3Index);
+        }
+        LOGF("[addon][vehicle-resource-slot-resolve] hit=%u manager=%08X self=%08X input=%08X output=%08X count=%u cleanup=%u result=%d requests={{%08X,%08X,%08X},{%08X,%08X,%08X},{%08X,%08X,%08X},{%08X,%08X,%08X}} outputs={{%08X,%04X},{%08X,%04X},{%08X,%04X},{%08X,%04X}}",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             static_cast<uint32_t>(inputs), static_cast<uint32_t>(outputs),
+             count, static_cast<unsigned>(static_cast<uint8_t>(cleanup)), result,
+             in0[0], in0[1], in0[2], in1[0], in1[1], in1[2],
+             in2[0], in2[1], in2[2], in3[0], in3[1], in3[2],
+             out0, out0Index, out1, out1Index, out2, out2Index, out3, out3Index);
     }
     return result;
 }
@@ -5531,6 +5689,48 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight resource-descriptor queue-3 signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(queue3ConsumeTarget)));
+    }
+
+    const lm_address_t bundleParseTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceBundleParseRva);
+    if (LM_SigScan(kVehicleResourceBundleParseSignature, bundleParseTarget, 64) ==
+        bundleParseTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(bundleParseTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceBundleParse),
+                        &trampoline)) {
+            g_vehicleResourceBundleParse =
+                reinterpret_cast<VehicleResourceBundleParseFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-bundle-parse trace installed target=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(bundleParseTarget)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-bundle-parse trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(bundleParseTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-bundle-parse signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(bundleParseTarget)));
+    }
+
+    const lm_address_t slotResolveTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceSlotResolveRva);
+    if (LM_SigScan(kVehicleResourceSlotResolveSignature, slotResolveTarget, 64) ==
+        slotResolveTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(slotResolveTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceSlotResolve),
+                        &trampoline)) {
+            g_vehicleResourceSlotResolve =
+                reinterpret_cast<VehicleResourceSlotResolveFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-slot-resolve trace installed target=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(slotResolveTarget)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-slot-resolve trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(slotResolveTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-slot-resolve signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(slotResolveTarget)));
     }
 
     const lm_address_t descriptorLookupTarget =
