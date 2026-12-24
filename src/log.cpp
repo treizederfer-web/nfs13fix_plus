@@ -9,6 +9,7 @@ namespace {
 
 char g_path[MAX_PATH];
 bool g_enabled = false;
+HANDLE g_file = INVALID_HANDLE_VALUE;
 SRWLOCK g_lock = SRWLOCK_INIT;
 
 } // namespace
@@ -20,6 +21,11 @@ void Init(HMODULE self, bool enabled)
     if (char* dot = strrchr(g_path, '.'))
         strcpy_s(dot, g_path + MAX_PATH - dot, ".log");
     DeleteFileA(g_path);
+    if (g_enabled) {
+        g_file = CreateFileA(g_path, FILE_APPEND_DATA,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
 }
 
 void Write(const char* fmt, ...)
@@ -36,14 +42,12 @@ void Write(const char* fmt, ...)
     if (n > static_cast<int>(sizeof(line)) - 2)
         n = sizeof(line) - 2;
     line[n++] = '\n';
-    // reopened per line so a crash keeps the tail; shared so it can be read live
+    // Keep one shared append handle: reopening the file for every trace line
+    // caused avoidable filesystem and handle-management overhead in hot hooks.
     AcquireSRWLockExclusive(&g_lock);
-    HANDLE h = CreateFileA(g_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        DWORD written;
-        WriteFile(h, line, static_cast<DWORD>(n), &written, nullptr);
-        CloseHandle(h);
+    if (g_file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(g_file, line, static_cast<DWORD>(n), &written, nullptr);
     }
     ReleaseSRWLockExclusive(&g_lock);
 }
