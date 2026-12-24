@@ -2698,6 +2698,10 @@ using VehicleResourceQueuePumpFn =
     void (__thiscall*)(void* self, int updateFlag, char allowDrain);
 VehicleResourceQueuePumpFn g_vehicleResourceQueuePump = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
+// Lightweight ADDON-only budget for tracing queue-7 component resolution while
+// the matching manager is pumped. This remains separate from broad diagnostics.
+std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceRemaining{0};
+std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceHits{0};
 using VehicleResourceQueue3ConsumeFn = void (__thiscall*)(void* self);
 VehicleResourceQueue3ConsumeFn g_vehicleResourceQueue3Consume = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueue3ConsumeHits{0};
@@ -3208,6 +3212,8 @@ char __fastcall HookedVehicleResourceCommandEnqueueDescriptorTrace(
                     g_vehicleResourceQueue3TraceManager.store(
                         static_cast<uintptr_t>(manager), std::memory_order_relaxed);
                     g_vehicleResourceQueue3TraceRemaining.store(128, std::memory_order_relaxed);
+                    g_vehicleResourceQueuePumpAddonTraceRemaining.store(
+                        1024, std::memory_order_relaxed);
                 }
             }
         }
@@ -4657,6 +4663,79 @@ void LogVehicleResourceQueue5Snapshot(const char* phase, uintptr_t manager)
              ringBCount, ringBRead, ringBWrite);
     }
 }
+// Lightweight ADDON-only wrapper for the manager's per-frame queue pump.
+// sub_6DB980 (queue 7 completion) reaches sub_6D99D0 -> sub_6D5520 ->
+// sub_6D19C0. Enable the existing component-resolver trace only while the
+// manager armed by the ADDON queue-3 command is being pumped.
+void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
+    void* self, void* edx, int updateFlag, char allowDrain)
+{
+    if (!g_vehicleResourceQueuePump)
+        return;
+
+    const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t targetManager =
+        g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
+    if (!manager || manager != targetManager) {
+        g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+        return;
+    }
+
+    uint32_t remaining =
+        g_vehicleResourceQueuePumpAddonTraceRemaining.load(std::memory_order_relaxed);
+    bool traceThisCall = false;
+    while (remaining != 0) {
+        if (g_vehicleResourceQueuePumpAddonTraceRemaining.compare_exchange_weak(
+                remaining, remaining - 1, std::memory_order_relaxed)) {
+            traceThisCall = true;
+            break;
+        }
+    }
+
+    if (!traceThisCall) {
+        g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+        return;
+    }
+
+    const uint32_t hit =
+        g_vehicleResourceQueuePumpAddonTraceHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const VehicleResourceQueue7Snapshot before = ReadVehicleResourceQueue7(manager);
+    const uint32_t resolverBefore =
+        g_vehicleResourceRecordResolveHits.load(std::memory_order_relaxed);
+
+    const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
+    g_traceAddonResourceRecordResolve = true;
+    g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+    g_traceAddonResourceRecordResolve = previousComponentTrace;
+
+    const uint32_t resolverAfter =
+        g_vehicleResourceRecordResolveHits.load(std::memory_order_relaxed);
+    const VehicleResourceQueue7Snapshot after = ReadVehicleResourceQueue7(manager);
+    const bool queue7PendingBefore =
+        (before.aReadable && before.aCount != 0) ||
+        (before.bReadable && before.bCount != 0);
+    const bool queue7PendingAfter =
+        (after.aReadable && after.aCount != 0) ||
+        (after.bReadable && after.bCount != 0);
+    const uint32_t resolverDelta = resolverAfter - resolverBefore;
+
+    // Keep idle output bounded, but retain every pump with queued work or
+    // actual component-resolver activity.
+    if (hit <= 12 || queue7PendingBefore || queue7PendingAfter || resolverDelta != 0) {
+        LOGF("[addon][vehicle-resource-queue7-pump] hit=%u manager=%08X updateFlag=%d allowDrain=%u q7Before={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} q7After={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} componentResolve={before:%u,after:%u,delta:%u}",
+             hit, static_cast<uint32_t>(manager), updateFlag,
+             static_cast<unsigned>(allowDrain),
+             before.queueObject, before.queueId, before.ownerManager, before.method1,
+             static_cast<unsigned>(before.aReadable), before.aCount, before.aRead, before.aWrite,
+             static_cast<unsigned>(before.bReadable), before.bCount, before.bRead, before.bWrite,
+             after.queueObject, after.queueId, after.ownerManager, after.method1,
+             static_cast<unsigned>(after.aReadable), after.aCount, after.aRead, after.aWrite,
+             static_cast<unsigned>(after.bReadable), after.bCount, after.bRead, after.bWrite,
+             resolverBefore, resolverAfter, resolverDelta);
+    }
+}
+
+// Full queue diagnostics wrapper used only when AddonDiagnostics is enabled.
 void __fastcall HookedVehicleResourceQueuePump(
     void* self, void* edx, int updateFlag, char allowDrain)
 {
@@ -6237,6 +6316,31 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-state signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(stateMachineTarget)));
+    }
+
+    // Install a low-overhead queue-pump wrapper for the ADDON manager only.
+    // The full queue snapshots remain exclusive to AddonDiagnostics.
+    const lm_address_t queuePumpTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueuePumpRva);
+    if (LM_SigScan(kVehicleResourceQueuePumpSignature, queuePumpTarget, 64) ==
+        queuePumpTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(queuePumpTarget,
+                        reinterpret_cast<lm_address_t>(
+                            &HookedVehicleResourceQueuePumpAddonTrace),
+                        &trampoline)) {
+            g_vehicleResourceQueuePump =
+                reinterpret_cast<VehicleResourceQueuePumpFn>(trampoline);
+            LOGF("[addon] lightweight ADDON resource-queue-pump component trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(queuePumpTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight ADDON resource-queue-pump component trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(queuePumpTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight ADDON resource-queue-pump signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(queuePumpTarget)));
     }
 }
 
