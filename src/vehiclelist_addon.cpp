@@ -1450,6 +1450,12 @@ constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
     "81 EC 14 02 00 00 53 55 56 8B E9 E8 ?? ?? ?? ?? 6A 01 8D 8D 24 01 00 00";
 
+// Final completion path called by sub_6DC1F0 after state 12.
+// IDA EA 0x6DB050 maps to PE RVA 0x006DC050.
+constexpr uintptr_t kVehicleResourceCompletionRva = 0x006DC050;
+const char kVehicleResourceCompletionSignature[] =
+    "83 EC 24 53 55 56 8B F1 8A 96 54 03 00 00 33 DB 57";
+
 // Passive component-reference resolver. IDA EA 0x6D19C0 maps to PE RVA 0x006D29C0.
 constexpr uintptr_t kVehicleResourceRecordResolveRva = 0x006D29C0;
 const char kVehicleResourceRecordResolveSignature[] =
@@ -2665,11 +2671,17 @@ using VehicleResourceStateMachineFn = uint32_t (__fastcall*)(void* self, void* e
 VehicleResourceStateMachineFn g_vehicleResourceStateMachine = nullptr;
 std::atomic<uint32_t> g_vehicleResourceStateMachineHits{0};
 
+using VehicleResourceCompletionFn = int (__fastcall*)(void* self, void* edx);
+VehicleResourceCompletionFn g_vehicleResourceCompletion = nullptr;
+std::atomic<uint32_t> g_vehicleResourceCompletionHits{0};
+
 using VehicleResourceRecordResolveFn =
     char (__thiscall*)(void* self, int resourceRecord, int* component,
                        int arg4, void* fallbackManager, int arg6, int arg7, int arg8);
 VehicleResourceRecordResolveFn g_vehicleResourceRecordResolve = nullptr;
 std::atomic<uint32_t> g_vehicleResourceRecordResolveHits{0};
+std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
+std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
@@ -4702,6 +4714,10 @@ void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
     const VehicleResourceQueue7Snapshot before = ReadVehicleResourceQueue7(manager);
     const uint32_t resolverBefore =
         g_vehicleResourceRecordResolveHits.load(std::memory_order_relaxed);
+    const uint32_t resolverSuccessBefore =
+        g_vehicleResourceRecordResolveSuccesses.load(std::memory_order_relaxed);
+    const uint32_t resolverFailureBefore =
+        g_vehicleResourceRecordResolveFailures.load(std::memory_order_relaxed);
 
     const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
     g_traceAddonResourceRecordResolve = true;
@@ -4710,6 +4726,10 @@ void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
 
     const uint32_t resolverAfter =
         g_vehicleResourceRecordResolveHits.load(std::memory_order_relaxed);
+    const uint32_t resolverSuccessAfter =
+        g_vehicleResourceRecordResolveSuccesses.load(std::memory_order_relaxed);
+    const uint32_t resolverFailureAfter =
+        g_vehicleResourceRecordResolveFailures.load(std::memory_order_relaxed);
     const VehicleResourceQueue7Snapshot after = ReadVehicleResourceQueue7(manager);
     const bool queue7PendingBefore =
         (before.aReadable && before.aCount != 0) ||
@@ -4722,7 +4742,7 @@ void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
     // Keep idle output bounded, but retain every pump with queued work or
     // actual component-resolver activity.
     if (hit <= 12 || queue7PendingBefore || queue7PendingAfter || resolverDelta != 0) {
-        LOGF("[addon][vehicle-resource-queue7-pump] hit=%u manager=%08X updateFlag=%d allowDrain=%u q7Before={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} q7After={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} componentResolve={before:%u,after:%u,delta:%u}",
+        LOGF("[addon][vehicle-resource-queue7-pump] hit=%u manager=%08X updateFlag=%d allowDrain=%u q7Before={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} q7After={queue:%08X,qid:%u,owner:%08X,method1:%08X,a:{readable:%u,count:%u,rd:%u,wr:%u},b:{readable:%u,count:%u,rd:%u,wr:%u}} componentResolve={before:%u,after:%u,delta:%u} resolveOutcome={okBefore:%u,okAfter:%u,okDelta:%u,failBefore:%u,failAfter:%u,failDelta:%u}",
              hit, static_cast<uint32_t>(manager), updateFlag,
              static_cast<unsigned>(allowDrain),
              before.queueObject, before.queueId, before.ownerManager, before.method1,
@@ -4731,7 +4751,11 @@ void __fastcall HookedVehicleResourceQueuePumpAddonTrace(
              after.queueObject, after.queueId, after.ownerManager, after.method1,
              static_cast<unsigned>(after.aReadable), after.aCount, after.aRead, after.aWrite,
              static_cast<unsigned>(after.bReadable), after.bCount, after.bRead, after.bWrite,
-             resolverBefore, resolverAfter, resolverDelta);
+             resolverBefore, resolverAfter, resolverDelta,
+              resolverSuccessBefore, resolverSuccessAfter,
+              resolverSuccessAfter - resolverSuccessBefore,
+              resolverFailureBefore, resolverFailureAfter,
+              resolverFailureAfter - resolverFailureBefore);
     }
 }
 
@@ -5390,7 +5414,10 @@ char __fastcall HookedVehicleResourceRecordResolve(
 
     const uint32_t hit =
         g_vehicleResourceRecordResolveHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 256) {
+    const uint32_t outcomeHit = result
+        ? g_vehicleResourceRecordResolveSuccesses.fetch_add(1, std::memory_order_relaxed) + 1
+        : g_vehicleResourceRecordResolveFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 256 || (!result && outcomeHit <= 32)) {
         LOGF("[addon][vehicle-resource-component-resolve] hit=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
              hit, self, static_cast<uint32_t>(record),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component)),
@@ -5407,6 +5434,103 @@ char __fastcall HookedVehicleResourceRecordResolve(
              static_cast<uint32_t>(arg8),
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
+    return result;
+}
+
+int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
+{
+    if (!g_vehicleResourceCompletion)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint8_t modeBefore = 0;
+    const bool modeBeforeRead = ReadU8(object + 0x354, modeBefore);
+
+    char pathBefore[160]{};
+    bool pathBeforeReadable = false;
+    CopyVehicleResourcePath(object, static_cast<char>(modeBefore),
+                            pathBefore, pathBeforeReadable);
+    const bool targetPath =
+        std::strstr(pathBefore, "VEH_2000000001_") != nullptr;
+    if (!targetPath)
+        return g_vehicleResourceCompletion(self, edx);
+
+    const uint32_t hit =
+        g_vehicleResourceCompletionHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    uint32_t stateBefore = 0;
+    uint32_t ownerTag = 0;
+    uint32_t objectVtable = 0;
+    uint32_t objectCallback = 0;
+    uint32_t primaryStream = 0;
+    uint32_t primaryContext = 0;
+    uint32_t alternateStream = 0;
+    uint32_t alternateContext = 0;
+    uint32_t resourceObject = 0;
+    uint32_t resourceOffset = 0;
+    uint32_t resourceIndex = 0;
+    uint8_t flag405Before = 0;
+    uint8_t flag408Before = 0;
+
+    ReadU32(object + 0x120, stateBefore);
+    ReadU32(object + 0x044, ownerTag);
+    ReadU32(object + 0x238, primaryStream);
+    ReadU32(object + 0x23C, primaryContext);
+    ReadU32(object + 0x34C, alternateStream);
+    ReadU32(object + 0x350, alternateContext);
+    ReadU32(object + 0x3A8, resourceObject);
+    ReadU32(object + 0x3AC, resourceOffset);
+    ReadU32(object + 0x3B0, resourceIndex);
+    ReadU8(object + 0x405, flag405Before);
+    ReadU8(object + 0x408, flag408Before);
+    ReadU32(object, objectVtable);
+    if (objectVtable && objectVtable <=
+        std::numeric_limits<uintptr_t>::max() - sizeof(uint32_t))
+        ReadU32(static_cast<uintptr_t>(objectVtable) + sizeof(uint32_t), objectCallback);
+
+    const uint32_t stream = modeBefore ? alternateStream : primaryStream;
+    uint32_t streamVtable = 0;
+    uint32_t streamMethod0 = 0;
+    uint32_t secondaryStream = 0;
+    uint32_t secondaryVtable = 0;
+    uint32_t secondaryMethod0 = 0;
+    if (stream) {
+        ReadU32(stream, streamVtable);
+        ReadU32(static_cast<uintptr_t>(stream) + 0x0C, secondaryStream);
+    }
+    if (streamVtable)
+        ReadU32(streamVtable, streamMethod0);
+    if (secondaryStream)
+        ReadU32(secondaryStream, secondaryVtable);
+    if (secondaryVtable)
+        ReadU32(secondaryVtable, secondaryMethod0);
+
+    const uint32_t streamContext = modeBefore ? alternateContext : primaryContext;
+    LOGF("[addon][vehicle-resource-complete] phase=before hit=%u self=%08X path=%s pathReadable=%u mode={%u,read:%u} state=%u flags={405:%u,408:%u} objectVtable=%08X objectCallback=%08X owner=%08X stream={%08X,ctx:%08X,vtable:%08X,method0:%08X} secondary={%08X,vtable:%08X,method0:%08X} metadata={%08X,%08X,%08X}",
+         hit, static_cast<uint32_t>(object), pathBefore,
+         static_cast<unsigned>(pathBeforeReadable),
+         static_cast<unsigned>(modeBefore), static_cast<unsigned>(modeBeforeRead),
+         stateBefore, static_cast<unsigned>(flag405Before),
+         static_cast<unsigned>(flag408Before), objectVtable, objectCallback,
+         ownerTag, stream, streamContext, streamVtable, streamMethod0,
+         secondaryStream, secondaryVtable, secondaryMethod0,
+         resourceObject, resourceOffset, resourceIndex);
+
+    const int result = g_vehicleResourceCompletion(self, edx);
+
+    uint32_t stateAfter = 0;
+    uint8_t modeAfter = 0;
+    uint8_t flag405After = 0;
+    uint8_t flag408After = 0;
+    ReadU32(object + 0x120, stateAfter);
+    ReadU8(object + 0x354, modeAfter);
+    ReadU8(object + 0x405, flag405After);
+    ReadU8(object + 0x408, flag408After);
+    LOGF("[addon][vehicle-resource-complete] phase=after hit=%u self=%08X state={%u,%u} mode354=%u flags={405:%u,408:%u} result=%d",
+         hit, static_cast<uint32_t>(object), stateBefore, stateAfter,
+         static_cast<unsigned>(modeAfter),
+         static_cast<unsigned>(flag405After),
+         static_cast<unsigned>(flag408After), result);
     return result;
 }
 
@@ -5438,12 +5562,21 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
         uint32_t sourceFlagsAfter = 0;
         uint8_t flag355Before = 0;
         uint8_t flag357Before = 0;
+        uint8_t flag405Before = 0;
+        uint8_t flag407Before = 0;
+        uint8_t flag408Before = 0;
         uint8_t flag355After = 0;
         uint8_t flag357After = 0;
+        uint8_t flag405After = 0;
+        uint8_t flag407After = 0;
+        uint8_t flag408After = 0;
         const bool sourceFlagsBeforeRead = ReadU32(object + 0x234, sourceFlagsBefore);
         ReadU32(object + 0x120, stateBefore);
         ReadU8(object + 0x355, flag355Before);
         ReadU8(object + 0x357, flag357Before);
+        ReadU8(object + 0x405, flag405Before);
+        ReadU8(object + 0x407, flag407Before);
+        ReadU8(object + 0x408, flag408Before);
 
         const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
         g_traceAddonResourceRecordResolve = true;
@@ -5454,11 +5587,14 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
         ReadU32(object + 0x120, stateAfter);
         ReadU8(object + 0x355, flag355After);
         ReadU8(object + 0x357, flag357After);
+        ReadU8(object + 0x405, flag405After);
+        ReadU8(object + 0x407, flag407After);
+        ReadU8(object + 0x408, flag408After);
 
         const uint32_t hit =
             g_vehicleResourceStateMachineHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (hit <= 128) {
-            LOGF("[addon][vehicle-resource-state] hit=%u probe=light self=%p path=%s pathReadable=%u mode=%u state={%u,%u} source234={%08X,%08X} source234Read={%u,%u} flags355={%02X,%02X} flags357={%02X,%02X} result=%u",
+            LOGF("[addon][vehicle-resource-state] hit=%u probe=light self=%p path=%s pathReadable=%u mode=%u state={%u,%u} source234={%08X,%08X} source234Read={%u,%u} flags355={%02X,%02X} flags357={%02X,%02X} flags405={%02X,%02X} flags407={%02X,%02X} flags408={%02X,%02X} result=%u",
                  hit, self, pathBefore,
                  static_cast<unsigned>(pathBeforeReadable),
                  static_cast<unsigned>(modeBefore),
@@ -5467,7 +5603,10 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
                  static_cast<unsigned>(sourceFlagsBeforeRead),
                  static_cast<unsigned>(sourceFlagsAfterRead),
                  flag355Before, flag355After,
-                 flag357Before, flag357After, result);
+                 flag357Before, flag357After,
+                  flag405Before, flag405After,
+                  flag407Before, flag407After,
+                  flag408Before, flag408After, result);
         }
         return result;
     }
@@ -6316,6 +6455,28 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-state signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(stateMachineTarget)));
+    }
+
+    const lm_address_t completionTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceCompletionRva);
+    if (LM_SigScan(kVehicleResourceCompletionSignature, completionTarget, 64) ==
+        completionTarget) {
+        lm_address_t completionTrampoline = 0;
+        if (LM_HookCode(completionTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceCompletion),
+                        &completionTrampoline)) {
+            g_vehicleResourceCompletion =
+                reinterpret_cast<VehicleResourceCompletionFn>(completionTrampoline);
+            LOGF("[addon] lightweight vehicle resource-completion trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(completionTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(completionTrampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-completion trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(completionTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-completion signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(completionTarget)));
     }
 
     // Install a low-overhead queue-pump wrapper for the ADDON manager only.
