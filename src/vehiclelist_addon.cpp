@@ -1498,6 +1498,12 @@ constexpr uintptr_t kVehicleResourceBundleParseRva = 0x006DEB10;
 const char kVehicleResourceBundleParseSignature[] =
     "83 EC 54 53 55 56 8B F1";
 
+// Trace the actual record insertion performed by sub_6D17F0.
+// IDA EA 0x6D17F0 -> PE RVA 0x006D27F0.
+constexpr uintptr_t kVehicleResourceRecordInsertRva = 0x006D27F0;
+const char kVehicleResourceRecordInsertSignature[] =
+    "80 7C 24 20 00 53 55 8B 6C 24 1C 8B D9 8B 8B 40 01 00 00 56 57";
+
 // Post-parse resource allocation/handle resolver called by sub_6D2460.
 // IDA EA 0x6D1230 -> PE RVA 0x006D2230.
 constexpr uintptr_t kVehicleResourceSlotResolveRva = 0x006D2230;
@@ -2708,6 +2714,12 @@ __declspec(thread) uintptr_t g_traceAddonResourceDescriptorManager = 0;
 using VehicleResourceBundleParseFn = char (__fastcall*)(void* self);
 VehicleResourceBundleParseFn g_vehicleResourceBundleParse = nullptr;
 std::atomic<uint32_t> g_vehicleResourceBundleParseHits{0};
+
+using VehicleResourceRecordInsertFn =
+    int (__thiscall*)(void* self, const uint32_t* input, uint32_t* outputRecord,
+                      int recordIndex, int mode);
+VehicleResourceRecordInsertFn g_vehicleResourceRecordInsert = nullptr;
+std::atomic<uint32_t> g_vehicleResourceRecordInsertHits{0};
 
 using VehicleResourceSlotResolveFn =
     int (__thiscall*)(void* self, int inputList, int outputList,
@@ -4070,18 +4082,7 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
             result && descriptor <= std::numeric_limits<uintptr_t>::max() - 0x24 &&
             ReadU32(descriptor + 0x24, resultKey);
         const uintptr_t caller =
-            reinterpret_cast<uintptr_t>(_ReturnAddress());
-        LOGF("[addon][vehicle-resource-descriptor-lookup] hit=%u manager=%08X key=%08X result=%08X table={self:%08X,count:%u,pairs:%08X,reads:%u%u} resultKey={%08X,read:%u} caller=%08X",
-             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
-             key, result, static_cast<uint32_t>(table), count, pairs,
-             static_cast<unsigned>(countRead), static_cast<unsigned>(pairsRead),
-             resultKey, static_cast<unsigned>(resultKeyRead),
-             static_cast<uint32_t>(caller));
-    }
-    return result;
-}
-
-char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
+            reintechar __fastcall HookedVehicleResourceBundleParse(void* self, void*)
 {
     if (!g_vehicleResourceBundleParse)
         return 0;
@@ -4098,67 +4099,133 @@ char __fastcall HookedVehicleResourceBundleParse(void* self, void*)
         uint32_t groupCount = 0;
         uint32_t entryCount = 0;
         uint32_t inputRecords = 0;
-        uint32_t outputRecords = 0;
-        uint32_t indexMap = 0;
-        uint32_t activeFlags = 0;
-        uint16_t freeSlots = 0;
+        uint32_t lastInsertedRecord = 0;
+        uint32_t slotIndexMap = 0;
         const bool bundleRead = ReadU32(object + 0x12C, bundle);
-        const bool inputRead = bundleRead && bundle &&
+        const bool groupRead = bundleRead && bundle &&
             ReadU32(static_cast<uintptr_t>(bundle) + 8, groupCount);
         const bool entryRead = bundleRead && bundle &&
             ReadU32(static_cast<uintptr_t>(bundle) + 0x24, entryCount);
         const bool inputRecordsRead = bundleRead && bundle &&
             ReadU32(static_cast<uintptr_t>(bundle) + 0x0C, inputRecords);
-        const bool outputRecordsRead = ReadU32(object + 0x140, outputRecords);
-        const bool indexMapRead = ReadU32(object + 0x2F4, indexMap);
-        const bool activeFlagsRead = ReadU32(object + 0x148, activeFlags);
-        const bool freeSlotsRead = ReadU16(object + 0x16A, freeSlots);
+        // +0x140 is an output pointer supplied to sub_6D17F0, not the
+        // base of the 72-byte record array. The insert hook logs that array.
+        const bool lastRecordRead = ReadU32(object + 0x140, lastInsertedRecord);
+        const bool slotIndexMapRead = ReadU32(object + 0x2F4, slotIndexMap);
 
-        uint32_t mappedRecords = 0;
-        uint32_t descriptorRecords = 0;
-        if (result && entryRead && entryCount <= 1024 &&
-            outputRecordsRead && outputRecords && indexMapRead && indexMap &&
-            activeFlagsRead && activeFlags) {
-            for (uint32_t i = 0; i < entryCount; ++i) {
-                uint16_t recordIndex = 0;
-                if (!ReadU16(static_cast<uintptr_t>(indexMap) + i * 2, recordIndex) ||
-                    recordIndex == 0xFFFF)
-                    continue;
-                if (recordIndex >= 4096)
-                    continue;
-                const uintptr_t record =
-                    static_cast<uintptr_t>(outputRecords) +
-                    static_cast<uintptr_t>(recordIndex) * 72;
-                uint32_t descriptor = 0;
-                uint8_t active = 0;
-                if (!ReadableRange(record, 0x3C) ||
-                    !ReadU32(record + 0x38, descriptor) ||
-                    !ReadU8(static_cast<uintptr_t>(activeFlags) + recordIndex, active))
-                    continue;
-                ++mappedRecords;
-                if (descriptor)
-                    ++descriptorRecords;
+        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X lastInsertedRecord=%08X lastRecordRead=%u slotIndexMap=%08X slotIndexMapRead=%u",
+             hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
+             static_cast<unsigned>(bundleRead), static_cast<unsigned>(groupRead),
+             static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
+             static_cast<unsigned>(lastRecordRead), groupCount, entryCount,
+             inputRecords, lastInsertedRecord, slotIndexMap,
+             static_cast<unsigned>(slotIndexMapRead));
+    }
+    return result;
+}
 
-                if (i < 6) {
-                    uint32_t field0 = 0, field1 = 0;
-                    uint32_t handle28 = 0, handle2C = 0;
-                    uint32_t handle30 = 0, handle34 = 0;
-                    ReadU32(record, field0);
-                    ReadU32(record + 4, field1);
-                    ReadU32(record + 0x28, handle28);
-                    ReadU32(record + 0x2C, handle2C);
-                    ReadU32(record + 0x30, handle30);
-                    ReadU32(record + 0x34, handle34);
-                    LOGF("[addon][vehicle-resource-bundle-record] parseHit=%u ordinal=%u recordIndex=%u active=%u fields={%08X,%08X} handles={%08X,%08X,%08X,%08X} descriptor38=%08X",
-                         hit, i, recordIndex, static_cast<unsigned>(active),
-                         field0, field1, handle28, handle2C, handle30, handle34,
-                         descriptor);
-                }
+int __fastcall HookedVehicleResourceRecordInsert(
+    void* self, void*, const uint32_t* input, uint32_t* outputRecord,
+    int recordIndex, int mode)
+{
+    if (!g_vehicleResourceRecordInsert)
+        return 2;
+
+    if (!g_traceAddonResourceDescriptorLookup)
+        return g_vehicleResourceRecordInsert(self, input, outputRecord, recordIndex, mode);
+
+    const uintptr_t context = reinterpret_cast<uintptr_t>(self);
+    uint32_t recordsBase = 0;
+    uint32_t activeBytes = 0;
+    uint32_t referenceCounts = 0;
+    uint32_t resourceCounts = 0;
+    const bool recordsBaseRead = ReadU32(context + 0x140, recordsBase);
+    const bool activeBytesRead = ReadU32(context + 0x148, activeBytes);
+    const bool referenceCountsRead = ReadU32(context + 0x150, referenceCounts);
+    const bool resourceCountsRead = ReadU32(context + 0x160, resourceCounts);
+
+    uint32_t sourceDescriptor = 0;
+    uint32_t sourceTail = 0;
+    const bool inputReadable = input &&
+        ReadableRange(reinterpret_cast<uintptr_t>(input), 13 * sizeof(uint32_t));
+    if (inputReadable) {
+        sourceDescriptor = input[11];
+        sourceTail = input[12];
+    }
+
+    const int result =
+        g_vehicleResourceRecordInsert(self, input, outputRecord, recordIndex, mode);
+
+    uint32_t outputPointer = 0;
+    const bool outputPointerRead = outputRecord &&
+        ReadU32(reinterpret_cast<uintptr_t>(outputRecord), outputPointer);
+
+    uint32_t storedDescriptor = 0;
+    uint32_t storedTail = 0;
+    uint32_t handle28 = 0;
+    uint32_t handle2C = 0;
+    uint32_t handle30 = 0;
+    uint32_t handle34 = 0;
+    uint8_t active = 0;
+    uint16_t referenceCount = 0;
+    uint32_t resourceCount = 0;
+    bool recordReadable = false;
+    bool recordFieldsRead = false;
+    bool activeRead = false;
+    bool referenceCountRead = false;
+    bool resourceCountRead = false;
+    uintptr_t record = 0;
+
+    if (recordIndex >= 0 && recordIndex < 4096 && recordsBase) {
+        const uintptr_t offset = static_cast<uintptr_t>(recordIndex) * 72;
+        if (static_cast<uintptr_t>(recordsBase) <=
+            std::numeric_limits<uintptr_t>::max() - offset) {
+            record = static_cast<uintptr_t>(recordsBase) + offset;
+            recordReadable = ReadableRange(record, 0x40);
+            if (recordReadable) {
+                const bool r0 = ReadU32(record + 0x28, handle28);
+                const bool r1 = ReadU32(record + 0x2C, handle2C);
+                const bool r2 = ReadU32(record + 0x30, handle30);
+                const bool r3 = ReadU32(record + 0x34, handle34);
+                const bool r4 = ReadU32(record + 0x38, storedDescriptor);
+                const bool r5 = ReadU32(record + 0x3C, storedTail);
+                recordFieldsRead = r0 && r1 && r2 && r3 && r4 && r5;
             }
         }
+        activeRead = activeBytes &&
+            ReadU8(static_cast<uintptr_t>(activeBytes) +
+                   static_cast<uintptr_t>(recordIndex), active);
+        referenceCountRead = referenceCounts &&
+            ReadU16(static_cast<uintptr_t>(referenceCounts) +
+                    static_cast<uintptr_t>(recordIndex) * 2, referenceCount);
+        resourceCountRead = resourceCounts &&
+            ReadU32(static_cast<uintptr_t>(resourceCounts) +
+                    static_cast<uintptr_t>(recordIndex) * 4, resourceCount);
+    }
 
-        LOGF("[addon][vehicle-resource-bundle-parse] hit=%u manager=%08X result=%u bundle=%08X readable={%u,%u,%u,%u,%u} groups=%u entries=%u inputRecords=%08X outputRecords=%08X indexMap=%08X activeFlags=%08X freeSlots={%u,read:%u} mappedRecords=%u descriptorRecords=%u",
+    const uint32_t hit =
+        g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 512) {
+        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
+             static_cast<uint32_t>(context), recordIndex, mode, result,
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input)),
+             static_cast<unsigned>(inputReadable), sourceDescriptor, sourceTail,
+             recordsBase, activeBytes, referenceCounts, resourceCounts,
+             static_cast<unsigned>(recordsBaseRead), static_cast<unsigned>(activeBytesRead),
+             static_cast<unsigned>(referenceCountsRead), static_cast<unsigned>(resourceCountsRead),
+             static_cast<uint32_t>(record), static_cast<unsigned>(recordReadable),
+             storedDescriptor, storedTail, handle28, handle2C, handle30, handle34,
+             static_cast<unsigned>(recordFieldsRead), active,
+             static_cast<unsigned>(activeRead), referenceCount,
+             static_cast<unsigned>(referenceCountRead), resourceCount,
+             static_cast<unsigned>(resourceCountRead), outputPointer,
+             static_cast<unsigned>(outputPointerRead));
+    }
+    return result;
+}
+  hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<unsigned>(static_cast<uint8_t>(result)), bundle,
              static_cast<unsigned>(bundleRead), static_cast<unsigned>(inputRead),
              static_cast<unsigned>(entryRead), static_cast<unsigned>(inputRecordsRead),
@@ -5990,6 +6057,28 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] lightweight vehicle resource-bundle-parse signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(bundleParseTarget)));
+    }
+
+    const lm_address_t recordInsertTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRecordInsertRva);
+    if (LM_SigScan(kVehicleResourceRecordInsertSignature, recordInsertTarget, 64) ==
+        recordInsertTarget) {
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(recordInsertTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRecordInsert),
+                        &trampoline)) {
+            g_vehicleResourceRecordInsert =
+                reinterpret_cast<VehicleResourceRecordInsertFn>(trampoline);
+            LOGF("[addon] lightweight vehicle resource-record-insert trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(recordInsertTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight vehicle resource-record-insert trace failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(recordInsertTarget)));
+        }
+    } else {
+        LOGF("[addon] lightweight vehicle resource-record-insert signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(recordInsertTarget)));
     }
 
     const lm_address_t slotResolveTarget =
