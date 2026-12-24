@@ -2725,7 +2725,7 @@ std::atomic<uint32_t> g_vehicleResourceQueuePumpHits{0};
 // the matching manager is pumped. This remains separate from broad diagnostics.
 std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceRemaining{0};
 std::atomic<uint32_t> g_vehicleResourceQueuePumpAddonTraceHits{0};
-using VehicleResourceQueue2ConsumeFn = uint32_t (__thiscall*)(void* self);
+using VehicleResourceQueue2ConsumeFn = int (__fastcall*)(void* self);
 VehicleResourceQueue2ConsumeFn g_vehicleResourceQueue2Consume = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueue2ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2EnqueueHits{0};
@@ -4527,7 +4527,7 @@ void LogVehicleResourceQueue2Snapshot(
     }
 }
 
-uint32_t __fastcall HookedVehicleResourceQueue2Consume(void* self, void* edx)
+int __fastcall HookedVehicleResourceQueue2Consume(void* self)
 {
     if (!g_vehicleResourceQueue2Consume)
         return 0;
@@ -4555,7 +4555,7 @@ uint32_t __fastcall HookedVehicleResourceQueue2Consume(void* self, void* edx)
         ReadVehicleResourceQueue2Snapshot(object);
     LogVehicleResourceQueue2Snapshot("before", hit, before);
 
-    const uint32_t result = g_vehicleResourceQueue2Consume(self);
+    const int result = g_vehicleResourceQueue2Consume(self);
 
     const VehicleResourceQueue2Snapshot after =
         ReadVehicleResourceQueue2Snapshot(object);
