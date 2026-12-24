@@ -18,7 +18,7 @@ constexpr uintptr_t kInsertRva = 0x006D6BA0; // IDA VA 0x00AD6BA0
 constexpr uintptr_t kTargetCallerRva = 0x006D7B82; // return after sub_AD7AA0's call
 
 const char kInsertSignature[] =
-    "8B 46 18 8B 56 20 57 8B 3E 50 FF 76 18 6A FF 50 56 E8";
+    "55 8B EC 8B 46 18 8B 56 20 57";
 
 volatile LONG g_original = 0;
 
