@@ -32,15 +32,16 @@ void Write(const char* fmt, ...)
 {
     if (!g_enabled)
         return;
-    char line[512];
+    char line[2048];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(line, sizeof(line) - 2, fmt, ap);
+    int n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
     va_end(ap);
     if (n < 0)
         return;
+    // Reserve space for the newline; overwrite vsnprintf's terminator when capped.
     if (n > static_cast<int>(sizeof(line)) - 2)
-        n = sizeof(line) - 2;
+        n = static_cast<int>(sizeof(line)) - 2;
     line[n++] = '\n';
     // Keep one shared append handle: reopening the file for every trace line
     // caused avoidable filesystem and handle-management overhead in hot hooks.
