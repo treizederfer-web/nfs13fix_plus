@@ -3901,7 +3901,12 @@ void __fastcall HookedVehicleResourceQueue3Consume(void* self, void* edx)
         g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
     const bool traceArmed =
         g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed) != 0;
-    const bool traceThisCall = traceArmed;
+    const bool traceThisCall =
+        traceArmed && targetManager != 0 && manager == targetManager;
+    if (!traceThisCall) {
+        g_vehicleResourceQueue3Consume(self);
+        return;
+    }
 
     const uint32_t hit =
         g_vehicleResourceQueue3ConsumeHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4258,42 +4263,49 @@ void __fastcall HookedVehicleResourceQueuePump(
         return;
 
     const uintptr_t manager = reinterpret_cast<uintptr_t>(self);
-    const VehicleResourceQueueSnapshot before = ReadVehicleResourceQueue3(manager);
-    const VehicleResourceQueue6Snapshot beforeQueue6 = ReadVehicleResourceQueue6(manager);
-    const VehicleResourceQueue7Snapshot beforeQueue7 = ReadVehicleResourceQueue7(manager);
-
-    const uint32_t hit =
-        g_vehicleResourceQueuePumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uint32_t traceRemaining =
         g_vehicleResourceQueue3TraceRemaining.load(std::memory_order_relaxed);
     const bool traceArmed = traceRemaining != 0;
     const uintptr_t targetManager =
         g_vehicleResourceQueue3TraceManager.load(std::memory_order_relaxed);
+    const bool traceThisManager =
+        traceArmed && targetManager != 0 && manager == targetManager;
 
-    const bool traceThisManager = traceArmed && manager == targetManager;
     const uintptr_t queue5TraceManager =
         g_vehicleResourceQueue5TraceManager.load(std::memory_order_relaxed);
     const bool traceQueue5 =
         manager == queue5TraceManager && queue5TraceManager != 0 &&
         g_vehicleResourceQueue5TraceRemaining.load(std::memory_order_relaxed) != 0;
-    if (traceQueue5)
-        LogVehicleResourceQueue5Snapshot("before-manager-pump", manager);
-
     const uintptr_t queue6TraceManager =
         g_vehicleResourceQueue6TraceManager.load(std::memory_order_relaxed);
     const bool traceQueue6 =
         manager == queue6TraceManager && queue6TraceManager != 0 &&
         g_vehicleResourceQueue6TraceRemaining.load(std::memory_order_relaxed) != 0;
-    if (traceQueue6)
-        LogVehicleResourceQueue6Snapshot(
-            "before-manager-pump", hit, manager, queue6TraceManager, true,
-            beforeQueue6);
-
     const uintptr_t queue7TraceManager =
         g_vehicleResourceQueue7TraceManager.load(std::memory_order_relaxed);
     const bool traceQueue7 =
         manager == queue7TraceManager && queue7TraceManager != 0 &&
         g_vehicleResourceQueue7TraceRemaining.load(std::memory_order_relaxed) != 0;
+
+    if (!traceThisManager && !traceQueue5 && !traceQueue6 && !traceQueue7) {
+        g_vehicleResourceQueuePump(self, updateFlag, allowDrain);
+        return;
+    }
+
+    const VehicleResourceQueueSnapshot before = ReadVehicleResourceQueue3(manager);
+    const VehicleResourceQueue6Snapshot beforeQueue6 = ReadVehicleResourceQueue6(manager);
+    const VehicleResourceQueue7Snapshot beforeQueue7 = ReadVehicleResourceQueue7(manager);
+    const uint32_t hit =
+        g_vehicleResourceQueuePumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    if (traceQueue5)
+        LogVehicleResourceQueue5Snapshot("before-manager-pump", manager);
+
+    if (traceQueue6)
+        LogVehicleResourceQueue6Snapshot(
+            "before-manager-pump", hit, manager, queue6TraceManager, true,
+            beforeQueue6);
+
     if (traceQueue7)
         LogVehicleResourceQueue7Snapshot("before-manager-pump", hit, manager, beforeQueue7);
 
@@ -5333,8 +5345,9 @@ char __fastcall HookedVehicleListLoader(void* self, void* edx)
     return result;
 }
 
-DWORD WINAPI InstallVehicleListHook(LPVOID)
+DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
+    const bool enableDiagnostics = reinterpret_cast<uintptr_t>(parameter) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -5354,6 +5367,46 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
 
     if (!signatureMatched) {
         LOGF("[addon] VehicleList loader signature was not found after 60 seconds; hook disabled");
+        return 0;
+    }
+
+    if (!enableDiagnostics) {
+        const lm_address_t coreVehicleFilterContainsTarget =
+            static_cast<lm_address_t>(module.base + kVehicleFilterContainsVehicleIdRva);
+        if (LM_SigScan(kVehicleFilterContainsVehicleIdSignature,
+                       coreVehicleFilterContainsTarget, 64) ==
+            coreVehicleFilterContainsTarget) {
+            lm_address_t coreVehicleFilterContainsTrampoline = 0;
+            if (LM_HookCode(coreVehicleFilterContainsTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleFilterContains),
+                            &coreVehicleFilterContainsTrampoline)) {
+                g_vehicleFilterContains =
+                    reinterpret_cast<VehicleFilterContainsFn>(coreVehicleFilterContainsTrampoline);
+                LOGF("[addon] VehicleFilter ContainsVehicleId core hook installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTrampoline)));
+            } else {
+                LOGF("[addon] VehicleFilter ContainsVehicleId core hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTarget)));
+            }
+        } else {
+            LOGF("[addon] VehicleFilter ContainsVehicleId core signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTarget)));
+        }
+
+        lm_address_t coreVehicleListLoaderTrampoline = 0;
+        if (!LM_HookCode(target,
+                         reinterpret_cast<lm_address_t>(&HookedVehicleListLoader),
+                         &coreVehicleListLoaderTrampoline)) {
+            LOGF("[addon] could not hook VehicleList loader at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+            return 0;
+        }
+        g_vehicleListLoader =
+            reinterpret_cast<VehicleListLoaderFn>(coreVehicleListLoaderTrampoline);
+        LOGF("[addon] VehicleList loader core hook installed target=%p trampoline=%p; diagnostic probes disabled",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
         return 0;
     }
 
@@ -6272,9 +6325,11 @@ DWORD WINAPI InstallVehicleListHook(LPVOID)
 }
 } // namespace
 
-void Init()
+void Init(bool enableDiagnostics)
 {
-    if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, nullptr, 0, nullptr))
+    LPVOID parameter = reinterpret_cast<LPVOID>(
+        static_cast<uintptr_t>(enableDiagnostics ? 1 : 0));
+    if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
     else
         LOGF("[addon] failed to create VehicleList hook installer thread (error=%lu)", GetLastError());
