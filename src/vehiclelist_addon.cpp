@@ -1734,11 +1734,14 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
     if (!g_vehicleFilterContains)
         return FALSE;
 
-    const BOOL result = g_vehicleFilterContains(self, vehicleId);
-    if (vehicleId == kAddonTestVehicleId) {
-        if (!g_enableDiagnostics.load(std::memory_order_relaxed))
-            return TRUE;
+    const bool addonVehicle = vehicleId == kAddonTestVehicleId;
+    const bool diagnostics =
+        g_enableDiagnostics.load(std::memory_order_relaxed);
+    if (addonVehicle && !diagnostics)
+        return TRUE;
 
+    const BOOL result = g_vehicleFilterContains(self, vehicleId);
+    if (addonVehicle) {
         const uint32_t hit =
             g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t array = 0, count = 0, firstId = 0, lastId = 0;
