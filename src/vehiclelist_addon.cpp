@@ -5138,10 +5138,13 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
 
         uint32_t stateBefore = 0;
         uint32_t stateAfter = 0;
+        uint32_t sourceFlagsBefore = 0;
+        uint32_t sourceFlagsAfter = 0;
         uint8_t flag355Before = 0;
         uint8_t flag357Before = 0;
         uint8_t flag355After = 0;
         uint8_t flag357After = 0;
+        const bool sourceFlagsBeforeRead = ReadU32(object + 0x234, sourceFlagsBefore);
         ReadU32(object + 0x120, stateBefore);
         ReadU8(object + 0x355, flag355Before);
         ReadU8(object + 0x357, flag357Before);
@@ -5151,6 +5154,7 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
         const uint32_t result = g_vehicleResourceStateMachine(self, edx);
         g_traceAddonResourceRecordResolve = previousComponentTrace;
 
+        const bool sourceFlagsAfterRead = ReadU32(object + 0x234, sourceFlagsAfter);
         ReadU32(object + 0x120, stateAfter);
         ReadU8(object + 0x355, flag355After);
         ReadU8(object + 0x357, flag357After);
@@ -5158,11 +5162,14 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
         const uint32_t hit =
             g_vehicleResourceStateMachineHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (hit <= 128) {
-            LOGF("[addon][vehicle-resource-state] hit=%u probe=light self=%p path=%s pathReadable=%u mode=%u state={%u,%u} flags355={%02X,%02X} flags357={%02X,%02X} result=%u",
+            LOGF("[addon][vehicle-resource-state] hit=%u probe=light self=%p path=%s pathReadable=%u mode=%u state={%u,%u} source234={%08X,%08X} source234Read={%u,%u} flags355={%02X,%02X} flags357={%02X,%02X} result=%u",
                  hit, self, pathBefore,
                  static_cast<unsigned>(pathBeforeReadable),
                  static_cast<unsigned>(modeBefore),
                  stateBefore, stateAfter,
+                 sourceFlagsBefore, sourceFlagsAfter,
+                 static_cast<unsigned>(sourceFlagsBeforeRead),
+                 static_cast<unsigned>(sourceFlagsAfterRead),
                  flag355Before, flag355After,
                  flag357Before, flag357After, result);
         }
