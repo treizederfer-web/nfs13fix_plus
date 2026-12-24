@@ -16,7 +16,8 @@ struct Settings {
     int sharpness = 0;      // fsr sharpening, percent
     int dlssPreset = 0;     // ngx render preset hint, 0 = the dlss default
     bool log = false;       // NFS13Fix.log and NFS13Upscaler.log
-    bool addonDiagnostics = false; // extra ADDON reverse-engineering hooks; requires Log=1
+    bool addonDiagnostics = false; // broad ADDON reverse-engineering hooks; requires Log=1
+    bool resourceDescriptorLookupTrace = false; // narrow resource-key lookup trace; requires Log=1
     bool rolloutTrace = false; // diagnostic RolloutManager availability-mask hooks
 };
 
