@@ -5055,7 +5055,12 @@ void __fastcall HookedVehicleResourceCallback(
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t targetCallback =
         g_addonTestResourceCallback.load(std::memory_order_relaxed);
-    if (!targetCallback || object != targetCallback) {
+    const bool targetPointerMatch = targetCallback && object == targetCallback;
+    // The ADDON state-machine wrapper sets this thread-local flag around its
+    // own processing. Use it as a fallback because the dispatch entrypoint
+    // has not yet been identified reliably on this executable.
+    const bool addonStateMachineTrace = g_traceAddonResourceRecordResolve;
+    if (!targetPointerMatch && !addonStateMachineTrace) {
         g_vehicleResourceCallback(self, descriptor, descriptorSize, owner, slot);
         return;
     }
@@ -5139,8 +5144,9 @@ void __fastcall HookedVehicleResourceCallback(
     const bool completedAfterRead = ReadU32(object + 0x24, completedAfter);
     const bool stateAfterRead = ReadU32(object + 0x1C, stateAfter);
 
-    LOGF("[addon][vehicle-resource-callback] hit=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} table={%08X,%u,%u->%u,state:%u->%u,reads:%u%u%u%u} slotEntry={%08X,read:%u} destinations={scalar:%08X,pair:%08X,index:%08X,reads:%u%u%u} valuesBefore={%08X,{%08X,%08X},%08X} valuesAfter={%08X,{%08X,%08X},%08X} valueReads={%u%u%u%u,%u%u%u%u}",
-         hit, self, descriptor, descriptorSize, owner, slot,
+    LOGF("[addon][vehicle-resource-callback] hit=%u scope=%s targetMatch=%u self=%p descriptor=%p size=%u owner=%08X slot=%u wordsRead=%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} table={%08X,%u,%u->%u,state:%u->%u,reads:%u%u%u%u} slotEntry={%08X,read:%u} destinations={scalar:%08X,pair:%08X,index:%08X,reads:%u%u%u} valuesBefore={%08X,{%08X,%08X},%08X} valuesAfter={%08X,{%08X,%08X},%08X} valueReads={%u%u%u%u,%u%u%u%u}",
+         hit, targetPointerMatch ? "target-pointer" : "addon-state-machine",
+         static_cast<unsigned>(targetPointerMatch), self, descriptor, descriptorSize, owner, slot,
          wordsReadMask, words[0], words[1], words[2], words[3],
          words[4], words[5], words[6], words[7],
          table, expectedCount, completedBefore, completedAfter,
@@ -5505,8 +5511,18 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
     if (secondaryVtable)
         ReadU32(secondaryVtable, secondaryMethod0);
 
+    // In this build, the primary stream's first virtual method matches the
+    // installed resource-callback probe (PE RVA 0x006D7640). Scope that object
+    // while finalization runs so the callback can be traced without relying
+    // on the unresolved dispatch-entrypoint probe.
+    const uintptr_t callbackTarget =
+        reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)) +
+        kVehicleResourceCallbackRva;
+    const bool callbackScopeMatch =
+        stream && streamMethod0 == callbackTarget;
+
     const uint32_t streamContext = modeBefore ? alternateContext : primaryContext;
-    LOGF("[addon][vehicle-resource-complete] phase=before hit=%u self=%08X path=%s pathReadable=%u mode={%u,read:%u} state=%u flags={405:%u,408:%u} objectVtable=%08X objectCallback=%08X owner=%08X stream={%08X,ctx:%08X,vtable:%08X,method0:%08X} secondary={%08X,vtable:%08X,method0:%08X} metadata={%08X,%08X,%08X}",
+    LOGF("[addon][vehicle-resource-complete] phase=before hit=%u self=%08X path=%s pathReadable=%u mode={%u,read:%u} state=%u flags={405:%u,408:%u} objectVtable=%08X objectCallback=%08X owner=%08X stream={%08X,ctx:%08X,vtable:%08X,method0:%08X} secondary={%08X,vtable:%08X,method0:%08X} callbackScope={match:%u,target:%08X} metadata={%08X,%08X,%08X}",
          hit, static_cast<uint32_t>(object), pathBefore,
          static_cast<unsigned>(pathBeforeReadable),
          static_cast<unsigned>(modeBefore), static_cast<unsigned>(modeBeforeRead),
@@ -5514,9 +5530,21 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
          static_cast<unsigned>(flag408Before), objectVtable, objectCallback,
          ownerTag, stream, streamContext, streamVtable, streamMethod0,
          secondaryStream, secondaryVtable, secondaryMethod0,
+         static_cast<unsigned>(callbackScopeMatch),
+         static_cast<uint32_t>(callbackTarget),
          resourceObject, resourceOffset, resourceIndex);
 
+    uintptr_t previousTargetCallback = 0;
+    if (callbackScopeMatch) {
+        previousTargetCallback =
+            g_addonTestResourceCallback.exchange(
+                static_cast<uintptr_t>(stream), std::memory_order_relaxed);
+    }
     const int result = g_vehicleResourceCompletion(self, edx);
+    if (callbackScopeMatch) {
+        g_addonTestResourceCallback.store(previousTargetCallback,
+                                          std::memory_order_relaxed);
+    }
 
     uint32_t stateAfter = 0;
     uint8_t modeAfter = 0;
