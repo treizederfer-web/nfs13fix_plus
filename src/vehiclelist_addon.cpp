@@ -1493,6 +1493,13 @@ constexpr uintptr_t kVehicleResourceQueue2ConsumeRva = 0x006DB7A0;
 const char kVehicleResourceQueue2ConsumeSignature[] =
     "81 EC 9C 00 00 00 55 56 8B F1 8B 46 10 99 F7 7E 08 8B 46 04 57";
 
+// sub_6CFFD0 resolves an ADDON work-item's (key, resource type) against the
+// per-slot resource map before the queue-2 consumer publishes its type-24 reply.
+// IDA EA 0x6CFFD0 maps to PE RVA 0x006D0FD0.
+constexpr uintptr_t kVehicleResourceQueue2KeyLookupRva = 0x006D0FD0;
+const char kVehicleResourceQueue2KeyLookupSignature[] =
+    "8B 44 24 ? 8B 54 24 ? 57 50 8B 44 24";
+
 // Passive trace of the queue-3 consumer method sub_6DE170.
 // IDA EA 0x6DE170 maps to PE RVA 0x006DF170 (runtime VA 0xADF170).
 constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
@@ -2731,6 +2738,13 @@ std::atomic<uint32_t> g_vehicleResourceQueue2ConsumeHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2EnqueueHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2TraceRemaining{0};
 std::atomic<uintptr_t> g_vehicleResourceQueue2TraceManager{0};
+using VehicleResourceQueue2KeyLookupFn =
+    int (__thiscall*)(void* self, uint32_t key, uint32_t resourceType,
+                      uint32_t* outContext, char allowInactive,
+                      uint8_t mask, int* resourceIndex);
+VehicleResourceQueue2KeyLookupFn g_vehicleResourceQueue2KeyLookup = nullptr;
+std::atomic<uint32_t> g_vehicleResourceQueue2KeyLookupHits{0};
+__declspec(thread) bool g_traceAddonQueue2ResourceLookup = false;
 
 using VehicleResourceQueue3ConsumeFn = void (__thiscall*)(void* self);
 VehicleResourceQueue3ConsumeFn g_vehicleResourceQueue3Consume = nullptr;
@@ -4422,6 +4436,11 @@ struct VehicleResourceQueue2EventSnapshot {
     uint32_t taskDestination = 0;
     uint32_t destination0 = 0;
     uint32_t destination1 = 0;
+    uint32_t workVtable = 0;
+    uint32_t workMethod0 = 0;
+    uint32_t workObserver = 0;
+    uint32_t workObserverVtable = 0;
+    uint32_t workObserverMethod0 = 0;
     bool readable = false;
 };
 
@@ -4488,6 +4507,16 @@ VehicleResourceQueue2Snapshot ReadVehicleResourceQueue2Snapshot(uintptr_t queueO
             continue;
 
         const uintptr_t work = static_cast<uintptr_t>(e.workManager);
+        ReadU32(work, e.workVtable);
+        if (e.workVtable)
+            ReadU32(static_cast<uintptr_t>(e.workVtable), e.workMethod0);
+        ReadU32(work + 0x0C, e.workObserver);
+        if (e.workObserver) {
+            ReadU32(static_cast<uintptr_t>(e.workObserver), e.workObserverVtable);
+            if (e.workObserverVtable)
+                ReadU32(static_cast<uintptr_t>(e.workObserverVtable),
+                        e.workObserverMethod0);
+        }
         ReadU32(work + 0x04, e.workState);
         ReadU32(work + 0x08, e.workCompleted);
         ReadU32(work + 0x18, e.workArray);
@@ -4518,12 +4547,89 @@ void LogVehicleResourceQueue2Snapshot(
          s.ringDataBase, s.ringDataSize, s.ringTail, s.eventsRead);
     for (uint32_t i = 0; i < s.eventsRead; ++i) {
         const VehicleResourceQueue2EventSnapshot& e = s.events[i];
-        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}}",
+        LOGF("[addon][vehicle-resource-queue2-event] phase=%s hit=%u index=%u message=%08X size=%u header={%08X,%08X} payload={key:%08X,type:%08X,slot:%08X,work:%08X,task:%08X} work={state:%u,completed:%u,aux:%u,count:%u,array:%08X,node:%08X,destination:%08X,values:{%08X,%08X}} callback={vtable:%08X,method:%08X,observer:%08X,observerVtable:%08X,observerMethod:%08X}",
              phase, hit, i, e.message, e.size, e.type, e.marker,
              e.key, e.resourceType, e.slot, e.workManager, e.taskIndex,
              e.workState, e.workCompleted, e.workAux, e.workCount,
              e.workArray, e.taskNode, e.taskDestination,
-             e.destination0, e.destination1);
+             e.destination0, e.destination1, e.workVtable, e.workMethod0,
+             e.workObserver, e.workObserverVtable, e.workObserverMethod0);
+    }
+}
+
+
+int __fastcall HookedVehicleResourceQueue2KeyLookup(
+    void* self, void* edx, uint32_t key, uint32_t resourceType,
+    uint32_t* outContext, char allowInactive, uint8_t mask,
+    int* resourceIndex)
+{
+    (void)edx;
+    if (!g_vehicleResourceQueue2KeyLookup)
+        return 0;
+
+    const int result = g_vehicleResourceQueue2KeyLookup(
+        self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
+    if (g_traceAddonQueue2ResourceLookup) {
+        const uint32_t hit =
+            g_vehicleResourceQueue2KeyLookupHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        uint32_t resolvedContext = 0;
+        uint32_t resolvedIndex = 0xFFFFFFFF;
+        const bool contextRead = outContext &&
+            ReadU32(reinterpret_cast<uintptr_t>(outContext), resolvedContext);
+        const bool indexRead = resourceIndex &&
+            ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resolvedIndex);
+        LOGF("[addon][vehicle-resource-queue2-key-lookup] hit=%u slotContext=%08X key=%08X type=%08X allowInactive=%u mask=%02X outPtr=%08X out={%08X,read:%u} indexPtr=%08X index={%08X,read:%u} result=%08X",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             key, resourceType,
+             static_cast<unsigned>(static_cast<uint8_t>(allowInactive)),
+             static_cast<unsigned>(mask),
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(outContext)),
+             resolvedContext, contextRead ? 1u : 0u,
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(resourceIndex)),
+             resolvedIndex, indexRead ? 1u : 0u,
+             static_cast<uint32_t>(result));
+    }
+    return result;
+}
+
+void LogVehicleResourceQueue2Results(
+    uint32_t hit, const VehicleResourceQueue2Snapshot& before)
+{
+    for (uint32_t i = 0; i < before.eventsRead; ++i) {
+        const VehicleResourceQueue2EventSnapshot& e = before.events[i];
+        if (!e.readable || !e.workManager)
+            continue;
+
+        const uintptr_t work = static_cast<uintptr_t>(e.workManager);
+        uint32_t state = 0, completed = 0, aux = 0, count = 0, array = 0;
+        uint32_t node = 0, destination = 0, value0 = 0, value1 = 0;
+        uint32_t observer = 0, vtable = 0, method0 = 0;
+        ReadU32(work + 0x04, state);
+        ReadU32(work + 0x08, completed);
+        ReadU32(work + 0x1C, aux);
+        ReadU32(work + 0x20, count);
+        ReadU32(work + 0x18, array);
+        ReadU32(work + 0x0C, observer);
+        if (array && e.taskIndex < count && e.taskIndex < 64 &&
+            ReadU32(static_cast<uintptr_t>(array) + e.taskIndex * 4, node) &&
+            node)
+            ReadU32(static_cast<uintptr_t>(node) + 0x24, destination);
+        if (!destination)
+            destination = e.taskDestination;
+        const bool valuesRead = destination &&
+            ReadU32(static_cast<uintptr_t>(destination), value0) &&
+            ReadU32(static_cast<uintptr_t>(destination) + 4, value1);
+        if (observer) {
+            ReadU32(static_cast<uintptr_t>(observer), vtable);
+            if (vtable)
+                ReadU32(static_cast<uintptr_t>(vtable), method0);
+        }
+        LOGF("[addon][vehicle-resource-queue2-result] hit=%u task=%u key=%08X type=%08X slot=%08X work=%08X workState=%u completed=%u aux=%u count=%u node={before:%08X,after:%08X} destination={before:%08X,after:%08X} valuesBefore={%08X,%08X} valuesAfter={%08X,%08X} valuesRead=%u observer={%08X,vtable:%08X,method:%08X}",
+             hit, e.taskIndex, e.key, e.resourceType, e.slot, e.workManager,
+             state, completed, aux, count, e.taskNode, node,
+             e.taskDestination, destination, e.destination0, e.destination1,
+             value0, value1, valuesRead ? 1u : 0u, observer, vtable, method0);
     }
 }
 
@@ -4555,11 +4661,15 @@ int __fastcall HookedVehicleResourceQueue2Consume(void* self)
         ReadVehicleResourceQueue2Snapshot(object);
     LogVehicleResourceQueue2Snapshot("before", hit, before);
 
+    const bool previousLookupTrace = g_traceAddonQueue2ResourceLookup;
+    g_traceAddonQueue2ResourceLookup = true;
     const int result = g_vehicleResourceQueue2Consume(self);
+    g_traceAddonQueue2ResourceLookup = previousLookupTrace;
 
     const VehicleResourceQueue2Snapshot after =
         ReadVehicleResourceQueue2Snapshot(object);
     LogVehicleResourceQueue2Snapshot("after", hit, after);
+    LogVehicleResourceQueue2Results(hit, before);
     return result;
 }
 
@@ -7014,6 +7124,31 @@ void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
     } else {
         LOGF("[addon] vehicle resource ring-A enqueue signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
+    }
+
+
+    const lm_address_t vehicleResourceQueue2KeyLookupTarget =
+        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2KeyLookupRva);
+    if (LM_SigScan(kVehicleResourceQueue2KeyLookupSignature,
+                   vehicleResourceQueue2KeyLookupTarget, 64) ==
+        vehicleResourceQueue2KeyLookupTarget) {
+        lm_address_t vehicleResourceQueue2KeyLookupTrampoline = 0;
+        if (LM_HookCode(vehicleResourceQueue2KeyLookupTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2KeyLookup),
+                        &vehicleResourceQueue2KeyLookupTrampoline)) {
+            g_vehicleResourceQueue2KeyLookup =
+                reinterpret_cast<VehicleResourceQueue2KeyLookupFn>(
+                    vehicleResourceQueue2KeyLookupTrampoline);
+            LOGF("[addon] vehicle resource-queue2-key-lookup probe installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTrampoline)));
+        } else {
+            LOGF("[addon] vehicle resource-queue2-key-lookup probe installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] vehicle resource-queue2-key-lookup probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)));
     }
 
     const lm_address_t vehicleResourceQueue2ConsumeTarget =
