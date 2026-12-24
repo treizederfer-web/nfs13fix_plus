@@ -1798,11 +1798,11 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
         return 0;
 
     uint32_t context40Before = 0;
-    uint32_t context41Before = 0;
+    uint32_t contextA4Before = 0;
     uint8_t dirtyBefore = 0;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     ReadU32(object + 0x28, context40Before);
-    ReadU32(object + 0x2C, context41Before);
+    ReadU32(object + 0xA4, contextA4Before);
     ReadU8(object + 0x20, dirtyBefore);
 
     const int result = g_manufacturerCatalogBuild(self, edx);
@@ -1812,8 +1812,8 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerCatalogBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-catalog-build] hit=%u self=%p context40=%u context41=%u dirty={before:%u,after:%u} result=%d",
-             hit, self, context40Before, context41Before,
+        LOGF("[addon][manufacturer-catalog-build] hit=%u self=%p context40=%u contextA4=%u dirty={before:%u,after:%u} result=%d",
+             hit, self, context40Before, contextA4Before,
              static_cast<unsigned>(dirtyBefore),
              static_cast<unsigned>(dirtyAfter), result);
     }
