@@ -4603,7 +4603,7 @@ uint32_t __cdecl HookedVehicleResourceNameHash(const char* path)
                 if (!ch)
                     break;
             }
-            pathCopy[sizeof(pathCopy) - 1] = '\\0';
+            pathCopy[sizeof(pathCopy) - 1] = '\0';
         }
         const uint32_t hit =
             g_vehicleResourceNameHashHits.fetch_add(1, std::memory_order_relaxed) + 1;
