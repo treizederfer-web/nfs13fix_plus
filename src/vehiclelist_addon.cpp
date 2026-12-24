@@ -4288,11 +4288,17 @@ int __fastcall HookedVehicleResourceRecordInsert(
     const bool referenceCountsRead = ReadU32(context + 0x150, referenceCounts);
     const bool resourceCountsRead = ReadU32(context + 0x160, resourceCounts);
 
+    uint32_t resourceKey = 0;
+    uint32_t resourceType = 0;
     uint32_t sourceDescriptor = 0;
     uint32_t sourceTail = 0;
     const bool inputReadable = input &&
         ReadableRange(reinterpret_cast<uintptr_t>(input), 13 * sizeof(uint32_t));
     if (inputReadable) {
+        // sub_6D17F0 copies input[0]/input[1] into the slot record and inserts
+        // this exact (key, resource type) pair into the map at context + 0x198.
+        resourceKey = input[0];
+        resourceType = input[1];
         sourceDescriptor = input[11];
         sourceTail = input[12];
     }
@@ -4350,11 +4356,12 @@ int __fastcall HookedVehicleResourceRecordInsert(
     const uint32_t hit =
         g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= 512) {
-        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
+        LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<uint32_t>(context), recordIndex, mode, result,
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input)),
-             static_cast<unsigned>(inputReadable), sourceDescriptor, sourceTail,
+             static_cast<unsigned>(inputReadable), resourceKey, resourceType,
+             sourceDescriptor, sourceTail,
              recordsBase, activeBytes, referenceCounts, resourceCounts,
              static_cast<unsigned>(recordsBaseRead), static_cast<unsigned>(activeBytesRead),
              static_cast<unsigned>(referenceCountsRead), static_cast<unsigned>(resourceCountsRead),
