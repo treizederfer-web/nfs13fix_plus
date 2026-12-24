@@ -67,6 +67,7 @@ using GameAllocFn = void* (__thiscall *)(
     uint32_t extraFlags);
 
 std::mutex g_mutex;
+std::atomic<bool> g_enableDiagnostics{false};
 std::unordered_set<uintptr_t> g_installedLists;
 
 bool IsReadableProtection(DWORD protection)
@@ -1028,21 +1029,25 @@ bool Ensure(void* vehicleManager)
                                 manufacturerCount, oldManufacturers))
         return false;
 
-    if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
-        DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
-    DumpVehicleListStats(oldEntries, donorIndex, entryCount);
+    if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
+            DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
+        DumpVehicleListStats(oldEntries, donorIndex, entryCount);
 
-    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    DumpRuntimeVehicleListFieldReferences(imageBase);
-    DumpRuntimeCodeWindow(imageBase, "manager_ctor_417A50", 0x00417A50, 0xC0);
-    DumpRuntimeCodeWindow(imageBase, "manufacturer_lookup_42AB70", 0x0042AB70, 0x220);
-    DumpRuntimeCodeWindow(imageBase, "vehiclelist_entry_field_registration_42ADE0", 0x0042ADE0, 0x400);
-    DumpRuntimeCodeWindow(imageBase, "vehiclelist_init_42B920", 0x0042B920, 0xA0);
-    DumpRuntimeCodeWindow(imageBase, "descriptor_add_42C3A0", 0x0042C3A0, 0xA0);
-    DumpRuntimeCodeWindow(imageBase, "descriptor_data_42C450", 0x0042C450, 0x60);
-    DumpRuntimeCodeWindow(imageBase, "vehiclelist_accessor_598270", 0x00598270, 0x60);
-    DumpRuntimeCodeWindow(imageBase, "lookup_caller_720120", 0x00720120, 0x160);
-    DumpRuntimeCodeWindow(imageBase, "lookup_caller_73B6F0", 0x0073B6F0, 0x160);
+        const uintptr_t imageBase =
+            reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        DumpRuntimeVehicleListFieldReferences(imageBase);
+        DumpRuntimeCodeWindow(imageBase, "manager_ctor_417A50", 0x00417A50, 0xC0);
+        DumpRuntimeCodeWindow(imageBase, "manufacturer_lookup_42AB70", 0x0042AB70, 0x220);
+        DumpRuntimeCodeWindow(imageBase, "vehiclelist_entry_field_registration_42ADE0",
+                              0x0042ADE0, 0x400);
+        DumpRuntimeCodeWindow(imageBase, "vehiclelist_init_42B920", 0x0042B920, 0xA0);
+        DumpRuntimeCodeWindow(imageBase, "descriptor_add_42C3A0", 0x0042C3A0, 0xA0);
+        DumpRuntimeCodeWindow(imageBase, "descriptor_data_42C450", 0x0042C450, 0x60);
+        DumpRuntimeCodeWindow(imageBase, "vehiclelist_accessor_598270", 0x00598270, 0x60);
+        DumpRuntimeCodeWindow(imageBase, "lookup_caller_720120", 0x00720120, 0x160);
+        DumpRuntimeCodeWindow(imageBase, "lookup_caller_73B6F0", 0x0073B6F0, 0x160);
+    }
 
     const uint32_t newCount = entryCount + 1;
     const uint32_t newManufacturerCount = manufacturerCount + 1;
@@ -6327,6 +6332,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 
 void Init(bool enableDiagnostics)
 {
+    g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
     LPVOID parameter = reinterpret_cast<LPVOID>(
         static_cast<uintptr_t>(enableDiagnostics ? 1 : 0));
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
