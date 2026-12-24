@@ -19,6 +19,7 @@ struct Settings {
     bool addonDiagnostics = false; // broad ADDON reverse-engineering hooks; requires Log=1
     bool resourceDescriptorLookupTrace = false; // narrow resource-key lookup trace; requires Log=1
     bool vehicleContextTrace = false; // focused vehicle request/resource callback/scheduler/context trace; requires Log=1
+    bool addonLoadPerformanceTrace = false; // low-noise ADDON load timing; requires Log=1
     bool rolloutTrace = false; // diagnostic RolloutManager availability-mask hooks
 };
 
