@@ -7916,6 +7916,59 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
 }
 
 
+void InstallVehicleResourcePairLifecycleTraceHooks(const lm_module_t& module)
+{
+    // Observe the existing per-slot resource request and its asynchronous
+    // manager finalization without enabling the broader context diagnostics.
+    // The request wrapper filters output to slot 0 / the ADDON test vehicle;
+    // the finalizer wrapper follows only the manager captured by that request.
+    if (!g_vehicleResourceRequest) {
+        const lm_address_t target =
+            static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
+        if (LM_SigScan(kVehicleResourceRequestSignature, target, 64) == target) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(target,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest),
+                            &trampoline)) {
+                g_vehicleResourceRequest =
+                    reinterpret_cast<VehicleResourceRequestFn>(trampoline);
+                LOGF("[addon] lightweight vehicle resource-request trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] lightweight vehicle resource-request trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+            }
+        } else {
+            LOGF("[addon] lightweight vehicle resource-request signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        }
+    }
+
+    if (!g_vehicleResourceManagerFinalize) {
+        const lm_address_t target =
+            static_cast<lm_address_t>(module.base + kVehicleResourceManagerFinalizeRva);
+        if (LM_SigScan(kVehicleResourceManagerFinalizeSignature, target, 64) == target) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(target,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleResourceManagerFinalize),
+                            &trampoline)) {
+                g_vehicleResourceManagerFinalize =
+                    reinterpret_cast<VehicleResourceManagerFinalizeFn>(trampoline);
+                LOGF("[addon] lightweight vehicle resource-manager-finalize trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] lightweight vehicle resource-manager-finalize trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+            }
+        } else {
+            LOGF("[addon] lightweight vehicle resource-manager-finalize signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        }
+    }
+}
+
 void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
 {
     // Keep only the targeted ADDON work-event instrumentation enabled in the
@@ -8560,6 +8613,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
+        InstallVehicleResourcePairLifecycleTraceHooks(module);
         InstallVehicleResourcePairScanTraceHook(module);
         InstallVehicleResourcePairResetTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
