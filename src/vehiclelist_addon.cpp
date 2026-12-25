@@ -3154,7 +3154,8 @@ int __stdcall HookedVehicleAvailabilityWrapper(uint32_t vehicleId)
 bool IsAddonSoloLookupId(uint32_t lookupId)
 {
     return lookupId == kAddonTestVehicleId ||
-           lookupId == kAddonTestManufacturerId;
+           lookupId == kAddonTestManufacturerId ||
+           lookupId == 435169; // donor Nissan R35 GT-R Egoist
 }
 
 // Passive trace of sub_301710. Its +0x214/+0x21C fields hold the sorted vehicle marker list.
@@ -3188,8 +3189,11 @@ char* __fastcall HookedSoloManufacturerVehicleMarkerBuild(void* self, void* edx)
 
         bool markerArrayReadable = headerReadable && markerCount == 0;
         bool testVehicleFound = false;
+        bool donorVehicleFound = false;
         uint32_t testVehicleIndex = UINT32_MAX;
+        uint32_t donorVehicleIndex = UINT32_MAX;
         uint8_t testVehicleFlag = 0;
+        uint8_t donorVehicleFlag = 0;
         if (headerReadable && markerCount > 0 && markerCount <= 4096 &&
             markerArray != 0 &&
             ReadableRange(static_cast<uintptr_t>(markerArray),
@@ -3208,17 +3212,24 @@ char* __fastcall HookedSoloManufacturerVehicleMarkerBuild(void* self, void* edx)
                     testVehicleFound = true;
                     testVehicleIndex = i;
                     testVehicleFlag = candidateFlag;
-                    break;
+                } else if (candidateId == 435169) {
+                    donorVehicleFound = true;
+                    donorVehicleIndex = i;
+                    donorVehicleFlag = candidateFlag;
                 }
+                if (testVehicleFound && donorVehicleFound)
+                    break;
             }
         }
 
-        LOGF("[addon][solo-marker-list] hit=%u caller=%08X self=%p contextOffset=%08X contextReadable=%u count=%u array=%08X headerReadable=%u arrayReadable=%u testVehicle={found:%u,index:%u,flag:%u} flags={229:%u,22A:%u,22B:%u,22C:%u} flagsReadable=%u result=%p",
+        LOGF("[addon][solo-marker-list] hit=%u caller=%08X self=%p contextOffset=%08X contextReadable=%u count=%u array=%08X headerReadable=%u arrayReadable=%u testVehicle={found:%u,index:%u,flag:%u} donorVehicle={found:%u,index:%u,flag:%u} flags={229:%u,22A:%u,22B:%u,22C:%u} flagsReadable=%u result=%p",
              hit, static_cast<uint32_t>(caller), self, contextOffset,
              contextReadable ? 1u : 0u, static_cast<unsigned>(markerCount),
              markerArray, headerReadable ? 1u : 0u,
              markerArrayReadable ? 1u : 0u, testVehicleFound ? 1u : 0u,
              testVehicleIndex, static_cast<unsigned>(testVehicleFlag),
+             donorVehicleFound ? 1u : 0u, donorVehicleIndex,
+             static_cast<unsigned>(donorVehicleFlag),
              static_cast<unsigned>(flag229), static_cast<unsigned>(flag22A),
              static_cast<unsigned>(flag22B), static_cast<unsigned>(flag22C),
              flagsReadable ? 1u : 0u, result);
