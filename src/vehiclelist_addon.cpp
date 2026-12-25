@@ -2183,13 +2183,17 @@ void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerGroupUpdateAHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const bool beforeActive =
-        LogManufacturerGroupRefresh("update-A", "before", hit, self, caller, hit <= 32);
+    uint8_t dirtyBefore = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyBefore);
+    const bool logBefore = hit <= 32 || dirtyBefore != 0;
+    LogManufacturerGroupRefresh("update-A", "before", hit, self, caller, logBefore);
 
     g_manufacturerGroupUpdateA(self);
 
+    uint8_t dirtyAfter = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyAfter);
     LogManufacturerGroupRefresh("update-A", "after", hit, self, caller,
-                                hit <= 32 || beforeActive);
+                                hit <= 32 || dirtyBefore != 0 || dirtyAfter != 0);
 }
 
 void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
@@ -2200,13 +2204,17 @@ void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
     const uint32_t hit =
         g_manufacturerGroupUpdateBHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const bool beforeActive =
-        LogManufacturerGroupRefresh("update-B", "before", hit, self, caller, hit <= 32);
+    uint8_t dirtyBefore = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyBefore);
+    const bool logBefore = hit <= 32 || dirtyBefore != 0;
+    LogManufacturerGroupRefresh("update-B", "before", hit, self, caller, logBefore);
 
     g_manufacturerGroupUpdateB(self);
 
+    uint8_t dirtyAfter = 0;
+    ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyAfter);
     LogManufacturerGroupRefresh("update-B", "after", hit, self, caller,
-                                hit <= 32 || beforeActive);
+                                hit <= 32 || dirtyBefore != 0 || dirtyAfter != 0);
 }
 
 bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
@@ -2380,6 +2388,11 @@ int __fastcall HookedManufacturerStateInitializeLightweight(void* self, void* ed
     ReadU32(object + 0xE4, e4Before);
     ReadU32(object + 0xF4, f4Before);
     ReadU32(object + 0xF8, f8Before);
+
+    // One bounded, read-only resource-map scan: identify which resource entries
+    // carry the 0x45D55 marker and whether the currently selected key has one.
+    if (kEnableManufacturerResourceCandidateScan && hit == 1)
+        LogManufacturerResourceComponentCandidates(object, key, hit);
 
     const int result = g_manufacturerStateInitialize(self, key);
 
