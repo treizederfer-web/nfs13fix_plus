@@ -2362,6 +2362,48 @@ void __fastcall HookedManufacturerGroupStateEnable(void* self, void* edx)
     }
 }
 
+int __fastcall HookedManufacturerStateInitializeLightweight(void* self, void* edx,
+                                                               uint32_t key)
+{
+    if (!g_manufacturerStateInitialize)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerStateInitializeHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint8_t e8Before = 0, e9Before = 0;
+    uint32_t dcBefore = 0, e4Before = 0, f4Before = 0, f8Before = 0;
+    ReadU8(object + 0xE8, e8Before);
+    ReadU8(object + 0xE9, e9Before);
+    ReadU32(object + 0xDC, dcBefore);
+    ReadU32(object + 0xE4, e4Before);
+    ReadU32(object + 0xF4, f4Before);
+    ReadU32(object + 0xF8, f8Before);
+
+    const int result = g_manufacturerStateInitialize(self, key);
+
+    uint8_t e8After = 0, e9After = 0;
+    uint32_t dcAfter = 0, e4After = 0, f4After = 0, f8After = 0;
+    ReadU8(object + 0xE8, e8After);
+    ReadU8(object + 0xE9, e9After);
+    ReadU32(object + 0xDC, dcAfter);
+    ReadU32(object + 0xE4, e4After);
+    ReadU32(object + 0xF4, f4After);
+    ReadU32(object + 0xF8, f8After);
+
+    if (hit <= 64) {
+        LOGF("[addon][manufacturer-state-init-light] hit=%u self=%p key=%08X result=%08X dc=%08X->%08X e4=%08X->%08X e8=%u->%u e9=%u->%u f4=%08X->%08X f8=%08X->%08X caller=%08X",
+             hit, self, key, static_cast<uint32_t>(result),
+             dcBefore, dcAfter, e4Before, e4After,
+             static_cast<unsigned>(e8Before), static_cast<unsigned>(e8After),
+             static_cast<unsigned>(e9Before), static_cast<unsigned>(e9After),
+             f4Before, f4After, f8Before, f8After,
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t key)
 {
     if (!g_manufacturerStateInitialize)
@@ -7861,6 +7903,57 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup dirty-set lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)));
+        }
+
+        // Trace the native state initializer that computes state+0xE8 by
+        // checking for the 0x45D55 component marker. This wrapper deliberately
+        // avoids the full resource-candidate scan used by diagnostics mode.
+        const lm_address_t coreManufacturerStateInitializeTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerStateInitializeRva);
+        if (LM_SigScan(kManufacturerStateInitializeSignature,
+                       coreManufacturerStateInitializeTarget, 64) ==
+            coreManufacturerStateInitializeTarget) {
+            lm_address_t coreManufacturerStateInitializeTrampoline = 0;
+            if (LM_HookCode(coreManufacturerStateInitializeTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerStateInitializeLightweight),
+                            &coreManufacturerStateInitializeTrampoline)) {
+                g_manufacturerStateInitialize =
+                    reinterpret_cast<ManufacturerStateInitializeFn>(
+                        coreManufacturerStateInitializeTrampoline);
+                LOGF("[addon] Manufacturer state-initialize lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer state-initialize lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer state-initialize lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)));
+        }
+
+        const lm_address_t coreManufacturerStateEnableTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupStateEnableRva);
+        if (LM_SigScan(kManufacturerGroupStateEnableSignature,
+                       coreManufacturerStateEnableTarget, 64) ==
+            coreManufacturerStateEnableTarget) {
+            lm_address_t coreManufacturerStateEnableTrampoline = 0;
+            if (LM_HookCode(coreManufacturerStateEnableTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupStateEnable),
+                            &coreManufacturerStateEnableTrampoline)) {
+                g_manufacturerGroupStateEnable =
+                    reinterpret_cast<ManufacturerGroupStateEnableFn>(
+                        coreManufacturerStateEnableTrampoline);
+                LOGF("[addon] Manufacturer state-enable lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer state-enable lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer state-enable lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
         }
 
         const lm_address_t coreManufacturerCatalogBuildTarget =
