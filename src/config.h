@@ -17,6 +17,7 @@ struct Settings {
     int dlssPreset = 0;     // ngx render preset hint, 0 = the dlss default
     bool log = false;       // NFS13Fix.log and NFS13Upscaler.log
     bool addonDiagnostics = false; // broad ADDON reverse-engineering hooks; requires Log=1
+    bool carSelectTrace = false; // lightweight one-shot Car Select builder trace; requires Log=1
     bool resourceDescriptorLookupTrace = false; // narrow resource-key lookup trace; requires Log=1
     bool vehicleContextTrace = false; // focused vehicle request/resource callback/scheduler/context trace; requires Log=1
     bool addonLoadPerformanceTrace = false; // low-noise ADDON load timing; requires Log=1
