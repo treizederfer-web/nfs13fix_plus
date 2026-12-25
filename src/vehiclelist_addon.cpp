@@ -1758,8 +1758,8 @@ std::atomic<uint32_t> g_manufacturerContextSelectHits{0};
 // 0x5F62F key. The state-init hook redirects that exact object once.
 std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
-// Re-arm only after the captured state has successfully initialized the
-// candidate key and confirmed the 0x45D55 marker. The atomic guard limits this to once.
+// Re-arm once after the captured Solo context initializes under its
+// original key; the group/context relationship is validated before dirtying.
 constexpr bool kEnableManufacturerProbeDirtyRearm = true;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
