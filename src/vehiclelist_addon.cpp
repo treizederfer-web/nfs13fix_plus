@@ -5998,6 +5998,11 @@ int __fastcall HookedVehicleResourceLookup(
     bool pathReadable = false;
     CopyVehicleResourcePath(object, mode, path, pathReadable);
 
+    // Keep the lightweight probe focused on the ADDON's resource key; the
+    // normal path still calls the original lookup without snapshot overhead.
+    if (!pathReadable || std::strstr(path, "2000000001") == nullptr)
+        return g_vehicleResourceLookup(self, mode, outValue);
+
     uint32_t outBefore = 0;
     uint32_t outAfter = 0;
     const bool outReadBefore = outValue &&
@@ -7916,6 +7921,71 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
 }
 
 
+void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
+{
+    // This traces the resource-key lookup for "2000000001_VEHICLESOUND",
+    // then the ADDON HI/LO bundle state machine and its component resolver.
+    // The wrappers are path-filtered / thread-local, so unrelated resources
+    // retain the original fast path in lightweight mode.
+    const auto install = [&module](uintptr_t rva, const char* signature,
+                                   lm_address_t hook, void** destination,
+                                   const char* label) {
+        const lm_address_t target = static_cast<lm_address_t>(module.base + rva);
+        if (LM_SigScan(signature, target, 64) != target) {
+            LOGF("[addon] lightweight %s signature mismatch at %p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+            return;
+        }
+
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(target, hook, &trampoline)) {
+            *destination = reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline));
+            LOGF("[addon] lightweight %s trace installed target=%p trampoline=%p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon] lightweight %s trace installation failed at %p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        }
+    };
+
+    if (!g_vehicleResourceLookup) {
+        void* trampoline = nullptr;
+        install(kVehicleResourceLookupRva, kVehicleResourceLookupSignature,
+                reinterpret_cast<lm_address_t>(&HookedVehicleResourceLookup),
+                &trampoline, "vehicle-resource-lookup");
+        g_vehicleResourceLookup =
+            reinterpret_cast<VehicleResourceLookupFn>(trampoline);
+    }
+
+    if (!g_vehicleResourceRecordResolve) {
+        void* trampoline = nullptr;
+        install(kVehicleResourceRecordResolveRva, kVehicleResourceRecordResolveSignature,
+                reinterpret_cast<lm_address_t>(&HookedVehicleResourceRecordResolve),
+                &trampoline, "vehicle-resource-record-resolve");
+        g_vehicleResourceRecordResolve =
+            reinterpret_cast<VehicleResourceRecordResolveFn>(trampoline);
+    }
+
+    if (!g_vehicleResourceCompletion) {
+        void* trampoline = nullptr;
+        install(kVehicleResourceCompletionRva, kVehicleResourceCompletionSignature,
+                reinterpret_cast<lm_address_t>(&HookedVehicleResourceCompletion),
+                &trampoline, "vehicle-resource-completion");
+        g_vehicleResourceCompletion =
+            reinterpret_cast<VehicleResourceCompletionFn>(trampoline);
+    }
+
+    if (!g_vehicleResourceStateMachine) {
+        void* trampoline = nullptr;
+        install(kVehicleResourceStateMachineRva, kVehicleResourceStateMachineSignature,
+                reinterpret_cast<lm_address_t>(&HookedVehicleResourceStateMachine),
+                &trampoline, "vehicle-resource-state-machine");
+        g_vehicleResourceStateMachine =
+            reinterpret_cast<VehicleResourceStateMachineFn>(trampoline);
+    }
+}
+
 void InstallVehicleResourcePairLifecycleTraceHooks(const lm_module_t& module)
 {
     // Observe the existing per-slot resource request and its asynchronous
@@ -8614,6 +8684,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
         InstallVehicleResourcePairLifecycleTraceHooks(module);
+        InstallVehicleResourceTargetTraceHooks(module);
         InstallVehicleResourcePairScanTraceHook(module);
         InstallVehicleResourcePairResetTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
