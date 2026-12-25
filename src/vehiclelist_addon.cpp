@@ -1445,6 +1445,8 @@ constexpr uintptr_t kManufacturerSecondaryCatalogBuildRva = 0x003052D0;
 const char kManufacturerSecondaryCatalogBuildSignature[] =
     "81 EC 34 02 00 00 53 56 8B F1";
 constexpr uintptr_t kSecondaryCatalogFilterTableRva = 0x0030404; // IDB offset 0x2F404 plus the dump's 0x1000 runtime bias.
+constexpr uintptr_t kSecondaryCatalogVehicleFilterTableRva = 0x00303E4; // dword_2F3E4
+constexpr uintptr_t kSecondaryCatalogStateTableRva = 0x00303DC; // dword_2F3DC
 
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
@@ -2143,6 +2145,15 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
     uint32_t sourceListSlot = 0;
     uint32_t sourceList = 0;
     uint32_t sourceCount = 0;
+    uint32_t sourceContextOffset = 0;
+    uint32_t stateTableSlot = 0;
+    uint32_t sourceStateBase = 0;
+    uint32_t sourceStateIndex = 0;
+    uint32_t filterTableSlot = 0;
+    uint32_t vehicleFilter = 0;
+    uint32_t vehicleFilterArray = 0;
+    uint32_t vehicleFilterCount = 0;
+    uint32_t vehicleFilterObject2C = 0;
     uint32_t descriptor = 0;
     uint32_t descriptorOffset = 0;
     uint32_t descriptorBase = 0;
@@ -2165,6 +2176,75 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         sourceSlotReadable &&
         ReadU32(static_cast<uintptr_t>(sourceList) + 110 * sizeof(uint32_t),
                 sourceCount);
+
+    // sub_2823F0 validates v25 by reading v25+4 as an offset into dword_2F3DC,
+    // then checking the context's +42676 state index. Capture that exact gate.
+    const bool sourceContextReadable =
+        sourceSlotReadable &&
+        ReadU32(static_cast<uintptr_t>(sourceList) + 4, sourceContextOffset);
+    const uintptr_t stateSlotAddress =
+        imageBase + kSecondaryCatalogStateTableRva +
+        static_cast<uintptr_t>(sourceContextOffset);
+    stateTableSlot = static_cast<uint32_t>(stateSlotAddress);
+    const bool stateSlotRead =
+        sourceContextReadable && ReadU32(stateSlotAddress, sourceStateBase);
+    const bool sourceStateIndexReadable =
+        stateSlotRead && sourceStateBase != 0 &&
+        ReadU32(static_cast<uintptr_t>(sourceStateBase) + 42676,
+                sourceStateIndex);
+
+    // sub_3042D0 also selects the independent VehicleFilter through
+    // dword_2F3E4 using the same context offset.
+    const uintptr_t filterSlotAddress =
+        imageBase + kSecondaryCatalogVehicleFilterTableRva +
+        static_cast<uintptr_t>(contextOffset);
+    filterTableSlot = static_cast<uint32_t>(filterSlotAddress);
+    const bool filterSlotRead =
+        contextReadable && ReadU32(filterSlotAddress, vehicleFilter);
+    const bool filterObjectReadable =
+        filterSlotRead && vehicleFilter != 0 &&
+        ReadU32(static_cast<uintptr_t>(vehicleFilter) + 4,
+                vehicleFilterArray) &&
+        ReadU32(static_cast<uintptr_t>(vehicleFilter) + 0x0C,
+                vehicleFilterCount) &&
+        ReadU32(static_cast<uintptr_t>(vehicleFilter) + 0x2C,
+                vehicleFilterObject2C);
+
+    bool filterArrayReadable = false;
+    bool filterAddonFound = false;
+    if (filterObjectReadable && vehicleFilterArray &&
+        vehicleFilterCount <= 32768) {
+        filterArrayReadable = ReadableRange(
+            static_cast<uintptr_t>(vehicleFilterArray),
+            static_cast<size_t>(vehicleFilterCount) * 8);
+        if (filterArrayReadable) {
+            uint32_t low = 0;
+            uint32_t high = vehicleFilterCount;
+            while (low < high) {
+                const uint32_t middle = low + (high - low) / 2;
+                uint32_t candidateId = 0;
+                if (!ReadU32(static_cast<uintptr_t>(vehicleFilterArray) +
+                                 static_cast<uintptr_t>(middle) * 8,
+                             candidateId)) {
+                    filterArrayReadable = false;
+                    break;
+                }
+                if (candidateId < kAddonTestVehicleId)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            if (filterArrayReadable && low < vehicleFilterCount) {
+                uint32_t candidateId = 0;
+                filterAddonFound =
+                    ReadU32(static_cast<uintptr_t>(vehicleFilterArray) +
+                                static_cast<uintptr_t>(low) * 8,
+                            candidateId) &&
+                    candidateId == kAddonTestVehicleId;
+            }
+        }
+    }
+
     bool descriptorReadable = false;
     bool chunkReadable = false;
     bool itemArrayReadable = false;
@@ -2227,13 +2307,22 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         g_manufacturerSecondaryCatalogBuildHits.fetch_add(
             1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotRead=%u sourceListNonNull=%u sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
+        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotRead=%u sourceListNonNull=%u sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u sourceContextOffset=%08X sourceContextReadable=%u stateTableSlot=%08X stateSlotRead=%u sourceStateBase=%08X sourceStateIndex=%u sourceStateIndexReadable=%u stateGatePass=%u filterTableSlot=%08X filterSlotRead=%u vehicleFilter=%08X filterObjectReadable=%u filterArray=%08X filterArrayReadable=%u filterCount=%u filterObject2C=%08X filterAddonFound=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
              self, static_cast<uint32_t>(imageBase), contextOffset,
              contextReadable ? 1u : 0u, sourceListSlot, sourceList,
              sourceSlotRead ? 1u : 0u, sourceListNonNull ? 1u : 0u,
               sourceSlotReadable ? 1u : 0u, sourceCount,
-             sourceCountReadable ? 1u : 0u, descriptor,
+             sourceCountReadable ? 1u : 0u, sourceContextOffset,
+              sourceContextReadable ? 1u : 0u, stateTableSlot,
+              stateSlotRead ? 1u : 0u, sourceStateBase, sourceStateIndex,
+              sourceStateIndexReadable ? 1u : 0u,
+              sourceStateIndexReadable && sourceStateIndex <= 0x0B ? 1u : 0u,
+              filterTableSlot, filterSlotRead ? 1u : 0u, vehicleFilter,
+              filterObjectReadable ? 1u : 0u, vehicleFilterArray,
+              filterArrayReadable ? 1u : 0u, vehicleFilterCount,
+              vehicleFilterObject2C, filterAddonFound ? 1u : 0u,
+              descriptor,
              descriptorOffset, descriptorBase, descriptorReadable ? 1u : 0u,
              chunk, chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
              itemArray, itemArrayReadable ? 1u : 0u, scanned,
