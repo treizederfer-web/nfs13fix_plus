@@ -1438,6 +1438,13 @@ constexpr uintptr_t kManufacturerGroupSelectRva = 0x00303AF0;
 const char kManufacturerGroupSelectSignature[] =
     "51 53 55 8B 6C 24 ? 8B D9 8B 0B";
 
+// sub_3042D0 builds the parallel category-based vehicle catalogue. Its
+// secondary source list is read through context+0x2F404, separately from
+// VehicleList and the manufacturer hierarchy.
+constexpr uintptr_t kManufacturerSecondaryCatalogBuildRva = 0x003052D0;
+const char kManufacturerSecondaryCatalogBuildSignature[] =
+    "81 EC 34 02 00 00 53 56 8B F1";
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1768,6 +1775,11 @@ using ManufacturerGroupSelectFn =
     int (__thiscall*)(void* self, int context, int callback, uint32_t key);
 ManufacturerGroupSelectFn g_manufacturerGroupSelect = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupSelectHits{0};
+
+using ManufacturerSecondaryCatalogBuildFn =
+    int (__fastcall*)(void* self, void* edx);
+ManufacturerSecondaryCatalogBuildFn g_manufacturerSecondaryCatalogBuild = nullptr;
+std::atomic<uint32_t> g_manufacturerSecondaryCatalogBuildHits{0};
 
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
@@ -2112,6 +2124,111 @@ int __fastcall HookedManufacturerGroupSelect(
              static_cast<unsigned>(countAfter),
              static_cast<unsigned>(capacityAfter), entriesAfter,
              foundAfter ? 1u : 0u, static_cast<unsigned>(flagAfter), result);
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerSecondaryCatalogBuild(
+    void* self, void* edx)
+{
+    if (!g_manufacturerSecondaryCatalogBuild)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+
+    uint32_t context = 0;
+    uint32_t sourceList = 0;
+    uint32_t sourceCount = 0;
+    uint32_t descriptor = 0;
+    uint32_t descriptorOffset = 0;
+    uint32_t chunk = 0;
+    uint32_t itemArray = 0;
+    uint32_t selectedVehicle = 0;
+    uint16_t itemCount = 0;
+
+    const bool contextReadable = ReadU32(object + 0x28, context) && context != 0;
+    const bool sourceReadable =
+        contextReadable &&
+        ReadU32(static_cast<uintptr_t>(context) + 0x002F404, sourceList) &&
+        sourceList != 0;
+    const bool sourceCountReadable =
+        sourceReadable &&
+        ReadU32(static_cast<uintptr_t>(sourceList) + 110 * sizeof(uint32_t),
+                sourceCount);
+    bool descriptorReadable = false;
+    bool chunkReadable = false;
+    bool itemArrayReadable = false;
+    if (sourceReadable) {
+        descriptorReadable =
+            ReadU32(static_cast<uintptr_t>(sourceList) + 104 * sizeof(uint32_t),
+                    descriptor) &&
+            ReadU32(static_cast<uintptr_t>(sourceList) + 105 * sizeof(uint32_t),
+                    descriptorOffset) &&
+            descriptor != 0;
+        if (descriptorReadable) {
+            uint32_t descriptorBase = 0;
+            if (ReadU32(static_cast<uintptr_t>(descriptor) + 0x28,
+                        descriptorBase)) {
+                const uintptr_t chunkAddress =
+                    static_cast<uintptr_t>(descriptorBase) + descriptorOffset;
+                chunk = static_cast<uint32_t>(chunkAddress);
+                chunkReadable =
+                    ReadU16(chunkAddress + 0x14, itemCount) &&
+                    ReadU32(chunkAddress + 0x10, itemArray);
+                itemArrayReadable = chunkReadable &&
+                    itemArray != 0 && itemCount <= 4096 &&
+                    ReadableRange(static_cast<uintptr_t>(itemArray),
+                                  static_cast<size_t>(itemCount) * sizeof(uint32_t));
+            }
+        }
+    }
+
+    ReadU32(object + 0x24, selectedVehicle);
+
+    uint32_t scanned = 0;
+    uint32_t addonIndex = UINT32_MAX;
+    uint32_t addonOccurrences = 0;
+    uint32_t firstVehicle = 0;
+    uint32_t lastVehicle = 0;
+    if (itemArrayReadable && sourceCountReadable) {
+        const uint32_t scanCount =
+            (sourceCount < itemCount ? sourceCount : itemCount);
+        for (uint32_t i = 0; i < scanCount; ++i) {
+            uint32_t item = 0;
+            uint32_t vehicleId = 0;
+            if (!ReadU32(static_cast<uintptr_t>(itemArray) +
+                         static_cast<uintptr_t>(i) * sizeof(uint32_t), item) ||
+                !item ||
+                !ReadU32(static_cast<uintptr_t>(item) + 0x14, vehicleId))
+                break;
+            if (scanned == 0)
+                firstVehicle = vehicleId;
+            lastVehicle = vehicleId;
+            if (vehicleId == kAddonTestVehicleId) {
+                addonIndex = i;
+                ++addonOccurrences;
+            }
+            ++scanned;
+        }
+    }
+
+    const int result = g_manufacturerSecondaryCatalogBuild(self, edx);
+    const uint32_t hit =
+        g_manufacturerSecondaryCatalogBuildHits.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (hit <= 64) {
+        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X context=%08X contextReadable=%u sourceList=%08X sourceReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
+             self, static_cast<uint32_t>(imageBase), context,
+             contextReadable ? 1u : 0u, sourceList, sourceReadable ? 1u : 0u,
+             sourceCount, sourceCountReadable ? 1u : 0u, descriptor,
+             descriptorOffset, descriptorReadable ? 1u : 0u, chunk,
+             chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
+             itemArray, itemArrayReadable ? 1u : 0u, scanned,
+             addonOccurrences, addonIndex, firstVehicle, lastVehicle,
+             selectedVehicle, result);
     }
     return result;
 }
@@ -9021,6 +9138,40 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup selection-path lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
+        }
+
+        // Trace the parallel category-based menu builder. Its source array
+        // is not the VehicleList table; log its count and whether the ADDON ID
+        // is present before it populates the secondary category hierarchy.
+        const lm_address_t coreManufacturerSecondaryCatalogBuildTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerSecondaryCatalogBuildRva);
+        if (LM_SigScan(kManufacturerSecondaryCatalogBuildSignature,
+                       coreManufacturerSecondaryCatalogBuildTarget, 64) ==
+            coreManufacturerSecondaryCatalogBuildTarget) {
+            lm_address_t coreManufacturerSecondaryCatalogBuildTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerSecondaryCatalogBuildTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerSecondaryCatalogBuild),
+                    &coreManufacturerSecondaryCatalogBuildTrampoline)) {
+                g_manufacturerSecondaryCatalogBuild =
+                    reinterpret_cast<ManufacturerSecondaryCatalogBuildFn>(
+                        coreManufacturerSecondaryCatalogBuildTrampoline);
+                LOGF("[addon] Secondary category catalogue lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerSecondaryCatalogBuildTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerSecondaryCatalogBuildTrampoline)));
+            } else {
+                LOGF("[addon] Secondary category catalogue lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerSecondaryCatalogBuildTarget)));
+            }
+        } else {
+            LOGF("[addon] Secondary category catalogue lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerSecondaryCatalogBuildTarget)));
         }
 
         // Observe which entries sub_3029D0 activates from the current
