@@ -15,6 +15,7 @@
 #include "vehicle_resource_insert_trace.h"
 #include "vehiclelist_membership_trace.h"
 #include "rollout_trace.h"
+#include "carselect_trace.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
@@ -32,6 +33,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
             if (addonDiagnostics) {
                 vehicle_resource_insert_trace::Init();
                 vehiclelist_membership_trace::Init();
+                carselect_trace::Init();
             }
         }
         if (cfg.rolloutTrace && cfg.log)
