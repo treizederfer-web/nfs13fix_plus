@@ -2331,6 +2331,152 @@ char __fastcall HookedManufacturerSoloModeGate(void* self, void* edx)
     return result;
 }
 
+void LogManufacturerScalarLookupCandidates(
+    void* object, int decodedValue, uint32_t hit)
+{
+    const uintptr_t self = reinterpret_cast<uintptr_t>(object);
+    uint32_t collectionBase32 = 0;
+    uint32_t collectionOffset = 0;
+    uint32_t resourceData32 = 0;
+    uint32_t entries32 = 0;
+    uint32_t globalKey = 0;
+    uint16_t entryCount = 0;
+
+    if (!ReadU32(self + 0x84, collectionBase32) || !collectionBase32 ||
+        !ReadU32(self + 0x88, collectionOffset) ||
+        !ReadU32(static_cast<uintptr_t>(collectionBase32) + 0x28, resourceData32) ||
+        !resourceData32 ||
+        static_cast<uintptr_t>(resourceData32) >
+            std::numeric_limits<uintptr_t>::max() - collectionOffset - 0x18) {
+        LOGF("[addon][manufacturer-scalar-lookup-table] hit=%u decoded=%08X readable=0 reason=header",
+             hit, static_cast<uint32_t>(decodedValue));
+        return;
+    }
+
+    const uintptr_t table = static_cast<uintptr_t>(resourceData32) + collectionOffset;
+    if (!ReadU16(table + 0x14, entryCount) ||
+        !ReadU32(table + 0x10, entries32) || !entries32 ||
+        !ReadU32(0x011A2678u, globalKey)) {
+        LOGF("[addon][manufacturer-scalar-lookup-table] hit=%u decoded=%08X readable=0 reason=entries",
+             hit, static_cast<uint32_t>(decodedValue));
+        return;
+    }
+
+    constexpr uint32_t kMaxEntries = 1024;
+    constexpr uint32_t kMaxComponents = 256;
+    constexpr uint32_t kMaxPrintedCandidates = 32;
+    const uint32_t scanCount = entryCount < kMaxEntries ? entryCount : kMaxEntries;
+    if (scanCount && !IsValidReadArray(entries32, scanCount, sizeof(uint32_t))) {
+        LOGF("[addon][manufacturer-scalar-lookup-table] hit=%u decoded=%08X readable=0 reason=array count=%u entries=%08X globalKey=%08X",
+             hit, static_cast<uint32_t>(decodedValue), entryCount, entries32, globalKey);
+        return;
+    }
+
+    using ResolveComponentValue = uintptr_t (__thiscall*)(
+        void* componentRecord, void* resourceItem, int zero);
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const auto resolveComponentValue =
+        reinterpret_cast<ResolveComponentValue>(imageBase + 0x0000E810);
+
+    uint32_t readableItems = 0;
+    uint32_t unreadableItems = 0;
+    uint32_t itemsWithGlobalKey = 0;
+    uint32_t resolvedCandidates = 0;
+    uint32_t exactMatches = 0;
+    uint32_t printedCandidates = 0;
+
+    LOGF("[addon][manufacturer-scalar-lookup-table] hit=%u decoded=%08X object=%08X collection=%08X offset=%08X data=%08X count=%u entries=%08X globalKey=%08X",
+         hit, static_cast<uint32_t>(decodedValue), static_cast<uint32_t>(self),
+         collectionBase32, collectionOffset, resourceData32,
+         static_cast<unsigned>(entryCount), entries32, globalKey);
+
+    for (uint32_t i = 0; i < scanCount; ++i) {
+        uint32_t item32 = 0;
+        if (!ReadU32(static_cast<uintptr_t>(entries32) + i * sizeof(uint32_t), item32) ||
+            !item32) {
+            ++unreadableItems;
+            continue;
+        }
+
+        const uintptr_t item = static_cast<uintptr_t>(item32);
+        uint32_t root32 = 0;
+        uint32_t itemOffset = 0;
+        uint32_t componentData32 = 0;
+        if (!ReadU32(item, root32) || !root32 ||
+            !ReadU32(item + 0x04, itemOffset) ||
+            !ReadU32(static_cast<uintptr_t>(root32) + 0x28, componentData32) ||
+            !componentData32 ||
+            static_cast<uintptr_t>(componentData32) >
+                std::numeric_limits<uintptr_t>::max() - itemOffset - 0x10) {
+            ++unreadableItems;
+            continue;
+        }
+
+        const uintptr_t componentHeader =
+            static_cast<uintptr_t>(componentData32) + itemOffset;
+        uint16_t componentCount = 0;
+        uint32_t componentRecords32 = 0;
+        if (!ReadU16(componentHeader + 0x02, componentCount) ||
+            !ReadU32(componentHeader + 0x0C, componentRecords32) ||
+            (componentCount && !componentRecords32)) {
+            ++unreadableItems;
+            continue;
+        }
+
+        ++readableItems;
+        const uint32_t componentScanCount =
+            componentCount < kMaxComponents ? componentCount : kMaxComponents;
+        bool foundGlobalKey = false;
+        uint32_t foundComponentIndex = 0xFFFFFFFFu;
+        uint32_t candidateValue = 0;
+        uint32_t resultPointer32 = 0;
+
+        for (uint32_t j = 0; j < componentScanCount; ++j) {
+            const uintptr_t record = static_cast<uintptr_t>(componentRecords32) +
+                                     static_cast<uintptr_t>(j) * 28u;
+            uint32_t componentKey = 0;
+            if (!ReadU32(record + 0x0C, componentKey))
+                continue;
+            if (componentKey != globalKey)
+                continue;
+
+            foundGlobalKey = true;
+            foundComponentIndex = j;
+            const uintptr_t resolved =
+                resolveComponentValue(reinterpret_cast<void*>(record + 0x0C),
+                                      reinterpret_cast<void*>(item), 0);
+            if (resolved <= 0xFFFFFFFFu)
+                resultPointer32 = static_cast<uint32_t>(resolved);
+            ReadU32(resolved, candidateValue);
+            break;
+        }
+
+        if (!foundGlobalKey)
+            continue;
+
+        ++itemsWithGlobalKey;
+        if (resultPointer32)
+            ++resolvedCandidates;
+        const bool exact = candidateValue == static_cast<uint32_t>(decodedValue);
+        if (exact)
+            ++exactMatches;
+
+        if (printedCandidates < kMaxPrintedCandidates) {
+            LOGF("[addon][manufacturer-scalar-lookup-candidate] hit=%u index=%u item=%08X components=%u componentIndex=%u resultPtr=%08X value=%08X exact=%u",
+                 hit, i, item32, static_cast<unsigned>(componentCount),
+                 foundComponentIndex, resultPointer32, candidateValue,
+                 exact ? 1u : 0u);
+            ++printedCandidates;
+        }
+    }
+
+    LOGF("[addon][manufacturer-scalar-lookup-table-summary] hit=%u decoded=%08X scanned=%u readable=%u unreadable=%u globalKeyItems=%u resolved=%u exactMatches=%u printed=%u truncated=%u",
+         hit, static_cast<uint32_t>(decodedValue), scanCount, readableItems,
+         unreadableItems, itemsWithGlobalKey, resolvedCandidates, exactMatches,
+         printedCandidates, entryCount > scanCount ? 1u : 0u);
+}
+
 int __fastcall HookedManufacturerScalarLookup(
     void* self, void* edx, int decodedValue)
 {
@@ -2342,6 +2488,9 @@ int __fastcall HookedManufacturerScalarLookup(
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (caller == imageBase + 0x00274DE6) {
+        static std::atomic<uint32_t> candidateTraceHits{0};
+        const uint32_t hit = candidateTraceHits.fetch_add(1) + 1;
+        LogManufacturerScalarLookupCandidates(self, decodedValue, hit);
         LOGF("[addon][manufacturer-scalar-lookup] self=%p decodedValue=%08X lookupResult=%08X caller=%08X",
              self, static_cast<uint32_t>(decodedValue),
              static_cast<uint32_t>(result), static_cast<uint32_t>(caller));
