@@ -1812,9 +1812,10 @@ SoloManufacturerConfigLookupFn g_soloManufacturerConfigLookup = nullptr;
 std::atomic<uint32_t> g_soloManufacturerConfigLookupHits{0};
 
 using SoloManufacturerMembershipFn =
-    uint8_t (__thiscall*)(void* self, uint32_t vehicleId);
+    uint8_t (__thiscall*)(void* self, uint32_t manufacturerId);
 SoloManufacturerMembershipFn g_soloManufacturerMembership = nullptr;
 std::atomic<uint32_t> g_soloManufacturerMembershipHits{0};
+thread_local uint32_t g_soloMenuCurrentManufacturerId = 0;
 
 using SoloManufacturerResourceItemEligibilityFn =
     uint8_t (__thiscall*)(void* self, void* item);
@@ -3096,7 +3097,10 @@ uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint32_t previousManufacturerId = g_soloMenuCurrentManufacturerId;
+    g_soloMenuCurrentManufacturerId = manufacturerId;
     const uint8_t result = g_soloManufacturerMembership(self, manufacturerId);
+    g_soloMenuCurrentManufacturerId = previousManufacturerId;
 
     if (manufacturerId == kAddonTestManufacturerId) {
         uint32_t context = 0, manager = 0;
@@ -3163,7 +3167,8 @@ uint8_t __fastcall HookedSoloManufacturerResourceItemEligibility(
 
     const uintptr_t moduleBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (caller == moduleBase + 0x002FF681) {
+    if (caller == moduleBase + 0x002FF681 &&
+        g_soloMenuCurrentManufacturerId == kAddonTestManufacturerId) {
         const uintptr_t entry = reinterpret_cast<uintptr_t>(item);
         uint32_t key18 = 0, key1C = 0, id20 = 0, id24 = 0, id28 = 0;
         ReadU32(entry + 0x18, key18);
