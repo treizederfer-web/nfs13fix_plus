@@ -53,7 +53,7 @@ constexpr uint32_t kManufacturerProbeOriginalKey = 0x0005F62F;
 constexpr uint32_t kManufacturerProbeCandidateKey = 0x0010FEAF; // resource-table index 31
 // TEMPORARY, narrowly scoped validation: redirect only the captured EasyDrive
 // state that was about to initialize 0x5F62F, then re-arm its native group refresh once.
-constexpr bool kEnableManufacturerProbeRedirect = true;
+constexpr bool kEnableManufacturerProbeRedirect = false;
 // Read-only scan of the native resource table; does not alter resource selection.
 constexpr bool kEnableManufacturerResourceCandidateScan = true;
 
@@ -1744,7 +1744,7 @@ std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
 // Re-arm only after the captured state has successfully initialized the
 // candidate key and confirmed the 0x45D55 marker. The atomic guard limits this to once.
-constexpr bool kEnableManufacturerProbeDirtyRearm = true;
+constexpr bool kEnableManufacturerProbeDirtyRearm = false;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
