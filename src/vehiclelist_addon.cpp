@@ -1444,7 +1444,7 @@ const char kManufacturerGroupSelectSignature[] =
 constexpr uintptr_t kManufacturerSecondaryCatalogBuildRva = 0x003052D0;
 const char kManufacturerSecondaryCatalogBuildSignature[] =
     "81 EC 34 02 00 00 53 56 8B F1";
-constexpr uintptr_t kSecondaryCatalogFilterTableRva = 0x002F404;
+constexpr uintptr_t kSecondaryCatalogFilterTableRva = 0x0030404; // IDB offset 0x2F404 plus the dump's 0x1000 runtime bias.
 
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
@@ -2157,10 +2157,10 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         imageBase + kSecondaryCatalogFilterTableRva +
         static_cast<uintptr_t>(contextOffset);
     sourceListSlot = static_cast<uint32_t>(sourceSlotAddress);
-    const bool sourceSlotReadable =
-        contextReadable &&
-        ReadU32(sourceSlotAddress, sourceList) &&
-        sourceList != 0;
+    const bool sourceSlotRead =
+        contextReadable && ReadU32(sourceSlotAddress, sourceList);
+    const bool sourceListNonNull = sourceSlotRead && sourceList != 0;
+    const bool sourceSlotReadable = sourceListNonNull;
     const bool sourceCountReadable =
         sourceSlotReadable &&
         ReadU32(static_cast<uintptr_t>(sourceList) + 110 * sizeof(uint32_t),
@@ -2227,11 +2227,12 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         g_manufacturerSecondaryCatalogBuildHits.fetch_add(
             1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
+        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotRead=%u sourceListNonNull=%u sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
              self, static_cast<uint32_t>(imageBase), contextOffset,
              contextReadable ? 1u : 0u, sourceListSlot, sourceList,
-             sourceSlotReadable ? 1u : 0u, sourceCount,
+             sourceSlotRead ? 1u : 0u, sourceListNonNull ? 1u : 0u,
+              sourceSlotReadable ? 1u : 0u, sourceCount,
              sourceCountReadable ? 1u : 0u, descriptor,
              descriptorOffset, descriptorBase, descriptorReadable ? 1u : 0u,
              chunk, chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
