@@ -77,6 +77,7 @@ using GameAllocFn = void* (__thiscall *)(
 std::mutex g_mutex;
 std::atomic<bool> g_enableDiagnostics{false};
 std::atomic<bool> g_enableLoadPerformanceTrace{false};
+std::atomic<bool> g_enableAddonNOnlineFallback{false};
 
 struct AddonLoadPerfCounters {
     std::atomic<uint64_t> calls{0};
@@ -3246,14 +3247,24 @@ uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t vehicleId,
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uint32_t result =
+    const uint32_t originalResult =
         g_soloManufacturerConfigLookup(vehicleId, configIndex);
+    uint32_t result = originalResult;
+    uint32_t donorFallback = 0;
+    if (vehicleId == kAddonTestVehicleId && configIndex == 0 &&
+        originalResult == 0 &&
+        g_enableAddonNOnlineFallback.load(std::memory_order_relaxed)) {
+        donorFallback = g_soloManufacturerConfigLookup(kDonorVehicleId, 0);
+        if (donorFallback)
+            result = donorFallback;
+    }
 
     if (IsAddonSoloLookupId(vehicleId)) {
         const uint32_t hit =
             g_soloManufacturerConfigLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        LOGF("[addon][solo-menu-config-query] hit=%u lookupId=%08X configIndex=%u result=%08X caller=%08X",
-             hit, vehicleId, configIndex, result, static_cast<uint32_t>(caller));
+        LOGF("[addon][solo-menu-config-query] hit=%u lookupId=%08X configIndex=%u original=%08X donorFallback=%08X result=%08X caller=%08X",
+             hit, vehicleId, configIndex, originalResult, donorFallback, result,
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -9661,6 +9672,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
     const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
+    const bool enableAddonNOnlineFallback = (options & 0x10) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -11550,15 +11562,18 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 } // namespace
 
 void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
-          bool enableVehicleContextTrace, bool enableLoadPerformanceTrace)
+          bool enableVehicleContextTrace, bool enableLoadPerformanceTrace,
+          bool enableAddonNOnlineFallback)
 {
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
     g_enableLoadPerformanceTrace.store(enableLoadPerformanceTrace, std::memory_order_relaxed);
+    g_enableAddonNOnlineFallback.store(enableAddonNOnlineFallback, std::memory_order_relaxed);
     const uintptr_t options =
         (enableDiagnostics ? 0x1u : 0u) |
         (enableDescriptorLookupTrace ? 0x2u : 0u) |
         (enableVehicleContextTrace ? 0x4u : 0u) |
-        (enableLoadPerformanceTrace ? 0x8u : 0u);
+        (enableLoadPerformanceTrace ? 0x8u : 0u) |
+        (enableAddonNOnlineFallback ? 0x10u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
