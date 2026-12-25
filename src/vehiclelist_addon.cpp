@@ -1388,6 +1388,13 @@ constexpr uintptr_t kVehicleFilterContainsVehicleIdRva = 0x00288F60;
 const char kVehicleFilterContainsVehicleIdSignature[] =
     "51 8B 41 04 8B 49 0C 56 8D 34 C8 C6 44 24 04 00 8B 54 24 04 52 8D 4C 24 10 51 56 50 E8 BF 12 01 00 83 C4 10 3B C6 5E 74 11 8B 10 3B 54 24 08 75 09 B8 01 00 00 00 59 C2 04 00";
 
+// Vehicle metadata property lookup used before the secondary VehicleFilter gate.
+// ADDON IDs are absent from the stock 0xFCF3DC metadata table, so use the donor's
+// corresponding property values while keeping the ADDON VehicleList ID unchanged.
+constexpr uintptr_t kVehicleMetadataPropertyQueryRva = 0x0032E740; // IDA sub_32D740
+const char kVehicleMetadataPropertyQuerySignature[] =
+    "81 EC 20 04 00 00 8B 84 24 24 04 00 00 8B 09 56 33 F6 89 84 24 04 02 00 00 8D 94 24 A4 01 00 00 33 C0 68 DC F3 FC 00";
+
 constexpr uintptr_t kVehicleFilterIsVehicleAvailableRva = 0x0028CC30;
 const char kVehicleFilterIsVehicleAvailableSignature[] =
     "51 57 8B F9 80 7F 2C 00 74 16 8B 44 24 10 8B 4C 24 0C 50 51 8B CF E8 55 C3 FF FF 5F 59 C2 08 00 8B 47 04 8B 57 0C 53 56 8D 1C D0 C6 44 24 0C 00 8B 4C 24 0C 51 8D 54 24 18 52 53 50 E8 CF D5 00 00";
@@ -1817,6 +1824,11 @@ using VehicleFilterContainsFn = BOOL (__thiscall*)(void* self, uint32_t vehicleI
 VehicleFilterContainsFn g_vehicleFilterContains = nullptr;
 std::atomic<uint32_t> g_testVehicleFilterHits{0};
 std::atomic<uint32_t> g_secondaryCatalogFilterQueryHits{0};
+
+using VehicleMetadataPropertyQueryFn =
+    int (__thiscall*)(void* self, uint32_t vehicleId, uint32_t propertyIndex);
+VehicleMetadataPropertyQueryFn g_vehicleMetadataPropertyQuery = nullptr;
+std::atomic<uint32_t> g_vehicleMetadataPropertyQueryHits{0};
 
 using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t vehicleId, uint32_t condition);
 VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
@@ -3446,6 +3458,33 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
             LOGF("[addon][secondary-filter-query] hit=%u filter=%p requested=%u original=%d returned=%d caller=%08X",
                  hit, self, vehicleId, static_cast<int>(result),
                  static_cast<int>(result), static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedVehicleMetadataPropertyQuery(
+    void* self, void* edx, uint32_t vehicleId, uint32_t propertyIndex)
+{
+    if (!g_vehicleMetadataPropertyQuery)
+        return 0;
+
+    if (vehicleId != kAddonTestVehicleId)
+        return g_vehicleMetadataPropertyQuery(self, vehicleId, propertyIndex);
+
+    // sub_2F21B0 queries property 0 before it even asks VehicleFilter whether
+    // the ID is allowed. The ADDON has no stock row in 0xFCF3DC, so this lookup
+    // would return zero and prevent the ADDON from entering the category lists.
+    // The ADDON currently uses the donor's vehicle metadata; alias every property
+    // query to that donor while preserving the original resource-manager context.
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result =
+        g_vehicleMetadataPropertyQuery(self, kDonorVehicleId, propertyIndex);
+    const uint32_t hit =
+        g_vehicleMetadataPropertyQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-metadata-property] hit=%u context=%p requested=%u donor=%u property=%u result=%d caller=%08X",
+             hit, self, vehicleId, kDonorVehicleId, propertyIndex, result,
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -10093,6 +10132,35 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterContainsTarget)));
         }
 
+        const lm_address_t coreVehicleMetadataPropertyQueryTarget =
+            static_cast<lm_address_t>(module.base + kVehicleMetadataPropertyQueryRva);
+        if (LM_SigScan(kVehicleMetadataPropertyQuerySignature,
+                       coreVehicleMetadataPropertyQueryTarget, 64) ==
+            coreVehicleMetadataPropertyQueryTarget) {
+            lm_address_t coreVehicleMetadataPropertyQueryTrampoline = 0;
+            if (LM_HookCode(
+                    coreVehicleMetadataPropertyQueryTarget,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleMetadataPropertyQuery),
+                    &coreVehicleMetadataPropertyQueryTrampoline)) {
+                g_vehicleMetadataPropertyQuery =
+                    reinterpret_cast<VehicleMetadataPropertyQueryFn>(
+                        coreVehicleMetadataPropertyQueryTrampoline);
+                LOGF("[addon] Vehicle metadata-property donor-alias hook installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreVehicleMetadataPropertyQueryTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreVehicleMetadataPropertyQueryTrampoline)));
+            } else {
+                LOGF("[addon] Vehicle metadata-property donor-alias hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreVehicleMetadataPropertyQueryTarget)));
+            }
+        } else {
+            LOGF("[addon] Vehicle metadata-property signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreVehicleMetadataPropertyQueryTarget)));
+        }
+
         // Keep the next availability gate observable in lightweight mode.
         // The addon-specific hook logs only when the test vehicle is queried,
         // while the caller-filtered path captures the actual Change Car selection.
@@ -11265,6 +11333,35 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] VehicleFilter ContainsVehicleId signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterContainsTarget)));
+    }
+
+    const lm_address_t vehicleMetadataPropertyQueryTarget =
+        static_cast<lm_address_t>(module.base + kVehicleMetadataPropertyQueryRva);
+    if (LM_SigScan(kVehicleMetadataPropertyQuerySignature,
+                   vehicleMetadataPropertyQueryTarget, 64) ==
+        vehicleMetadataPropertyQueryTarget) {
+        lm_address_t vehicleMetadataPropertyQueryTrampoline = 0;
+        if (LM_HookCode(
+                vehicleMetadataPropertyQueryTarget,
+                reinterpret_cast<lm_address_t>(&HookedVehicleMetadataPropertyQuery),
+                &vehicleMetadataPropertyQueryTrampoline)) {
+            g_vehicleMetadataPropertyQuery =
+                reinterpret_cast<VehicleMetadataPropertyQueryFn>(
+                    vehicleMetadataPropertyQueryTrampoline);
+            LOGF("[addon] Vehicle metadata-property donor-alias hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleMetadataPropertyQueryTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleMetadataPropertyQueryTrampoline)));
+        } else {
+            LOGF("[addon] Vehicle metadata-property donor-alias hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleMetadataPropertyQueryTarget)));
+        }
+    } else {
+        LOGF("[addon] Vehicle metadata-property signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(
+                 vehicleMetadataPropertyQueryTarget)));
     }
 
     const lm_address_t vehicleFilterAvailableTarget =
