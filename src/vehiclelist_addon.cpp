@@ -1736,6 +1736,7 @@ std::atomic<uint32_t> g_testVehicleEntryLookupHits{0};
 using VehicleFilterContainsFn = BOOL (__thiscall*)(void* self, uint32_t vehicleId);
 VehicleFilterContainsFn g_vehicleFilterContains = nullptr;
 std::atomic<uint32_t> g_testVehicleFilterHits{0};
+std::atomic<uint32_t> g_secondaryCatalogFilterQueryHits{0};
 
 using VehicleFilterIsAvailableFn = uint8_t (__thiscall*)(void* self, uint32_t vehicleId, uint32_t condition);
 VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
@@ -2497,12 +2498,31 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
         return FALSE;
 
     const bool addonVehicle = vehicleId == kAddonTestVehicleId;
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t moduleBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // Return addresses for the three VehicleFilter calls inside sub_3042D0:
+    // category loop, descriptor-derived special entries, and variants.
+    const bool fromSecondaryCatalog =
+        caller == moduleBase + 0x003055F5 ||
+        caller == moduleBase + 0x003056CC ||
+        caller == moduleBase + 0x00305793;
     const bool diagnostics =
         g_enableDiagnostics.load(std::memory_order_relaxed);
     if (addonVehicle && !diagnostics) {
         const BOOL originalResult = g_vehicleFilterContains(self, vehicleId);
         const uint32_t hit =
             g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (fromSecondaryCatalog) {
+            const uint32_t queryHit =
+                g_secondaryCatalogFilterQueryHits.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+            if (queryHit <= 256)
+                LOGF("[addon][secondary-filter-query] hit=%u filter=%p requested=%u original=%d returned=1 caller=%08X",
+                     queryHit, self, vehicleId, static_cast<int>(originalResult),
+                     static_cast<uint32_t>(caller));
+        }
         if (hit <= 128) {
             uint32_t array = 0, count = 0, object2C = 0;
             const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
@@ -2545,8 +2565,6 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
             }
         }
 
-        const uintptr_t caller =
-            reinterpret_cast<uintptr_t>(_ReturnAddress());
         // Diagnostic bypass: let only TEST CAR pass the ID allowlist so the next
         // availability check and UI manufacturer-list construction can be observed.
         LOGF("[addon][vehicle-filter] hit=%u filter=%p requested=%u original=%d forced=1 array=%08X count=%u firstId=%u lastId=%u object08=%08X object2C=%08X donorIndex=%u donorMeta=%08X caller=%08X",
@@ -2554,6 +2572,15 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
              firstId, lastId, object08, object2C, donorIndex, donorMeta,
              static_cast<uint32_t>(caller));
         return TRUE;
+    }
+    if (fromSecondaryCatalog) {
+        const uint32_t hit =
+            g_secondaryCatalogFilterQueryHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        if (hit <= 256)
+            LOGF("[addon][secondary-filter-query] hit=%u filter=%p requested=%u original=%d returned=%d caller=%08X",
+                 hit, self, vehicleId, static_cast<int>(result),
+                 static_cast<int>(result), static_cast<uint32_t>(caller));
     }
     return result;
 }
