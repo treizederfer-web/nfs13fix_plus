@@ -1409,6 +1409,17 @@ constexpr uintptr_t kManufacturerGroupGateContainsRva = 0x002FB7E0; // sub_2FA7E
 const char kManufacturerGroupGateContainsSignature[] =
     "51 0F B7 41 04 53 8B 5C 24 0C 56 8B 71 0C 57 C6 44 24 14 00 8B 4C 24 14 51 8D 54 24 10 52 8D 3C C6 57 56 89 5C 24 1C E8 F4 9B 01 00 83 C4 10 3B C7 74 17";
 
+// Observe the real hierarchy gate and sorted-list insertion performed by sub_2FD380.
+// IDA 0x2FD380 maps to PE RVA 0x002FE380.
+constexpr uintptr_t kManufacturerGroupInsertRva = 0x002FE380;
+const char kManufacturerGroupInsertSignature[] =
+    "8B 44 24 ? 55 8B 6C 24 ? 56 8B F1 8B 4E";
+
+// Exact return sites inside sub_305C90 (IDA offsets + .text RVA 0x1000).
+constexpr uintptr_t kManufacturerCatalogRootInsertReturnRva = 0x00306D7A;
+constexpr uintptr_t kManufacturerCatalogMakerInsertReturnRva = 0x00306E10;
+constexpr uintptr_t kManufacturerCatalogVehicleInsertReturnRva = 0x00306E4E;
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1721,6 +1732,11 @@ using ManufacturerGroupGateContainsFn = bool (__thiscall*)(void* self, uint32_t 
 ManufacturerGroupGateContainsFn g_manufacturerGroupGateContains = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupGateHits{0};
 
+using ManufacturerGroupInsertFn =
+    uint8_t* (__thiscall*)(void* self, uint32_t parentKey, uint32_t childKey, uint8_t flags);
+ManufacturerGroupInsertFn g_manufacturerGroupInsert = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupInsertHits{0};
+
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
@@ -1854,6 +1870,73 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
              static_cast<unsigned>(dirtyBefore),
              static_cast<unsigned>(dirtyAfter), result);
     }
+    return result;
+}
+
+uint8_t* __fastcall HookedManufacturerGroupInsert(
+    void* self, void* edx, uint32_t parentKey, uint32_t childKey, uint8_t flags)
+{
+    if (!g_manufacturerGroupInsert)
+        return nullptr;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const bool catalogRootSite =
+        caller == imageBase + kManufacturerCatalogRootInsertReturnRva;
+    const bool catalogMakerSite =
+        caller == imageBase + kManufacturerCatalogMakerInsertReturnRva;
+    const bool catalogVehicleSite =
+        caller == imageBase + kManufacturerCatalogVehicleInsertReturnRva;
+    const bool addonRelated =
+        parentKey == kAddonTestManufacturerId ||
+        childKey == kAddonTestManufacturerId ||
+        parentKey == kAddonTestVehicleId ||
+        childKey == kAddonTestVehicleId;
+    const bool rootInitialization =
+        catalogRootSite && parentKey == 0;
+
+    // Keep this passive and narrowly scoped: only the ADDON's hierarchy edges
+    // and the one root/category initialization performed by sub_305C90.
+    if (!addonRelated && !rootInitialization)
+        return g_manufacturerGroupInsert(self, parentKey, childKey, flags);
+
+    uint8_t* result =
+        g_manufacturerGroupInsert(self, parentKey, childKey, flags);
+
+    const uint32_t hit =
+        g_manufacturerGroupInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint16_t count = 0;
+    uint16_t capacity = 0;
+    uint32_t entries = 0;
+    uint32_t treeOwner = 0;
+    uint32_t treeRoot = 0;
+    uint8_t resultFlag = 0;
+    const bool resultFlagReadable =
+        result && ReadU8(reinterpret_cast<uintptr_t>(result), resultFlag);
+
+    ReadU16(object + 0x04, count);
+    ReadU16(object + 0x06, capacity);
+    ReadU32(object + 0x0C, entries);
+    ReadU32(object + 0x00, treeOwner);
+    ReadU32(object + 0x18, treeRoot);
+
+    const char* site = "other";
+    if (catalogRootSite)
+        site = "catalog-root";
+    else if (catalogMakerSite)
+        site = "catalog-maker";
+    else if (catalogVehicleSite)
+        site = "catalog-vehicle";
+
+    LOGF("[addon][manufacturer-edge] hit=%u site=%s caller=%08X parent=%08X child=%08X flags=%u result=%p resultFlag=%u resultFlagReadable=%u count=%u capacity=%u entries=%08X treeOwner=%08X treeRoot=%08X",
+         hit, site, static_cast<uint32_t>(caller), parentKey, childKey,
+         static_cast<unsigned>(flags), result,
+         static_cast<unsigned>(resultFlag),
+         resultFlagReadable ? 1u : 0u,
+         static_cast<unsigned>(count),
+         static_cast<unsigned>(capacity), entries, treeOwner, treeRoot);
     return result;
 }
 
@@ -8627,6 +8710,32 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup gate lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)));
+        }
+
+        // Trace the native parent->child hierarchy gate used by sub_305C90.
+        // This records only the ADDON row and the single root/category setup.
+        const lm_address_t coreManufacturerGroupInsertTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupInsertRva);
+        if (LM_SigScan(kManufacturerGroupInsertSignature,
+                       coreManufacturerGroupInsertTarget, 64) ==
+            coreManufacturerGroupInsertTarget) {
+            lm_address_t coreManufacturerGroupInsertTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupInsertTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupInsert),
+                            &coreManufacturerGroupInsertTrampoline)) {
+                g_manufacturerGroupInsert =
+                    reinterpret_cast<ManufacturerGroupInsertFn>(
+                        coreManufacturerGroupInsertTrampoline);
+                LOGF("[addon] ManufacturerGroup parent-child insertion lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup parent-child insertion lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup parent-child insertion lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTarget)));
         }
 
         // Observe the two native notifications that can set the EasyDrive
