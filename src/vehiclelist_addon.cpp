@@ -2255,9 +2255,11 @@ bool BeginManufacturerCatalogGateOverride(
     // Never redirect its resource key or leave the capability bit changed.
     const uintptr_t capturedState =
         g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
-    if (stateKey != kManufacturerProbeOriginalKey ||
-        stateFlag != 0 || !capturedState ||
-        capturedState != state)
+    // The native refresh can clear state+0xE4 after the target context
+    // has been captured. The captured object identity is the stable Solo
+    // discriminator; requiring the transient key here prevents the gate from
+    // opening on the actual dirty refresh.
+    if (stateFlag != 0 || !capturedState || capturedState != state)
         return false;
 
     DWORD oldProtection = 0;
