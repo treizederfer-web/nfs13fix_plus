@@ -1397,11 +1397,11 @@ const char kVehicleAvailabilityWrapperSignature[] =
     "33 C0 50 8B 44 24 08 50 E8 ?? ?? ?? ?? C2 04 00";
 
 // Solo Change Car secondary eligibility checks (IDA function addresses + .text RVA 0x1000).
-// sub_32D740 obtains a resource-derived config value for a candidate vehicle.
+// sub_32D740 obtains the config key associated with a manufacturer entry in Solo's candidate list.
 constexpr uintptr_t kSoloManufacturerConfigLookupRva = 0x0032E740;
 const char kSoloManufacturerConfigLookupSignature[] =
     "81 EC 20 04 00 00 8B 84 24 24 04 00 00 8B 09 56 33 F6 89 84 24 04 02 00 00 8D 94 24 A4 01 00 00 33 C0 68 DC F3 FC 00 C7 84 24 E8 01 00 00 DC F3";
-// sub_2FE620 decides whether the currently loaded resource set contains this vehicle.
+// sub_2FE620 decides whether the selected resource set contains records for this manufacturer.
 constexpr uintptr_t kSoloManufacturerMembershipRva = 0x002FF620;
 const char kSoloManufacturerMembershipSignature[] =
     "51 53 55 8B E9 8B 85 A4 00 00 00 8B 80 40 4E 01 00 8B 98 B4 41 00 00 56 05 B0 41 00 00 57 8B 38 8B 4F 28 0F B7 54 0B 14 33 F6 89 54 24 10 85 D2 7E 40";
@@ -3066,7 +3066,7 @@ int __stdcall HookedVehicleAvailabilityWrapper(uint32_t vehicleId)
 }
 
 // Read-only trace for the first resource-derived eligibility check in sub_301710.
-uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t vehicleId,
+uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t manufacturerId,
                                                        uint32_t configIndex)
 {
     if (!g_soloManufacturerConfigLookup)
@@ -3075,30 +3075,30 @@ uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t vehicleId,
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t result =
-        g_soloManufacturerConfigLookup(vehicleId, configIndex);
+        g_soloManufacturerConfigLookup(manufacturerId, configIndex);
 
-    if (vehicleId == kAddonTestVehicleId) {
+    if (manufacturerId == kAddonTestManufacturerId) {
         const uint32_t hit =
             g_soloManufacturerConfigLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        LOGF("[addon][solo-menu-config-query] hit=%u vehicle=%u configIndex=%u result=%08X caller=%08X",
-             hit, vehicleId, configIndex, result, static_cast<uint32_t>(caller));
+        LOGF("[addon][solo-menu-config-query] hit=%u manufacturer=%08X configIndex=%u result=%08X caller=%08X",
+             hit, manufacturerId, configIndex, result, static_cast<uint32_t>(caller));
     }
     return result;
 }
 
-// sub_2FE620 scans the selected resource set for a vehicle's related records.
+// sub_2FE620 scans the selected resource set for a manufacturer's related records.
 // The bounded read-only snapshot mirrors its three field comparisons.
 uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
-                                                      uint32_t vehicleId)
+                                                      uint32_t manufacturerId)
 {
     if (!g_soloManufacturerMembership)
         return 0;
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uint8_t result = g_soloManufacturerMembership(self, vehicleId);
+    const uint8_t result = g_soloManufacturerMembership(self, manufacturerId);
 
-    if (vehicleId == kAddonTestVehicleId) {
+    if (manufacturerId == kAddonTestManufacturerId) {
         uint32_t context = 0, manager = 0;
         uint32_t owner = 0, table = 0, tableOffset = 0, itemArray = 0;
         uint16_t itemCount = 0;
@@ -3124,7 +3124,7 @@ uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
                     !ReadU32(static_cast<uintptr_t>(item) + 0x24, id24) ||
                     !ReadU32(static_cast<uintptr_t>(item) + 0x28, id28))
                     continue;
-                if (id20 == vehicleId || id24 == vehicleId || id28 == vehicleId) {
+                if (id20 == manufacturerId || id24 == manufacturerId || id28 == manufacturerId) {
                     ++matchCount;
                     if (firstIndex == UINT32_MAX) {
                         firstIndex = i;
@@ -3139,8 +3139,8 @@ uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
 
         const uint32_t hit =
             g_soloManufacturerMembershipHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        LOGF("[addon][solo-menu-membership] hit=%u vehicle=%u result=%u caller=%08X context=%08X manager=%08X owner=%08X table=%08X offset=%08X items=%08X count=%u matches=%u firstIndex=%u firstEntry=%08X fields={%08X,%08X,%08X} readable=%u",
-             hit, vehicleId, static_cast<unsigned>(result), static_cast<uint32_t>(caller),
+        LOGF("[addon][solo-menu-membership] hit=%u manufacturer=%08X result=%u caller=%08X context=%08X manager=%08X owner=%08X table=%08X offset=%08X items=%08X count=%u matches=%u firstIndex=%u firstEntry=%08X fields={%08X,%08X,%08X} readable=%u",
+             hit, manufacturerId, static_cast<unsigned>(result), static_cast<uint32_t>(caller),
              context, manager, owner, table, tableOffset, itemArray,
              static_cast<unsigned>(itemCount), matchCount, firstIndex, firstEntry,
              first20, first24, first28, tableReadable ? 1u : 0u);
@@ -3148,7 +3148,7 @@ uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
     return result;
 }
 
-// Called by sub_2FE620 only after one of the resource-record fields matches the test ID.
+// Called by sub_2FE620 after a resource-record field matches the test manufacturer ID.
 // The return value is preserved unchanged; this hook only records the candidate record.
 uint8_t __fastcall HookedSoloManufacturerResourceItemEligibility(
     void* self, void* edx, void* item)
@@ -10418,6 +10418,75 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
         }
 
+    // Trace the Solo menu's two resource-derived candidate checks and the exact
+    // resource record passed between them. These wrappers preserve all native returns.
+    const lm_address_t soloConfigLookupTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
+    if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
+        soloConfigLookupTarget) {
+        lm_address_t soloConfigLookupTrampoline = 0;
+        if (LM_HookCode(soloConfigLookupTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerConfigLookup),
+                        &soloConfigLookupTrampoline)) {
+            g_soloManufacturerConfigLookup =
+                reinterpret_cast<SoloManufacturerConfigLookupFn>(soloConfigLookupTrampoline);
+            LOGF("[addon] Solo menu config-query trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu config-query trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu config-query signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+    }
+
+    const lm_address_t soloMembershipTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerMembershipRva);
+    if (LM_SigScan(kSoloManufacturerMembershipSignature, soloMembershipTarget, 64) ==
+        soloMembershipTarget) {
+        lm_address_t soloMembershipTrampoline = 0;
+        if (LM_HookCode(soloMembershipTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerMembership),
+                        &soloMembershipTrampoline)) {
+            g_soloManufacturerMembership =
+                reinterpret_cast<SoloManufacturerMembershipFn>(soloMembershipTrampoline);
+            LOGF("[addon] Solo menu resource-membership trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu resource-membership trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu resource-membership signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
+    }
+
+    const lm_address_t soloResourceItemTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerResourceItemEligibilityRva);
+    if (LM_SigScan(kSoloManufacturerResourceItemEligibilitySignature,
+                   soloResourceItemTarget, 64) == soloResourceItemTarget) {
+        lm_address_t soloResourceItemTrampoline = 0;
+        if (LM_HookCode(soloResourceItemTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerResourceItemEligibility),
+                        &soloResourceItemTrampoline)) {
+            g_soloManufacturerResourceItemEligibility =
+                reinterpret_cast<SoloManufacturerResourceItemEligibilityFn>(
+                    soloResourceItemTrampoline);
+            LOGF("[addon] Solo menu resource-item trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu resource-item trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu resource-item signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
+    }
+
         lm_address_t coreVehicleListLoaderTrampoline = 0;
         if (!LM_HookCode(target,
                          reinterpret_cast<lm_address_t>(&HookedVehicleListLoader),
@@ -10596,75 +10665,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] Vehicle availability-wrapper signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
-    }
-
-    // Trace the Solo menu's two resource-derived candidate checks and the exact
-    // resource record passed between them. These wrappers preserve all native returns.
-    const lm_address_t soloConfigLookupTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
-    if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
-        soloConfigLookupTarget) {
-        lm_address_t soloConfigLookupTrampoline = 0;
-        if (LM_HookCode(soloConfigLookupTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerConfigLookup),
-                        &soloConfigLookupTrampoline)) {
-            g_soloManufacturerConfigLookup =
-                reinterpret_cast<SoloManufacturerConfigLookupFn>(soloConfigLookupTrampoline);
-            LOGF("[addon] Solo menu config-query trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTrampoline)));
-        } else {
-            LOGF("[addon] Solo menu config-query trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
-        }
-    } else {
-        LOGF("[addon] Solo menu config-query signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
-    }
-
-    const lm_address_t soloMembershipTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerMembershipRva);
-    if (LM_SigScan(kSoloManufacturerMembershipSignature, soloMembershipTarget, 64) ==
-        soloMembershipTarget) {
-        lm_address_t soloMembershipTrampoline = 0;
-        if (LM_HookCode(soloMembershipTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerMembership),
-                        &soloMembershipTrampoline)) {
-            g_soloManufacturerMembership =
-                reinterpret_cast<SoloManufacturerMembershipFn>(soloMembershipTrampoline);
-            LOGF("[addon] Solo menu resource-membership trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTrampoline)));
-        } else {
-            LOGF("[addon] Solo menu resource-membership trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
-        }
-    } else {
-        LOGF("[addon] Solo menu resource-membership signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
-    }
-
-    const lm_address_t soloResourceItemTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerResourceItemEligibilityRva);
-    if (LM_SigScan(kSoloManufacturerResourceItemEligibilitySignature,
-                   soloResourceItemTarget, 64) == soloResourceItemTarget) {
-        lm_address_t soloResourceItemTrampoline = 0;
-        if (LM_HookCode(soloResourceItemTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerResourceItemEligibility),
-                        &soloResourceItemTrampoline)) {
-            g_soloManufacturerResourceItemEligibility =
-                reinterpret_cast<SoloManufacturerResourceItemEligibilityFn>(
-                    soloResourceItemTrampoline);
-            LOGF("[addon] Solo menu resource-item trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTrampoline)));
-        } else {
-            LOGF("[addon] Solo menu resource-item trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
-        }
-    } else {
-        LOGF("[addon] Solo menu resource-item signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
     }
 
     const lm_address_t changeCarActionTarget =
