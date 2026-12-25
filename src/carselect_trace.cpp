@@ -21,7 +21,7 @@ constexpr uintptr_t kGetVehicleListRva = 0x0043C220;  // IDA VA 0x0083C220
 constexpr uintptr_t kFindVehicleEntryRva = 0x0002E1B0; // IDA VA 0x0042E1B0
 
 const char kCarSelectBuildSignature[] =
-    "83 EC D4 53 55 56 57 8B E9 E8 ?? ?? ?? ?? 8B 8D 98 52 00 00";
+    "81 EC D4 00 00 00 53 55 56 57";
 const char kCarSelectStandardBuildSignature[] =
     "55 8B EC 83 E4 F8 81 EC B4 00 00 00 53 56 57 8B D9 E8 ?? ?? ?? ?? 8B 45 0C";
 
@@ -187,8 +187,11 @@ bool InstallOne(const lm_module_t& module, uintptr_t rva, const char* signature,
         return true;
 
     const uintptr_t target = static_cast<uintptr_t>(module.base) + rva;
-    if (LM_SigScan(signature, static_cast<lm_address_t>(target), 96) != target)
+    if (LM_SigScan(signature, static_cast<lm_address_t>(target), 96) != target) {
+        LOGF("[addon][carselect] signature mismatch mode=%s target=%p signature=%s",
+             label, reinterpret_cast<void*>(target), signature);
         return false;
+    }
 
     lm_address_t trampoline = 0;
     if (!LM_HookCode(static_cast<lm_address_t>(target), hook, &trampoline) ||
