@@ -1590,6 +1590,12 @@ const char kChangeCarCandidateValueSignature[] =
     "56 68 68 76 64 6F 8B F1 E8 ?? ?? ?? ?? 85 C0 75 0C 68 68 76 6E 6F 8B CE E8 ?? ?? ?? ?? 8B 4C 24 08 89 01 8B C1 5E C2 04 00";
 constexpr uintptr_t kChangeCarCandidateCallerRva = 0x0029281A;
 
+// Secondary Scaleform vehicle-list builder (IDA sub_470330, RVA + .text offset).
+// Its rows contain a VehicleList entry pointer and a per-row eligibility flag.
+constexpr uintptr_t kVehicleSelectionListBuildRva = 0x00471330;
+const char kVehicleSelectionListBuildSignature[] =
+    "83 EC 2C 8B 54 24 30 53 56 8B F1 8B 86 04 03 00 00";
+
 // Read-only crash probes: request creation and the per-slot context update.
 // IDA EAs 0x17AC70 and 0x192AC0 map to PE RVAs after adding the .text RVA 0x1000.
 constexpr uintptr_t kVehicleResourceRequestRva = 0x0017BC70; // sub_17AC70
@@ -1962,6 +1968,10 @@ using ChangeCarCandidateValueFn = uint32_t* (__thiscall*)(void* self, uint32_t* 
 ChangeCarCandidateValueFn g_changeCarCandidateValue = nullptr;
 std::atomic<uint32_t> g_changeCarCandidateValueHits{0};
 
+using VehicleSelectionListBuildFn = int (__thiscall*)(void* self, int queryKey);
+VehicleSelectionListBuildFn g_vehicleSelectionListBuild = nullptr;
+std::atomic<uint32_t> g_vehicleSelectionListBuildHits{0};
+
 using ResourceComponentFindFn = char (__thiscall*)(void* self, const void* componentType);
 ResourceComponentFindFn g_resourceComponentFind = nullptr;
 std::atomic<uint32_t> g_manufacturerComponentFindHits{0};
@@ -2028,6 +2038,70 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
              hit, self, contextIndex,
              static_cast<unsigned>(dirtyBefore),
              static_cast<unsigned>(dirtyAfter), result);
+    }
+    return result;
+}
+
+int __fastcall HookedVehicleSelectionListBuild(void* self, void* edx, int queryKey)
+{
+    if (!g_vehicleSelectionListBuild)
+        return 0;
+
+    const int result = g_vehicleSelectionListBuild(self, queryKey);
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t rowCount = 0;
+    uint32_t contextIndex = 0;
+    uint32_t storedQueryKey = 0;
+    uint32_t rawCandidateCount = 0;
+    uint32_t eligibleCandidateCount = 0;
+    const bool headerReadable =
+        ReadU32(object + 0x300, rowCount) &&
+        ReadU32(object + 0x304, contextIndex) &&
+        ReadU32(object + 0x308, storedQueryKey) &&
+        ReadU32(object + 0x30C, rawCandidateCount) &&
+        ReadU32(object + 0x310, eligibleCandidateCount);
+
+    bool testCarFound = false;
+    bool rowFlagReadable = false;
+    uint32_t testCarRow = 0xFFFFFFFFu;
+    uint32_t testCarEntry = 0;
+    uint32_t testCarManufacturer = 0;
+    uint8_t testCarRowFlag = 0;
+    const bool rowsReadable =
+        headerReadable && rowCount <= 64 &&
+        ReadableRange(object, static_cast<size_t>(rowCount) * 12);
+    if (rowsReadable) {
+        for (uint32_t i = 0; i < rowCount; ++i) {
+            const uintptr_t row = object + static_cast<uintptr_t>(i) * 12;
+            uint32_t entry = 0;
+            uint32_t vehicleId = 0;
+            if (!ReadU32(row + 4, entry) || !entry ||
+                !ReadU32(static_cast<uintptr_t>(entry), vehicleId)) {
+                continue;
+            }
+            if (vehicleId != kAddonTestVehicleId)
+                continue;
+
+            testCarFound = true;
+            testCarRow = i;
+            testCarEntry = entry;
+            ReadU32(static_cast<uintptr_t>(entry) + 0x14, testCarManufacturer);
+            rowFlagReadable = ReadU8(row + 8, testCarRowFlag);
+            break;
+        }
+    }
+
+    const uint32_t hit =
+        g_vehicleSelectionListBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64 || testCarFound) {
+        LOGF("[addon][selection-list] hit=%u caller=%p self=%p query=%08X storedQuery=%08X context=%08X result=%d headerReadable=%u rowsReadable=%u rows=%u rawCandidates=%u eligibleCandidates=%u testCar={found:%u,row:%u,entry:%08X,maker:%08X,rowFlag:%u,rowFlagReadable:%u}",
+             hit, _ReturnAddress(), self, static_cast<uint32_t>(queryKey),
+             storedQueryKey, contextIndex, result,
+             headerReadable ? 1u : 0u, rowsReadable ? 1u : 0u, rowCount,
+             rawCandidateCount, eligibleCandidateCount,
+             testCarFound ? 1u : 0u, testCarRow, testCarEntry,
+             testCarManufacturer, static_cast<unsigned>(testCarRowFlag),
+             rowFlagReadable ? 1u : 0u);
     }
     return result;
 }
@@ -10423,7 +10497,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
         }
 
-    // Trace the Solo menu's two resource-derived candidate checks and the exact
+    // Trace the Solo menu's two resource-derived candidate checks and the exact    // Trace the secondary Scaleform vehicle-list builder. This is observational:
+    // it preserves native output and records whether Test Car is present in its rows.
+    const lm_address_t vehicleSelectionListBuildTarget =
+        static_cast<lm_address_t>(module.base + kVehicleSelectionListBuildRva);
+    if (LM_SigScan(kVehicleSelectionListBuildSignature,
+                   vehicleSelectionListBuildTarget, 64) ==
+        vehicleSelectionListBuildTarget) {
+        lm_address_t vehicleSelectionListBuildTrampoline = 0;
+        if (LM_HookCode(vehicleSelectionListBuildTarget,
+                        reinterpret_cast<lm_address_t>(&HookedVehicleSelectionListBuild),
+                        &vehicleSelectionListBuildTrampoline)) {
+            g_vehicleSelectionListBuild =
+                reinterpret_cast<VehicleSelectionListBuildFn>(
+                    vehicleSelectionListBuildTrampoline);
+            LOGF("[addon] Secondary vehicle-selection list trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTrampoline)));
+        } else {
+            LOGF("[addon] Secondary vehicle-selection list trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)));
+        }
+    } else {
+        LOGF("[addon] Secondary vehicle-selection list trace signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)));
+    }
+
+
     // resource record passed between them. These wrappers preserve all native returns.
     const lm_address_t soloConfigLookupTarget =
         static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
