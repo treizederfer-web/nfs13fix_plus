@@ -24,8 +24,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace);
         if (cfg.modLoader) {
             modloader::Init();
             const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
@@ -33,9 +33,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
             if (addonDiagnostics) {
                 vehicle_resource_insert_trace::Init();
                 vehiclelist_membership_trace::Init();
-                carselect_trace::Init();
             }
         }
+        if (cfg.modLoader && cfg.carSelectTrace && cfg.log)
+            carselect_trace::Init();
         if (cfg.rolloutTrace && cfg.log)
             rollout_trace::Init();
         if (cfg.borderless)
