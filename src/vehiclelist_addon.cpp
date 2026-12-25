@@ -8556,6 +8556,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupUpdateBTarget)));
         }
 
+        // Observe the final native catalogue predicate in lightweight mode.
+        // This is the third condition after dirty20 and state+0xE8; its result
+        // determines whether Update-A/B actually call sub_305C90.
+        const lm_address_t coreManufacturerGroupGateTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupGateContainsRva);
+        if (LM_SigScan(kManufacturerGroupGateContainsSignature,
+                       coreManufacturerGroupGateTarget, 64) ==
+            coreManufacturerGroupGateTarget) {
+            lm_address_t coreManufacturerGroupGateTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupGateTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupGateContains),
+                            &coreManufacturerGroupGateTrampoline)) {
+                g_manufacturerGroupGateContains =
+                    reinterpret_cast<ManufacturerGroupGateContainsFn>(
+                        coreManufacturerGroupGateTrampoline);
+                LOGF("[addon] ManufacturerGroup gate lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup gate lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup gate lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)));
+        }
+
         // Observe the two native notifications that can set the EasyDrive
         // manufacturer-group refresh flag. Keep these probes in lightweight mode
         // so we can identify why Update-A/B never see dirty20 become 1.
