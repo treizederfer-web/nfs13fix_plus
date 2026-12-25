@@ -1447,6 +1447,12 @@ constexpr uintptr_t kManufacturerContextUpdateRva = 0x00301CB0; // sub_300CB0
 const char kManufacturerContextUpdateSignature[] =
     "83 EC 20 53 56 8B F1 33 DB 57 38 9E 7F 2E 00 00 75 0D 8B 44 24 30 8B 4E 04 50 E8 ?? ?? ?? ?? 8B 06 8B 88 54 F4 02 00 8B 91 0C 4B 00 00 8B 88 CC F3 02 00 52 83 C1 58 E8 ?? ?? ?? ??";
 
+// Observe entry into the EasyDrive resource-refresh routine that may select
+// a sibling descriptor through sub_2E64F0.
+constexpr uintptr_t kManufacturerResourceRefreshRva = 0x0030CAA0; // sub_30BAA0
+const char kManufacturerResourceRefreshSignature[] =
+    "81 EC 20 01 00 00 53 56 8B F1 C6 86 79 2E 00 00 00";
+
 // Trace keys passed through sub_2E64F0, which selects an auxiliary resource
 // entry for the current vehicle/menu context.
 constexpr uintptr_t kManufacturerResourceSelectRva = 0x002E74F0; // sub_2E64F0
@@ -1732,6 +1738,10 @@ constexpr bool kEnableManufacturerProbeDirtyRearm = false;
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
 std::atomic<uint32_t> g_manufacturerResourceSelectHits{0};
+
+using ManufacturerResourceRefreshFn = int (__fastcall*)(void* self);
+ManufacturerResourceRefreshFn g_manufacturerResourceRefresh = nullptr;
+std::atomic<uint32_t> g_manufacturerResourceRefreshHits{0};
 
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
@@ -2639,6 +2649,52 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
                      groupOwner, managerContext, static_cast<uint32_t>(object));
             }
         }
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerResourceRefresh(void* self, void* edx)
+{
+    if (!g_manufacturerResourceRefresh)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerResourceRefreshHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t state32 = 0, stateKey = 0, stateHeader = 0, stateOffset = 0;
+    uint8_t stateE8 = 0, contextFlag = 0, contextFlag2 = 0, contextFlag3 = 0;
+    ReadU32(object + 0x04, state32);
+    const uintptr_t state = static_cast<uintptr_t>(state32);
+    if (state) {
+        ReadU8(state + 0xE8, stateE8);
+        ReadU32(state + 0xE4, stateKey);
+        ReadU32(state + 0xF4, stateHeader);
+        ReadU32(state + 0xF8, stateOffset);
+    }
+    ReadU8(object + 0x2E7A, contextFlag);
+    ReadU8(object + 0x2E90, contextFlag2);
+    ReadU8(object + 0x2E91, contextFlag3);
+
+    const int result = g_manufacturerResourceRefresh(self);
+
+    uint32_t afterKey = 0, afterHeader = 0, afterOffset = 0;
+    uint8_t afterE8 = 0;
+    if (state) {
+        ReadU8(state + 0xE8, afterE8);
+        ReadU32(state + 0xE4, afterKey);
+        ReadU32(state + 0xF4, afterHeader);
+        ReadU32(state + 0xF8, afterOffset);
+    }
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-resource-refresh] hit=%u self=%p state=%08X key=%08X->%08X e8=%u->%u header=%08X->%08X offset=%08X->%08X flags=%u,%u,%u result=%d caller=%08X",
+             hit, self, state32, stateKey, afterKey,
+             static_cast<unsigned>(stateE8), static_cast<unsigned>(afterE8),
+             stateHeader, afterHeader, stateOffset, afterOffset,
+             static_cast<unsigned>(contextFlag),
+             static_cast<unsigned>(contextFlag2),
+             static_cast<unsigned>(contextFlag3), result,
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -7983,6 +8039,31 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] Manufacturer state-enable lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
+        }
+
+        // Observe entry into the EasyDrive resource-refresh routine itself.
+        const lm_address_t coreManufacturerResourceRefreshTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerResourceRefreshRva);
+        if (LM_SigScan(kManufacturerResourceRefreshSignature,
+                       coreManufacturerResourceRefreshTarget, 64) ==
+            coreManufacturerResourceRefreshTarget) {
+            lm_address_t coreManufacturerResourceRefreshTrampoline = 0;
+            if (LM_HookCode(coreManufacturerResourceRefreshTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerResourceRefresh),
+                            &coreManufacturerResourceRefreshTrampoline)) {
+                g_manufacturerResourceRefresh =
+                    reinterpret_cast<ManufacturerResourceRefreshFn>(
+                        coreManufacturerResourceRefreshTrampoline);
+                LOGF("[addon] Manufacturer resource-refresh lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer resource-refresh lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer resource-refresh lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)));
         }
 
         // Trace the sibling-resource selector used by sub_30BAA0. The hook
