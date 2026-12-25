@@ -1966,25 +1966,68 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
     if (!g_manufacturerGroupQuery)
         return 0;
 
-    uint32_t node = 0;
-    uint32_t key = 0;
+    // sub_300CA0 evaluates the entire hierarchy from its root node. The
+    // root's key is the category marker, not a manufacturer/vehicle ID, so
+    // filtering on the root key would silently discard every useful query.
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    const bool nodeReadable = ReadU32(object + 0x04, node) && node != 0;
-    const bool keyReadable =
-        nodeReadable && ReadU32(static_cast<uintptr_t>(node), key);
+    uint32_t rootNode = 0;
+    uint32_t rootKey = 0;
+    uint16_t rootChildCount = 0;
+    uint32_t rootChildren = 0;
+    uint16_t activeCount = 0;
+    uint16_t activeCapacity = 0;
+    uint32_t activeEntries = 0;
+    const bool rootReadable =
+        ReadU32(object + 0x04, rootNode) && rootNode != 0;
+    const bool rootKeyReadable =
+        rootReadable && ReadU32(static_cast<uintptr_t>(rootNode), rootKey);
+    if (rootReadable) {
+        ReadU16(static_cast<uintptr_t>(rootNode) + 0x04, rootChildCount);
+        ReadU32(static_cast<uintptr_t>(rootNode) + 0x0C, rootChildren);
+    }
+    ReadU16(object + 0x08, activeCount);
+    ReadU16(object + 0x0A, activeCapacity);
+    ReadU32(object + 0x10, activeEntries);
 
     const char result = g_manufacturerGroupQuery(self);
-    if (keyReadable &&
-        (key == kAddonTestManufacturerId || key == kAddonTestVehicleId)) {
-        const uint32_t hit =
-            g_manufacturerGroupQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        uint16_t childCount = 0;
-        uint32_t children = 0;
-        ReadU16(static_cast<uintptr_t>(node) + 0x04, childCount);
-        ReadU32(static_cast<uintptr_t>(node) + 0x0C, children);
-        LOGF("[addon][manufacturer-query] hit=%u caller=%08X self=%p node=%08X key=%08X childCount=%u children=%08X result=%u",
+    const uint32_t hit =
+        g_manufacturerGroupQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    bool makerFound = false;
+    bool vehicleFound = false;
+    uint8_t makerFlag = 0;
+    uint8_t vehicleFlag = 0;
+    const bool activeListReadable =
+        activeEntries != 0 && activeCount <= 4096 &&
+        ReadableRange(static_cast<uintptr_t>(activeEntries),
+                      static_cast<size_t>(activeCount) * 8);
+    if (activeListReadable && (hit <= 128)) {
+        const uintptr_t entries = static_cast<uintptr_t>(activeEntries);
+        for (uint16_t i = 0; i < activeCount; ++i) {
+            uint32_t entryKey = 0;
+            if (!ReadU32(entries + static_cast<uintptr_t>(i) * 8, entryKey))
+                break;
+            if (entryKey == kAddonTestManufacturerId) {
+                makerFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
+                                    makerFlag);
+            } else if (entryKey == kAddonTestVehicleId) {
+                vehicleFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
+                                      vehicleFlag);
+            }
+            if (makerFound && vehicleFound)
+                break;
+        }
+    }
+
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-query] hit=%u caller=%08X self=%p root=%08X rootKey=%08X rootReadable=%u rootChildCount=%u rootChildren=%08X activeCount=%u activeCapacity=%u activeEntries=%08X activeReadable=%u maker={found:%u flag:%u} vehicle={found:%u flag:%u} result=%u",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
-             self, node, key, static_cast<unsigned>(childCount), children,
+             self, rootNode, rootKey, rootKeyReadable ? 1u : 0u,
+             static_cast<unsigned>(rootChildCount), rootChildren,
+             static_cast<unsigned>(activeCount),
+             static_cast<unsigned>(activeCapacity), activeEntries,
+             activeListReadable ? 1u : 0u, makerFound ? 1u : 0u,
+             static_cast<unsigned>(makerFlag), vehicleFound ? 1u : 0u,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
