@@ -1432,6 +1432,12 @@ constexpr uintptr_t kManufacturerGroupQueryRva = 0x00301CA0;
 const char kManufacturerGroupQuerySignature[] =
     "8D 41 ? 8B 08 50";
 
+// sub_302AF0 is the common menu selection/update path for a manufacturer-group
+// node. It checks the hierarchy, marks the selected key, and updates Scaleform.
+constexpr uintptr_t kManufacturerGroupSelectRva = 0x00303AF0;
+const char kManufacturerGroupSelectSignature[] =
+    "51 53 55 8B 6C 24 ? 8B D9 8B 0B";
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1758,6 +1764,11 @@ using ManufacturerGroupQueryFn = char (__thiscall*)(void* self);
 ManufacturerGroupQueryFn g_manufacturerGroupQuery = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupQueryHits{0};
 
+using ManufacturerGroupSelectFn =
+    int (__thiscall*)(void* self, int context, int callback, uint32_t key);
+ManufacturerGroupSelectFn g_manufacturerGroupSelect = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupSelectHits{0};
+
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
@@ -2052,6 +2063,57 @@ bool ReadManufacturerGroupKeyFlag(uint32_t entries32, uint16_t count,
             return ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4, flag);
     }
     return false;
+}
+
+int __fastcall HookedManufacturerGroupSelect(
+    void* self, void* edx, int context, int callback, uint32_t key)
+{
+    if (!g_manufacturerGroupSelect)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t rootBefore = 0;
+    uint16_t countBefore = 0;
+    uint16_t capacityBefore = 0;
+    uint32_t entriesBefore = 0;
+    uint8_t flagBefore = 0;
+    ReadU32(object, rootBefore);
+    ReadU16(object + 0x04, countBefore);
+    ReadU16(object + 0x06, capacityBefore);
+    ReadU32(object + 0x0C, entriesBefore);
+    const bool foundBefore = ReadManufacturerGroupKeyFlag(
+        entriesBefore, countBefore, key, flagBefore);
+
+    const int result = g_manufacturerGroupSelect(self, context, callback, key);
+
+    uint32_t rootAfter = 0;
+    uint16_t countAfter = 0;
+    uint16_t capacityAfter = 0;
+    uint32_t entriesAfter = 0;
+    uint8_t flagAfter = 0;
+    ReadU32(object, rootAfter);
+    ReadU16(object + 0x04, countAfter);
+    ReadU16(object + 0x06, capacityAfter);
+    ReadU32(object + 0x0C, entriesAfter);
+    const bool foundAfter = ReadManufacturerGroupKeyFlag(
+        entriesAfter, countAfter, key, flagAfter);
+
+    const uint32_t hit =
+        g_manufacturerGroupSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128 || key == kAddonTestManufacturerId ||
+        key == kAddonTestVehicleId) {
+        LOGF("[addon][manufacturer-select] hit=%u caller=%08X self=%p key=%08X context=%08X callback=%08X root=%08X->%08X before={count:%u capacity:%u entries:%08X found:%u flag:%u} after={count:%u capacity:%u entries:%08X found:%u flag:%u} result=%d",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
+             self, key, static_cast<uint32_t>(context),
+             static_cast<uint32_t>(callback), rootBefore, rootAfter,
+             static_cast<unsigned>(countBefore),
+             static_cast<unsigned>(capacityBefore), entriesBefore,
+             foundBefore ? 1u : 0u, static_cast<unsigned>(flagBefore),
+             static_cast<unsigned>(countAfter),
+             static_cast<unsigned>(capacityAfter), entriesAfter,
+             foundAfter ? 1u : 0u, static_cast<unsigned>(flagAfter), result);
+    }
+    return result;
 }
 
 int __fastcall HookedManufacturerGroupMark(
@@ -8932,6 +8994,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup menu-query lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
+        }
+
+        // Trace the common hierarchy-node selection path used by the
+        // manufacturer/vehicle UI callbacks. This is separate from the
+        // recursive root query above and records the actual selected key.
+        const lm_address_t coreManufacturerGroupSelectTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupSelectRva);
+        if (LM_SigScan(kManufacturerGroupSelectSignature,
+                       coreManufacturerGroupSelectTarget, 64) ==
+            coreManufacturerGroupSelectTarget) {
+            lm_address_t coreManufacturerGroupSelectTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupSelectTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupSelect),
+                            &coreManufacturerGroupSelectTrampoline)) {
+                g_manufacturerGroupSelect =
+                    reinterpret_cast<ManufacturerGroupSelectFn>(
+                        coreManufacturerGroupSelectTrampoline);
+                LOGF("[addon] ManufacturerGroup selection-path lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup selection-path lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup selection-path lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
         }
 
         // Observe which entries sub_3029D0 activates from the current
