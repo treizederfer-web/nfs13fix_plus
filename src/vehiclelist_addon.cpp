@@ -8017,6 +8017,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)));
         }
 
+        // Include the context-index/key mapping in lightweight traces. This
+        // is the native updater that selects the resource key from the context
+        // table before initializing the EasyDrive resource state.
+        const lm_address_t coreManufacturerContextUpdateTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerContextUpdateRva);
+        if (LM_SigScan(kManufacturerContextUpdateSignature,
+                       coreManufacturerContextUpdateTarget, 64) ==
+            coreManufacturerContextUpdateTarget) {
+            lm_address_t coreManufacturerContextUpdateTrampoline = 0;
+            if (LM_HookCode(coreManufacturerContextUpdateTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerContextUpdate),
+                            &coreManufacturerContextUpdateTrampoline)) {
+                g_manufacturerContextUpdate =
+                    reinterpret_cast<ManufacturerContextUpdateFn>(
+                        coreManufacturerContextUpdateTrampoline);
+                LOGF("[addon] Manufacturer context-update lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer context-update lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer context-update lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)));
+        }
+
         const lm_address_t coreManufacturerStateEnableTarget =
             static_cast<lm_address_t>(module.base + kManufacturerGroupStateEnableRva);
         if (LM_SigScan(kManufacturerGroupStateEnableSignature,
