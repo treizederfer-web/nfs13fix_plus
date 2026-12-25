@@ -7812,6 +7812,57 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupUpdateBTarget)));
         }
 
+        // Observe the two native notifications that can set the EasyDrive
+        // manufacturer-group refresh flag. Keep these probes in lightweight mode
+        // so we can identify why Update-A/B never see dirty20 become 1.
+        const lm_address_t coreManufacturerGroupDirtyConditionalTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupDirtyConditionalRva);
+        if (LM_SigScan(kManufacturerGroupDirtyConditionalSignature,
+                       coreManufacturerGroupDirtyConditionalTarget, 64) ==
+            coreManufacturerGroupDirtyConditionalTarget) {
+            lm_address_t coreManufacturerGroupDirtyConditionalTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupDirtyConditionalTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtyConditional),
+                            &coreManufacturerGroupDirtyConditionalTrampoline)) {
+                g_manufacturerGroupDirtyConditional =
+                    reinterpret_cast<ManufacturerGroupDirtyConditionalFn>(
+                        coreManufacturerGroupDirtyConditionalTrampoline);
+                LOGF("[addon] ManufacturerGroup conditional-dirty lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup conditional-dirty lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup conditional-dirty lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)));
+        }
+
+        const lm_address_t coreManufacturerGroupDirtySetTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupDirtySetRva);
+        if (LM_SigScan(kManufacturerGroupDirtySetSignature,
+                       coreManufacturerGroupDirtySetTarget, 64) ==
+            coreManufacturerGroupDirtySetTarget) {
+            lm_address_t coreManufacturerGroupDirtySetTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupDirtySetTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtySet),
+                            &coreManufacturerGroupDirtySetTrampoline)) {
+                g_manufacturerGroupDirtySet =
+                    reinterpret_cast<ManufacturerGroupDirtySetFn>(
+                        coreManufacturerGroupDirtySetTrampoline);
+                LOGF("[addon] ManufacturerGroup dirty-set lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup dirty-set lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup dirty-set lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)));
+        }
+
         const lm_address_t coreManufacturerCatalogBuildTarget =
             static_cast<lm_address_t>(module.base + kManufacturerCatalogBuildRva);
         if (LM_SigScan(kManufacturerCatalogBuildSignature,
