@@ -152,6 +152,7 @@ void LogAddonLoadPerfSummary(const char* phase)
          static_cast<unsigned long long>(g_perfQueue2Lookup.calls.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.totalUs.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.maxUs.load()));
 }
 std::unordered_set<uintptr_t> g_installedLists;
+std::atomic<bool> g_addonTestRowReady{false};
 
 bool IsReadableProtection(DWORD protection)
 {
@@ -1339,6 +1340,7 @@ bool Ensure(void* vehicleManager)
         return false;
 
     g_installedLists.insert(list);
+    g_addonTestRowReady.store(true, std::memory_order_release);
     LOGF("[addon][manufacturer] ADDON test manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
          kAddonTestManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
     LOGF("[addon] ADDON test row installed: id=%u donor=%u donorIndex=%u oldCount=%u newCount=%u mapPair=[0,%u] manufacturer=%08X entries=%p header=%p",
@@ -2210,6 +2212,114 @@ int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
     return result;
 }
 
+struct ManufacturerCatalogGateOverride {
+    uintptr_t stateAddress = 0;
+    uint8_t originalFlag = 0;
+    bool active = false;
+};
+
+bool BeginManufacturerCatalogGateOverride(
+    void* self, const char* kind, uint32_t hit,
+    ManufacturerCatalogGateOverride& overrideState)
+{
+    overrideState = {};
+    if (!g_addonTestRowReady.load(std::memory_order_acquire))
+        return false;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint8_t dirtyFlag = 0;
+    uint32_t managerBase = 0;
+    if (!ReadU8(object + 0x20, dirtyFlag) || !dirtyFlag ||
+        !ReadU32(object + 0x28, managerBase) || !managerBase ||
+        managerBase > std::numeric_limits<uintptr_t>::max() - 0x2F3FC)
+        return false;
+
+    uint32_t managerContext = 0;
+    if (!ReadU32(static_cast<uintptr_t>(managerBase) + 0x2F3FC,
+                 managerContext) || !managerContext)
+        return false;
+
+    uint32_t stateObject = 0;
+    if (!ReadU32(static_cast<uintptr_t>(managerContext) + 0x04,
+                 stateObject) || !stateObject)
+        return false;
+
+    const uintptr_t state = static_cast<uintptr_t>(stateObject);
+    uint32_t stateKey = 0;
+    uint8_t stateFlag = 0;
+    if (!ReadU32(state + 0xE4, stateKey) ||
+        !ReadU8(state + 0xE8, stateFlag))
+        return false;
+
+    // This is a menu-refresh-only exception for the captured Solo context.
+    // Never redirect its resource key or leave the capability bit changed.
+    const uintptr_t capturedState =
+        g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
+    if (stateKey != kManufacturerProbeOriginalKey ||
+        stateFlag != 0 || !capturedState ||
+        capturedState != state)
+        return false;
+
+    DWORD oldProtection = 0;
+    const uintptr_t flagAddress = state + 0xE8;
+    if (!ProtectWritable(flagAddress, sizeof(uint8_t), oldProtection)) {
+        LOGF("[addon][manufacturer-solo-catalog-gate] phase=write-failed kind=%s hit=%u state=%08X key=%08X error=%lu",
+             kind, hit, stateObject, stateKey, GetLastError());
+        return false;
+    }
+
+    const uint8_t enabledFlag = 1;
+    std::memcpy(reinterpret_cast<void*>(flagAddress), &enabledFlag,
+                sizeof(enabledFlag));
+    RestoreProtection(flagAddress, sizeof(uint8_t), oldProtection);
+
+    overrideState.stateAddress = flagAddress;
+    overrideState.originalFlag = stateFlag;
+    overrideState.active = true;
+    LOGF("[addon][manufacturer-solo-catalog-gate] phase=before kind=%s hit=%u group=%p state=%08X key=%08X dirty=%u e8=%u->1 captured=%08X",
+         kind, hit, self, stateObject, stateKey,
+         static_cast<unsigned>(dirtyFlag),
+         static_cast<unsigned>(stateFlag),
+         static_cast<uint32_t>(capturedState));
+    return true;
+}
+
+void EndManufacturerCatalogGateOverride(
+    const char* kind, uint32_t hit,
+    ManufacturerCatalogGateOverride& overrideState)
+{
+    if (!overrideState.active)
+        return;
+
+    uint8_t currentFlag = 0;
+    bool restored = false;
+    if (ReadU8(overrideState.stateAddress, currentFlag)) {
+        if (currentFlag == overrideState.originalFlag) {
+            restored = true;
+        } else if (currentFlag == 1) {
+            DWORD oldProtection = 0;
+            if (ProtectWritable(overrideState.stateAddress,
+                                sizeof(uint8_t), oldProtection)) {
+                std::memcpy(reinterpret_cast<void*>(overrideState.stateAddress),
+                            &overrideState.originalFlag,
+                            sizeof(overrideState.originalFlag));
+                RestoreProtection(overrideState.stateAddress,
+                                  sizeof(uint8_t), oldProtection);
+                restored = true;
+            }
+        }
+    }
+
+    uint8_t finalFlag = 0;
+    const bool finalReadable =
+        ReadU8(overrideState.stateAddress, finalFlag);
+    LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=%u finalReadable=%u restored=%u",
+         kind, hit, static_cast<unsigned>(currentFlag),
+         static_cast<unsigned>(finalFlag), finalReadable ? 1u : 0u,
+         restored ? 1u : 0u);
+    overrideState.active = false;
+}
+
 void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
 {
     if (!g_manufacturerGroupUpdateA)
@@ -2223,7 +2333,10 @@ void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
     const bool logBefore = hit <= 32 || dirtyBefore != 0;
     LogManufacturerGroupRefresh("update-A", "before", hit, self, caller, logBefore);
 
+    ManufacturerCatalogGateOverride gateOverride{};
+    BeginManufacturerCatalogGateOverride(self, "update-A", hit, gateOverride);
     g_manufacturerGroupUpdateA(self);
+    EndManufacturerCatalogGateOverride("update-A", hit, gateOverride);
 
     uint8_t dirtyAfter = 0;
     ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyAfter);
@@ -2244,7 +2357,10 @@ void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
     const bool logBefore = hit <= 32 || dirtyBefore != 0;
     LogManufacturerGroupRefresh("update-B", "before", hit, self, caller, logBefore);
 
+    ManufacturerCatalogGateOverride gateOverride{};
+    BeginManufacturerCatalogGateOverride(self, "update-B", hit, gateOverride);
     g_manufacturerGroupUpdateB(self);
+    EndManufacturerCatalogGateOverride("update-B", hit, gateOverride);
 
     uint8_t dirtyAfter = 0;
     ReadU8(reinterpret_cast<uintptr_t>(self) + 0x20, dirtyAfter);
