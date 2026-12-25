@@ -1510,7 +1510,7 @@ constexpr uintptr_t kSecondaryCatalogStateTableOffset = 0x002F3DC; // [managerBa
 // has populated the manufacturer/category tree.
 constexpr uintptr_t kManufacturerOutputVisibilityRva = 0x00301B90;
 const char kManufacturerOutputVisibilitySignature[] =
-    "51 53 55 8B 6C 24 0C 56 57 8B F1 33 C0 32 DB 33 FF";
+    "51 53 55 8B 6C 24 ? 56 57 8B F1 33 C0";
 
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
