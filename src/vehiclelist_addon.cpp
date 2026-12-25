@@ -1396,6 +1396,20 @@ constexpr uintptr_t kVehicleAvailabilityWrapperRva = 0x0028F190; // sub_28E190
 const char kVehicleAvailabilityWrapperSignature[] =
     "33 C0 50 8B 44 24 08 50 E8 ?? ?? ?? ?? C2 04 00";
 
+// Solo Change Car secondary eligibility checks (IDA function addresses + .text RVA 0x1000).
+// sub_32D740 obtains a resource-derived config value for a candidate vehicle.
+constexpr uintptr_t kSoloManufacturerConfigLookupRva = 0x0032E740;
+const char kSoloManufacturerConfigLookupSignature[] =
+    "81 EC 20 04 00 00 8B 84 24 24 04 00 00 8B 09 56 33 F6 89 84 24 04 02 00 00 8D 94 24 A4 01 00 00 33 C0 68 DC F3 FC 00 C7 84 24 E8 01 00 00 DC F3";
+// sub_2FE620 decides whether the currently loaded resource set contains this vehicle.
+constexpr uintptr_t kSoloManufacturerMembershipRva = 0x002FF620;
+const char kSoloManufacturerMembershipSignature[] =
+    "51 53 55 8B E9 8B 85 A4 00 00 00 8B 80 40 4E 01 00 8B 98 B4 41 00 00 56 05 B0 41 00 00 57 8B 38 8B 4F 28 0F B7 54 0B 14 33 F6 89 54 24 10 85 D2 7E 40";
+// sub_2FC0A0 evaluates the matching resource record selected by sub_2FE620.
+constexpr uintptr_t kSoloManufacturerResourceItemEligibilityRva = 0x002FD0A0;
+const char kSoloManufacturerResourceItemEligibilitySignature[] =
+    "51 53 8B 5C 24 0C 55 8B 6B 18 56 8B F1 8B 8E D0 2F 00 00 8B 91 74 4C 01 00 8B 52 28 57 8B B9 78 4C 01 00 03 FA 0F B7 57 14 33 C0 85 D2 7E 16 8B 7F 10 8B 1F 39 6B 1C 74 27 40 83 C7 04 3B C2 7C";
+
 // EasyDrive manufacturer-group pipeline (IDA function offsets + .text RVA 0x1000).
 constexpr uintptr_t kManufacturerGroupBuildRva = 0x00306C90; // sub_305C90
 const char kManufacturerGroupBuildSignature[] =
@@ -1791,6 +1805,21 @@ std::atomic<uint32_t> g_changeCarAvailableHits{0};
 using VehicleAvailabilityWrapperFn = int (__stdcall*)(uint32_t vehicleId);
 VehicleAvailabilityWrapperFn g_vehicleAvailabilityWrapper = nullptr;
 std::atomic<uint32_t> g_vehicleAvailabilityWrapperHits{0};
+
+using SoloManufacturerConfigLookupFn =
+    uint32_t (__stdcall*)(uint32_t vehicleId, uint32_t configIndex);
+SoloManufacturerConfigLookupFn g_soloManufacturerConfigLookup = nullptr;
+std::atomic<uint32_t> g_soloManufacturerConfigLookupHits{0};
+
+using SoloManufacturerMembershipFn =
+    uint8_t (__thiscall*)(void* self, uint32_t vehicleId);
+SoloManufacturerMembershipFn g_soloManufacturerMembership = nullptr;
+std::atomic<uint32_t> g_soloManufacturerMembershipHits{0};
+
+using SoloManufacturerResourceItemEligibilityFn =
+    uint8_t (__thiscall*)(void* self, void* item);
+SoloManufacturerResourceItemEligibilityFn g_soloManufacturerResourceItemEligibility = nullptr;
+std::atomic<uint32_t> g_soloManufacturerResourceItemEligibilityHits{0};
 
 using ManufacturerGroupBuildFn = int (__thiscall*)(void* self);
 ManufacturerGroupBuildFn g_manufacturerGroupBuild = nullptr;
@@ -3032,6 +3061,122 @@ int __stdcall HookedVehicleAvailabilityWrapper(uint32_t vehicleId)
             LOGF("[addon][vehicle-availability-wrapper] hit=%u requested=%u result=%d caller=%08X",
                  hit, vehicleId, result, static_cast<uint32_t>(caller));
         }
+    }
+    return result;
+}
+
+// Read-only trace for the first resource-derived eligibility check in sub_301710.
+uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t vehicleId,
+                                                       uint32_t configIndex)
+{
+    if (!g_soloManufacturerConfigLookup)
+        return 0;
+
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint32_t result =
+        g_soloManufacturerConfigLookup(vehicleId, configIndex);
+
+    if (vehicleId == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_soloManufacturerConfigLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        LOGF("[addon][solo-menu-config-query] hit=%u vehicle=%u configIndex=%u result=%08X caller=%08X",
+             hit, vehicleId, configIndex, result, static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+// sub_2FE620 scans the selected resource set for a vehicle's related records.
+// The bounded read-only snapshot mirrors its three field comparisons.
+uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
+                                                      uint32_t vehicleId)
+{
+    if (!g_soloManufacturerMembership)
+        return 0;
+
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint8_t result = g_soloManufacturerMembership(self, vehicleId);
+
+    if (vehicleId == kAddonTestVehicleId) {
+        uint32_t context = 0, manager = 0;
+        uint32_t owner = 0, table = 0, tableOffset = 0, itemArray = 0;
+        uint16_t itemCount = 0;
+        uint32_t matchCount = 0, firstIndex = UINT32_MAX;
+        uint32_t firstEntry = 0, first20 = 0, first24 = 0, first28 = 0;
+
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        bool tableReadable =
+            ReadU32(object + 0xA4, context) && context != 0 &&
+            ReadU32(static_cast<uintptr_t>(context) + 0x14E40, manager) && manager != 0 &&
+            ReadU32(static_cast<uintptr_t>(manager) + 0x41B0, owner) && owner != 0 &&
+            ReadU32(static_cast<uintptr_t>(manager) + 0x41B4, table) && table != 0 &&
+            ReadU32(static_cast<uintptr_t>(owner) + 0x28, tableOffset) &&
+            ReadU32(static_cast<uintptr_t>(table) + tableOffset + 0x10, itemArray) &&
+            ReadU16(static_cast<uintptr_t>(table) + tableOffset + 0x14, itemCount);
+
+        if (tableReadable && itemArray != 0 && itemCount <= 2048) {
+            for (uint32_t i = 0; i < itemCount; ++i) {
+                uint32_t item = 0, id20 = 0, id24 = 0, id28 = 0;
+                if (!ReadU32(static_cast<uintptr_t>(itemArray) + i * 4, item) || item == 0)
+                    continue;
+                if (!ReadU32(static_cast<uintptr_t>(item) + 0x20, id20) ||
+                    !ReadU32(static_cast<uintptr_t>(item) + 0x24, id24) ||
+                    !ReadU32(static_cast<uintptr_t>(item) + 0x28, id28))
+                    continue;
+                if (id20 == vehicleId || id24 == vehicleId || id28 == vehicleId) {
+                    ++matchCount;
+                    if (firstIndex == UINT32_MAX) {
+                        firstIndex = i;
+                        firstEntry = item;
+                        first20 = id20;
+                        first24 = id24;
+                        first28 = id28;
+                    }
+                }
+            }
+        }
+
+        const uint32_t hit =
+            g_soloManufacturerMembershipHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        LOGF("[addon][solo-menu-membership] hit=%u vehicle=%u result=%u caller=%08X context=%08X manager=%08X owner=%08X table=%08X offset=%08X items=%08X count=%u matches=%u firstIndex=%u firstEntry=%08X fields={%08X,%08X,%08X} readable=%u",
+             hit, vehicleId, static_cast<unsigned>(result), static_cast<uint32_t>(caller),
+             context, manager, owner, table, tableOffset, itemArray,
+             static_cast<unsigned>(itemCount), matchCount, firstIndex, firstEntry,
+             first20, first24, first28, tableReadable ? 1u : 0u);
+    }
+    return result;
+}
+
+// Called by sub_2FE620 only after one of the resource-record fields matches the test ID.
+// The return value is preserved unchanged; this hook only records the candidate record.
+uint8_t __fastcall HookedSoloManufacturerResourceItemEligibility(
+    void* self, void* edx, void* item)
+{
+    if (!g_soloManufacturerResourceItemEligibility)
+        return 0;
+
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint8_t result =
+        g_soloManufacturerResourceItemEligibility(self, item);
+
+    const uintptr_t moduleBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller == moduleBase + 0x002FF681) {
+        const uintptr_t entry = reinterpret_cast<uintptr_t>(item);
+        uint32_t key18 = 0, key1C = 0, id20 = 0, id24 = 0, id28 = 0;
+        ReadU32(entry + 0x18, key18);
+        ReadU32(entry + 0x1C, key1C);
+        ReadU32(entry + 0x20, id20);
+        ReadU32(entry + 0x24, id24);
+        ReadU32(entry + 0x28, id28);
+        const uint32_t hit =
+            g_soloManufacturerResourceItemEligibilityHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        LOGF("[addon][solo-menu-resource-item] hit=%u self=%p item=%p result=%u keys={%08X,%08X} ids={%08X,%08X,%08X} caller=%08X",
+             hit, self, item, static_cast<unsigned>(result),
+             key18, key1C, id20, id24, id28, static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -10451,6 +10596,75 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     } else {
         LOGF("[addon] Vehicle availability-wrapper signature mismatch at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
+    }
+
+    // Trace the Solo menu's two resource-derived candidate checks and the exact
+    // resource record passed between them. These wrappers preserve all native returns.
+    const lm_address_t soloConfigLookupTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
+    if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
+        soloConfigLookupTarget) {
+        lm_address_t soloConfigLookupTrampoline = 0;
+        if (LM_HookCode(soloConfigLookupTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerConfigLookup),
+                        &soloConfigLookupTrampoline)) {
+            g_soloManufacturerConfigLookup =
+                reinterpret_cast<SoloManufacturerConfigLookupFn>(soloConfigLookupTrampoline);
+            LOGF("[addon] Solo menu config-query trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu config-query trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu config-query signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+    }
+
+    const lm_address_t soloMembershipTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerMembershipRva);
+    if (LM_SigScan(kSoloManufacturerMembershipSignature, soloMembershipTarget, 64) ==
+        soloMembershipTarget) {
+        lm_address_t soloMembershipTrampoline = 0;
+        if (LM_HookCode(soloMembershipTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerMembership),
+                        &soloMembershipTrampoline)) {
+            g_soloManufacturerMembership =
+                reinterpret_cast<SoloManufacturerMembershipFn>(soloMembershipTrampoline);
+            LOGF("[addon] Solo menu resource-membership trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu resource-membership trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu resource-membership signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
+    }
+
+    const lm_address_t soloResourceItemTarget =
+        static_cast<lm_address_t>(module.base + kSoloManufacturerResourceItemEligibilityRva);
+    if (LM_SigScan(kSoloManufacturerResourceItemEligibilitySignature,
+                   soloResourceItemTarget, 64) == soloResourceItemTarget) {
+        lm_address_t soloResourceItemTrampoline = 0;
+        if (LM_HookCode(soloResourceItemTarget,
+                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerResourceItemEligibility),
+                        &soloResourceItemTrampoline)) {
+            g_soloManufacturerResourceItemEligibility =
+                reinterpret_cast<SoloManufacturerResourceItemEligibilityFn>(
+                    soloResourceItemTrampoline);
+            LOGF("[addon] Solo menu resource-item trace installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTrampoline)));
+        } else {
+            LOGF("[addon] Solo menu resource-item trace installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
+        }
+    } else {
+        LOGF("[addon] Solo menu resource-item signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
     }
 
     const lm_address_t changeCarActionTarget =
