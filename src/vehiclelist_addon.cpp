@@ -1438,12 +1438,13 @@ constexpr uintptr_t kManufacturerGroupSelectRva = 0x00303AF0;
 const char kManufacturerGroupSelectSignature[] =
     "51 53 55 8B 6C 24 ? 8B D9 8B 0B";
 
-// sub_3042D0 builds the parallel category-based vehicle catalogue. Its
-// secondary source list is read through context+0x2F404, separately from
-// VehicleList and the manufacturer hierarchy.
+// sub_3042D0 builds the parallel category-based vehicle catalogue.
+// Its source filter is selected from the global dword_2F404 table using
+// the context offset stored at group+0x28.
 constexpr uintptr_t kManufacturerSecondaryCatalogBuildRva = 0x003052D0;
 const char kManufacturerSecondaryCatalogBuildSignature[] =
     "81 EC 34 02 00 00 53 56 8B F1";
+constexpr uintptr_t kSecondaryCatalogFilterTableRva = 0x002F404;
 
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
@@ -2138,50 +2139,55 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
 
-    uint32_t context = 0;
+    uint32_t contextOffset = 0;
+    uint32_t sourceListSlot = 0;
     uint32_t sourceList = 0;
     uint32_t sourceCount = 0;
     uint32_t descriptor = 0;
     uint32_t descriptorOffset = 0;
+    uint32_t descriptorBase = 0;
     uint32_t chunk = 0;
     uint32_t itemArray = 0;
     uint32_t selectedVehicle = 0;
     uint16_t itemCount = 0;
 
-    const bool contextReadable = ReadU32(object + 0x28, context) && context != 0;
-    const bool sourceReadable =
+    const bool contextReadable =
+        ReadU32(object + 0x28, contextOffset);
+    const uintptr_t sourceSlotAddress =
+        imageBase + kSecondaryCatalogFilterTableRva +
+        static_cast<uintptr_t>(contextOffset);
+    sourceListSlot = static_cast<uint32_t>(sourceSlotAddress);
+    const bool sourceSlotReadable =
         contextReadable &&
-        ReadU32(static_cast<uintptr_t>(context) + 0x002F404, sourceList) &&
+        ReadU32(sourceSlotAddress, sourceList) &&
         sourceList != 0;
     const bool sourceCountReadable =
-        sourceReadable &&
+        sourceSlotReadable &&
         ReadU32(static_cast<uintptr_t>(sourceList) + 110 * sizeof(uint32_t),
                 sourceCount);
     bool descriptorReadable = false;
     bool chunkReadable = false;
     bool itemArrayReadable = false;
-    if (sourceReadable) {
+    if (sourceSlotReadable) {
         descriptorReadable =
             ReadU32(static_cast<uintptr_t>(sourceList) + 104 * sizeof(uint32_t),
                     descriptor) &&
             ReadU32(static_cast<uintptr_t>(sourceList) + 105 * sizeof(uint32_t),
                     descriptorOffset) &&
             descriptor != 0;
-        if (descriptorReadable) {
-            uint32_t descriptorBase = 0;
-            if (ReadU32(static_cast<uintptr_t>(descriptor) + 0x28,
-                        descriptorBase)) {
-                const uintptr_t chunkAddress =
-                    static_cast<uintptr_t>(descriptorBase) + descriptorOffset;
-                chunk = static_cast<uint32_t>(chunkAddress);
-                chunkReadable =
-                    ReadU16(chunkAddress + 0x14, itemCount) &&
-                    ReadU32(chunkAddress + 0x10, itemArray);
-                itemArrayReadable = chunkReadable &&
-                    itemArray != 0 && itemCount <= 4096 &&
-                    ReadableRange(static_cast<uintptr_t>(itemArray),
-                                  static_cast<size_t>(itemCount) * sizeof(uint32_t));
-            }
+        if (descriptorReadable &&
+            ReadU32(static_cast<uintptr_t>(descriptor) + 0x28,
+                    descriptorBase)) {
+            const uintptr_t chunkAddress =
+                static_cast<uintptr_t>(descriptorBase) + descriptorOffset;
+            chunk = static_cast<uint32_t>(chunkAddress);
+            chunkReadable =
+                ReadU16(chunkAddress + 0x14, itemCount) &&
+                ReadU32(chunkAddress + 0x10, itemArray);
+            itemArrayReadable = chunkReadable &&
+                itemArray != 0 && itemCount <= 4096 &&
+                ReadableRange(static_cast<uintptr_t>(itemArray),
+                              static_cast<size_t>(itemCount) * sizeof(uint32_t));
         }
     }
 
@@ -2192,9 +2198,11 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
     uint32_t addonOccurrences = 0;
     uint32_t firstVehicle = 0;
     uint32_t lastVehicle = 0;
-    if (itemArrayReadable && sourceCountReadable) {
-        const uint32_t scanCount =
-            (sourceCount < itemCount ? sourceCount : itemCount);
+    if (itemArrayReadable) {
+        // The array entries are absolute pointers to metadata records.
+        // sub_283410 converts each pointer to a descriptor-relative offset,
+        // then sub_3042D0 adds descriptorBase back before reading record+0x14.
+        const uint32_t scanCount = itemCount;
         for (uint32_t i = 0; i < scanCount; ++i) {
             uint32_t item = 0;
             uint32_t vehicleId = 0;
@@ -2219,13 +2227,14 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         g_manufacturerSecondaryCatalogBuildHits.fetch_add(
             1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X context=%08X contextReadable=%u sourceList=%08X sourceReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
+        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
-             self, static_cast<uint32_t>(imageBase), context,
-             contextReadable ? 1u : 0u, sourceList, sourceReadable ? 1u : 0u,
-             sourceCount, sourceCountReadable ? 1u : 0u, descriptor,
-             descriptorOffset, descriptorReadable ? 1u : 0u, chunk,
-             chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
+             self, static_cast<uint32_t>(imageBase), contextOffset,
+             contextReadable ? 1u : 0u, sourceListSlot, sourceList,
+             sourceSlotReadable ? 1u : 0u, sourceCount,
+             sourceCountReadable ? 1u : 0u, descriptor,
+             descriptorOffset, descriptorBase, descriptorReadable ? 1u : 0u,
+             chunk, chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
              itemArray, itemArrayReadable ? 1u : 0u, scanned,
              addonOccurrences, addonIndex, firstVehicle, lastVehicle,
              selectedVehicle, result);
