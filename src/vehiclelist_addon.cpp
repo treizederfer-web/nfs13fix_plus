@@ -1980,14 +1980,11 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
             g_manufacturerGroupQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint16_t childCount = 0;
         uint32_t children = 0;
-        uint8_t nodeFlag = 0;
         ReadU16(static_cast<uintptr_t>(node) + 0x04, childCount);
         ReadU32(static_cast<uintptr_t>(node) + 0x0C, children);
-        LOGF("[addon][manufacturer-query] hit=%u caller=%08X self=%p node=%08X key=%08X nodeFlag=%u nodeFlagReadable=%u childCount=%u children=%08X result=%u",
+        LOGF("[addon][manufacturer-query] hit=%u caller=%08X self=%p node=%08X key=%08X childCount=%u children=%08X result=%u",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
-             self, node, key, static_cast<unsigned>(nodeFlag),
-             ReadU8(static_cast<uintptr_t>(node) + 0x04, nodeFlag) ? 1u : 0u,
-             static_cast<unsigned>(childCount), children,
+             self, node, key, static_cast<unsigned>(childCount), children,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
