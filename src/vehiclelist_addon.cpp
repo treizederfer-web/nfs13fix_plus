@@ -2156,13 +2156,20 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
     const bool rootInitialization =
         catalogRootSite && parentKey == 0;
 
-    // Keep this passive and narrowly scoped: only the ADDON's hierarchy edges
-    // and the one root/category initialization performed by sub_305C90.
+    // Keep the intervention limited to the two ADDON hierarchy keys.
+    // Native resource predicates do not emit these custom IDs, so the inserted
+    // Test Manufacturer -> Test Car branch would otherwise retain flag 0 and
+    // be pruned by sub_300B90 before EasyDrive queries it.
     if (!addonRelated && !rootInitialization)
         return g_manufacturerGroupInsert(self, parentKey, childKey, flags);
 
+    const bool forceAddonActive =
+        addonRelated &&
+        !g_enableDiagnostics.load(std::memory_order_relaxed);
+    const uint8_t effectiveFlags =
+        forceAddonActive ? static_cast<uint8_t>(flags | 1u) : flags;
     uint8_t* result =
-        g_manufacturerGroupInsert(self, parentKey, childKey, flags);
+        g_manufacturerGroupInsert(self, parentKey, childKey, effectiveFlags);
 
     const uint32_t hit =
         g_manufacturerGroupInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2190,9 +2197,11 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
     else if (catalogVehicleSite)
         site = "catalog-vehicle";
 
-    LOGF("[addon][manufacturer-edge] hit=%u site=%s caller=%08X parent=%08X child=%08X flags=%u result=%p resultFlag=%u resultFlagReadable=%u count=%u capacity=%u entries=%08X treeOwner=%08X treeRoot=%08X",
+    LOGF("[addon][manufacturer-edge] hit=%u site=%s caller=%08X parent=%08X child=%08X flags=%u effectiveFlags=%u forced=%u result=%p resultFlag=%u resultFlagReadable=%u count=%u capacity=%u entries=%08X treeOwner=%08X treeRoot=%08X",
          hit, site, static_cast<uint32_t>(caller), parentKey, childKey,
-         static_cast<unsigned>(flags), result,
+         static_cast<unsigned>(flags),
+         static_cast<unsigned>(effectiveFlags),
+         forceAddonActive ? 1u : 0u, result,
          static_cast<unsigned>(resultFlag),
          resultFlagReadable ? 1u : 0u,
          static_cast<unsigned>(count),
