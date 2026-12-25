@@ -2644,6 +2644,64 @@ int __cdecl HookedManufacturerPairCallback(int arguments)
     return result;
 }
 
+struct ManufacturerOutputListSnapshot {
+    bool readable = false;
+    uint16_t count = 0;
+    uint32_t array = 0;
+    uint32_t addonVehicleIndex = UINT32_MAX;
+    uint32_t addonManufacturerIndex = UINT32_MAX;
+    uint32_t donorIndex = UINT32_MAX;
+    uint8_t addonVehicleFlag = 0;
+    uint8_t addonManufacturerFlag = 0;
+    uint8_t donorFlag = 0;
+};
+
+// sub_305C90 and sub_3042D0 build their result in the sorted list
+// embedded at self+4. Its count is a uint16 at list+4 and its 8-byte
+// records start at the pointer stored at list+12.
+ManufacturerOutputListSnapshot CaptureManufacturerOutputList(void* self)
+{
+    ManufacturerOutputListSnapshot snapshot{};
+    if (!self)
+        return snapshot;
+
+    const uintptr_t list = reinterpret_cast<uintptr_t>(self) + 0x04;
+    if (!ReadU16(list + 0x04, snapshot.count) ||
+        !ReadU32(list + 0x0C, snapshot.array) ||
+        snapshot.count > 4096)
+        return snapshot;
+
+    if (snapshot.count != 0 &&
+        (!snapshot.array ||
+         !ReadableRange(static_cast<uintptr_t>(snapshot.array),
+                        static_cast<size_t>(snapshot.count) * 8)))
+        return snapshot;
+
+    snapshot.readable = true;
+    for (uint32_t i = 0; i < snapshot.count; ++i) {
+        const uintptr_t record =
+            static_cast<uintptr_t>(snapshot.array) +
+            static_cast<uintptr_t>(i) * 8;
+        uint32_t id = 0;
+        uint8_t flag = 0;
+        if (!ReadU32(record, id))
+            break;
+        ReadU8(record + 4, flag);
+
+        if (id == kAddonTestVehicleId) {
+            snapshot.addonVehicleIndex = i;
+            snapshot.addonVehicleFlag = flag;
+        } else if (id == kAddonTestManufacturerId) {
+            snapshot.addonManufacturerIndex = i;
+            snapshot.addonManufacturerFlag = flag;
+        } else if (id == kDonorVehicleId) {
+            snapshot.donorIndex = i;
+            snapshot.donorFlag = flag;
+        }
+    }
+    return snapshot;
+}
+
 int __fastcall HookedManufacturerSecondaryCatalogBuild(
     void* self, void* edx)
 {
@@ -2818,11 +2876,13 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
     }
 
     const int result = g_manufacturerSecondaryCatalogBuild(self, edx);
+    const ManufacturerOutputListSnapshot output =
+        CaptureManufacturerOutputList(self);
     const uint32_t hit =
         g_manufacturerSecondaryCatalogBuildHits.fetch_add(
             1, std::memory_order_relaxed) + 1;
     if (hit <= 64) {
-        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotRead=%u sourceListNonNull=%u sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u sourceContextOffset=%08X sourceContextReadable=%u stateTableSlot=%08X stateSlotRead=%u sourceStateBase=%08X sourceStateIndex=%u sourceStateIndexReadable=%u stateGatePass=%u filterTableSlot=%08X filterSlotRead=%u vehicleFilter=%08X filterObjectReadable=%u filterArray=%08X filterArrayReadable=%u filterCount=%u filterObject2C=%08X filterAddonFound=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u result=%d",
+        LOGF("[addon][secondary-catalog] hit=%u caller=%08X self=%p imageBase=%08X contextOffset=%08X contextReadable=%u sourceListSlot=%08X sourceList=%08X sourceSlotRead=%u sourceListNonNull=%u sourceSlotReadable=%u sourceCount=%u sourceCountReadable=%u sourceContextOffset=%08X sourceContextReadable=%u stateTableSlot=%08X stateSlotRead=%u sourceStateBase=%08X sourceStateIndex=%u sourceStateIndexReadable=%u stateGatePass=%u filterTableSlot=%08X filterSlotRead=%u vehicleFilter=%08X filterObjectReadable=%u filterArray=%08X filterArrayReadable=%u filterCount=%u filterObject2C=%08X filterAddonFound=%u descriptor=%08X descriptorOffset=%08X descriptorBase=%08X descriptorReadable=%u chunk=%08X chunkReadable=%u itemCount=%u itemArray=%08X itemArrayReadable=%u scanned=%u addonOccurrences=%u addonIndex=%08X firstVehicle=%u lastVehicle=%u selectedVehicle=%u outputReadable=%u outputCount=%u outputAddonVehicleIndex=%u outputAddonVehicleFlag=%u outputAddonManufacturerIndex=%u outputAddonManufacturerFlag=%u outputDonorIndex=%u outputDonorFlag=%u result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
              self, static_cast<uint32_t>(imageBase), contextOffset,
              contextReadable ? 1u : 0u, sourceListSlot, sourceList,
@@ -2842,7 +2902,12 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
              chunk, chunkReadable ? 1u : 0u, static_cast<unsigned>(itemCount),
              itemArray, itemArrayReadable ? 1u : 0u, scanned,
              addonOccurrences, addonIndex, firstVehicle, lastVehicle,
-             selectedVehicle, result);
+             selectedVehicle, output.readable ? 1u : 0u,
+             static_cast<unsigned>(output.count), output.addonVehicleIndex,
+             static_cast<unsigned>(output.addonVehicleFlag),
+             output.addonManufacturerIndex,
+             static_cast<unsigned>(output.addonManufacturerFlag),
+             output.donorIndex, static_cast<unsigned>(output.donorFlag), result);
     }
     return result;
 }
@@ -3483,25 +3548,36 @@ int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
         g_manufacturerGroupBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     uint8_t dirtyFlag = 0;
-    uint32_t context = 0, managerBase = 0;
+    uint32_t contextOffset = 0;
     if (ReadableRange(reinterpret_cast<uintptr_t>(self) + 0x20, sizeof(dirtyFlag))) {
         std::memcpy(&dirtyFlag,
                     reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(self) + 0x20),
                     sizeof(dirtyFlag));
     }
-    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x04, context);
-    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x28, managerBase);
+    ReadU32(reinterpret_cast<uintptr_t>(self) + 0x28, contextOffset);
+    const ManufacturerOutputListSnapshot before =
+        CaptureManufacturerOutputList(self);
 
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-build] phase=enter hit=%u self=%p dirty20=%u context=%08X managerBase=%08X caller=%08X",
-             hit, self, static_cast<unsigned>(dirtyFlag), context, managerBase,
-             static_cast<uint32_t>(caller));
+        LOGF("[addon][manufacturer-build] phase=enter hit=%u self=%p dirty20=%u contextOffset=%08X outputReadable=%u outputCount=%u outputAddonVehicleIndex=%u outputAddonManufacturerIndex=%u outputDonorIndex=%u caller=%08X",
+             hit, self, static_cast<unsigned>(dirtyFlag), contextOffset,
+             before.readable ? 1u : 0u, static_cast<unsigned>(before.count),
+             before.addonVehicleIndex, before.addonManufacturerIndex,
+             before.donorIndex, static_cast<uint32_t>(caller));
     }
 
     const int result = g_manufacturerGroupBuild(self);
+    const ManufacturerOutputListSnapshot after =
+        CaptureManufacturerOutputList(self);
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-build] phase=exit hit=%u self=%p result=%d caller=%08X",
-             hit, self, result, static_cast<uint32_t>(caller));
+        LOGF("[addon][manufacturer-build] phase=exit hit=%u self=%p result=%d outputReadable=%u outputCount=%u outputAddonVehicleIndex=%u outputAddonVehicleFlag=%u outputAddonManufacturerIndex=%u outputAddonManufacturerFlag=%u outputDonorIndex=%u outputDonorFlag=%u caller=%08X",
+             hit, self, result, after.readable ? 1u : 0u,
+             static_cast<unsigned>(after.count), after.addonVehicleIndex,
+             static_cast<unsigned>(after.addonVehicleFlag),
+             after.addonManufacturerIndex,
+             static_cast<unsigned>(after.addonManufacturerFlag),
+             after.donorIndex, static_cast<unsigned>(after.donorFlag),
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
