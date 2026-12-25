@@ -54,6 +54,10 @@ constexpr uint32_t kManufacturerProbeCandidateKey = 0x0010FEAF; // resource-tabl
 // TEMPORARY, narrowly scoped validation: redirect only the captured EasyDrive
 // state that was about to initialize 0x5F62F, then re-arm its native group refresh once.
 constexpr bool kEnableManufacturerProbeRedirect = false;
+// EXPERIMENT: retain the manufacturer-mode capability bit for the captured Solo
+// state after its initial catalogue rebuild. This probes whether normal UI queries
+// require E8 to remain enabled; process restart restores the game's original state.
+constexpr bool kKeepManufacturerSoloCatalogGateOpenForProbe = true;
 // Read-only scan of the native resource table; does not alter resource selection.
 constexpr bool kEnableManufacturerResourceCandidateScan = true;
 
@@ -3245,6 +3249,22 @@ void EndManufacturerCatalogGateOverride(
     uint8_t currentFlag = 0;
     bool restored = false;
     if (ReadU8(overrideState.stateAddress, currentFlag)) {
+        const uintptr_t capturedState =
+            g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
+        const uintptr_t overrideStateObject =
+            overrideState.stateAddress >= 0xE8
+                ? overrideState.stateAddress - 0xE8 : 0;
+        if (kKeepManufacturerSoloCatalogGateOpenForProbe &&
+            currentFlag == 1 && overrideState.originalFlag == 0 &&
+            capturedState != 0 && overrideStateObject == capturedState) {
+            // Keep the bit asserted only on the exact Solo state captured from
+            // the original 0x5F62F context. A process restart clears this probe.
+            LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=1 finalReadable=1 restored=0 retained=1 state=%08X",
+                 kind, hit, static_cast<unsigned>(currentFlag),
+                 static_cast<uint32_t>(capturedState));
+            overrideState.active = false;
+            return;
+        }
         if (currentFlag == overrideState.originalFlag) {
             restored = true;
         } else if (currentFlag == 1) {
