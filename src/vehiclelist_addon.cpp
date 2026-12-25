@@ -9672,7 +9672,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
     const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
-    const bool enableAddonNOnlineFallback = (options & 0x10) != 0;
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
@@ -11572,8 +11571,7 @@ void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
         (enableDiagnostics ? 0x1u : 0u) |
         (enableDescriptorLookupTrace ? 0x2u : 0u) |
         (enableVehicleContextTrace ? 0x4u : 0u) |
-        (enableLoadPerformanceTrace ? 0x8u : 0u) |
-        (enableAddonNOnlineFallback ? 0x10u : 0u);
+        (enableLoadPerformanceTrace ? 0x8u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
