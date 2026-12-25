@@ -1454,6 +1454,15 @@ constexpr uintptr_t kManufacturerPairCallbackRva = 0x0027A660; // sub_279660
 const char kManufacturerPairCallbackSignature[] =
     "56 8B 74 24 ? 57 56 E8 ? ? ? ? 6A 01 56 E8 ? ? ? ? E8 ? ? ? ? 6A 02 56 8B F8 E8 ? ? ? ? 83 C4 14 E8 ? ? ? ? 8B 0D ? ? ? ? 50";
 
+// These are the two branches selected by sub_273D90 after it decodes the
+// incoming Scaleform value. Trace them to learn the decoded ID and branch.
+constexpr uintptr_t kManufacturerScalarSelectBranchRva = 0x00303C10; // sub_302C10
+const char kManufacturerScalarSelectBranchSignature[] =
+    "83 EC 08 56 57 8B 7C 24 ? 8B F1 8B 4E";
+constexpr uintptr_t kManufacturerScalarFallbackRva = 0x003040B0; // sub_3030B0
+const char kManufacturerScalarFallbackSignature[] =
+    "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 8B CE";
+
 // sub_3042D0 builds the parallel category-based vehicle catalogue.
 // Its source filter is selected from the global dword_2F404 table using
 // the context offset stored at group+0x28.
@@ -1814,6 +1823,16 @@ std::atomic<uint32_t> g_manufacturerGroupSelectHits{0};
 using ManufacturerScalarCallbackFn = int (__cdecl*)(int value);
 ManufacturerScalarCallbackFn g_manufacturerScalarCallback = nullptr;
 std::atomic<uint32_t> g_manufacturerScalarCallbackHits{0};
+
+using ManufacturerScalarSelectBranchFn =
+    int (__thiscall*)(void* self, int valueId);
+ManufacturerScalarSelectBranchFn g_manufacturerScalarSelectBranch = nullptr;
+std::atomic<uint32_t> g_manufacturerScalarSelectBranchHits{0};
+
+using ManufacturerScalarFallbackFn =
+    char* (__thiscall*)(void* self, int valueId);
+ManufacturerScalarFallbackFn g_manufacturerScalarFallback = nullptr;
+std::atomic<uint32_t> g_manufacturerScalarFallbackHits{0};
 
 using ManufacturerPairCallbackFn = int (__cdecl*)(int arguments);
 ManufacturerPairCallbackFn g_manufacturerPairCallback = nullptr;
@@ -2237,6 +2256,44 @@ int __cdecl HookedManufacturerScalarCallback(int value)
         static_cast<uint32_t>(value) == kAddonTestVehicleId) {
         LOGF("[addon][manufacturer-scalar-callback] phase=after hit=%u value=%08X result=%d caller=%08X",
              hit, static_cast<uint32_t>(value), result,
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerScalarSelectBranch(
+    void* self, void* edx, int valueId)
+{
+    if (!g_manufacturerScalarSelectBranch)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_manufacturerScalarSelectBranch(self, valueId);
+    const uint32_t hit =
+        g_manufacturerScalarSelectBranchHits.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-scalar-select-branch] hit=%u self=%p valueId=%08X result=%d caller=%08X",
+             hit, self, static_cast<uint32_t>(valueId), result,
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+char* __fastcall HookedManufacturerScalarFallback(
+    void* self, void* edx, int valueId)
+{
+    if (!g_manufacturerScalarFallback)
+        return nullptr;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    char* const result = g_manufacturerScalarFallback(self, valueId);
+    const uint32_t hit =
+        g_manufacturerScalarFallbackHits.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-scalar-fallback] hit=%u self=%p valueId=%08X result=%p caller=%08X",
+             hit, self, static_cast<uint32_t>(valueId), result,
              static_cast<uint32_t>(caller));
     }
     return result;
@@ -9551,6 +9608,68 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] Manufacturer scalar UI-callback signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreManufacturerScalarCallbackTarget)));
+        }
+
+        const lm_address_t coreManufacturerScalarSelectBranchTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerScalarSelectBranchRva);
+        if (LM_SigScan(kManufacturerScalarSelectBranchSignature,
+                       coreManufacturerScalarSelectBranchTarget, 64) ==
+            coreManufacturerScalarSelectBranchTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerScalarSelectBranchTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerScalarSelectBranch),
+                    &trampoline)) {
+                g_manufacturerScalarSelectBranch =
+                    reinterpret_cast<ManufacturerScalarSelectBranchFn>(
+                        trampoline);
+                LOGF("[addon] Manufacturer scalar selection-branch trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarSelectBranchTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         trampoline)));
+            } else {
+                LOGF("[addon] Manufacturer scalar selection-branch trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarSelectBranchTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer scalar selection-branch signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerScalarSelectBranchTarget)));
+        }
+
+        const lm_address_t coreManufacturerScalarFallbackTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerScalarFallbackRva);
+        if (LM_SigScan(kManufacturerScalarFallbackSignature,
+                       coreManufacturerScalarFallbackTarget, 64) ==
+            coreManufacturerScalarFallbackTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerScalarFallbackTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerScalarFallback),
+                    &trampoline)) {
+                g_manufacturerScalarFallback =
+                    reinterpret_cast<ManufacturerScalarFallbackFn>(
+                        trampoline);
+                LOGF("[addon] Manufacturer scalar fallback-branch trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarFallbackTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         trampoline)));
+            } else {
+                LOGF("[addon] Manufacturer scalar fallback-branch trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarFallbackTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer scalar fallback-branch signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerScalarFallbackTarget)));
         }
 
         const lm_address_t coreManufacturerPairCallbackTarget =
