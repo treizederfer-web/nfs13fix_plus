@@ -1438,6 +1438,16 @@ constexpr uintptr_t kManufacturerGroupSelectRva = 0x00303AF0;
 const char kManufacturerGroupSelectSignature[] =
     "51 53 55 8B 6C 24 ? 8B D9 8B 0B";
 
+// Solo/EasyDrive UI callback adapters. The first converts a Scaleform value
+// into a vehicle/category ID before entering sub_302C10; the second decodes
+// two values and forwards them to sub_302CA0.
+constexpr uintptr_t kManufacturerScalarCallbackRva = 0x00274D90; // sub_273D90
+const char kManufacturerScalarCallbackSignature[] =
+    "51 8B 44 24 ? 56 6A 0A 6A 00 50 E8 ? ? ? ? 8B 0D ? ? ? ? 8B 89";
+constexpr uintptr_t kManufacturerPairCallbackRva = 0x0027A660; // sub_279660
+const char kManufacturerPairCallbackSignature[] =
+    "56 8B 74 24 ? 57 56 E8 ? ? ? ? 6A 01 56 E8 ? ? ? ? E8 ? ? ? ? 6A 02 56 8B F8 E8 ? ? ? ? 83 C4 14 E8 ? ? ? ? 8B 0D ? ? ? ? 50";
+
 // sub_3042D0 builds the parallel category-based vehicle catalogue.
 // Its source filter is selected from the global dword_2F404 table using
 // the context offset stored at group+0x28.
@@ -1779,6 +1789,14 @@ using ManufacturerGroupSelectFn =
     int (__thiscall*)(void* self, int context, int callback, uint32_t key);
 ManufacturerGroupSelectFn g_manufacturerGroupSelect = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupSelectHits{0};
+
+using ManufacturerScalarCallbackFn = int (__cdecl*)(int value);
+ManufacturerScalarCallbackFn g_manufacturerScalarCallback = nullptr;
+std::atomic<uint32_t> g_manufacturerScalarCallbackHits{0};
+
+using ManufacturerPairCallbackFn = int (__cdecl*)(int arguments);
+ManufacturerPairCallbackFn g_manufacturerPairCallback = nullptr;
+std::atomic<uint32_t> g_manufacturerPairCallbackHits{0};
 
 using ManufacturerSecondaryCatalogBuildFn =
     int (__fastcall*)(void* self, void* edx);
@@ -2128,6 +2146,53 @@ int __fastcall HookedManufacturerGroupSelect(
              static_cast<unsigned>(countAfter),
              static_cast<unsigned>(capacityAfter), entriesAfter,
              foundAfter ? 1u : 0u, static_cast<unsigned>(flagAfter), result);
+    }
+    return result;
+}
+
+int __cdecl HookedManufacturerScalarCallback(int value)
+{
+    if (!g_manufacturerScalarCallback)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint32_t hit =
+        g_manufacturerScalarCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128 || static_cast<uint32_t>(value) == kAddonTestManufacturerId ||
+        static_cast<uint32_t>(value) == kAddonTestVehicleId) {
+        LOGF("[addon][manufacturer-scalar-callback] phase=before hit=%u value=%08X caller=%08X",
+             hit, static_cast<uint32_t>(value), static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_manufacturerScalarCallback(value);
+    if (hit <= 128 || static_cast<uint32_t>(value) == kAddonTestManufacturerId ||
+        static_cast<uint32_t>(value) == kAddonTestVehicleId) {
+        LOGF("[addon][manufacturer-scalar-callback] phase=after hit=%u value=%08X result=%d caller=%08X",
+             hit, static_cast<uint32_t>(value), result,
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __cdecl HookedManufacturerPairCallback(int arguments)
+{
+    if (!g_manufacturerPairCallback)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uint32_t hit =
+        g_manufacturerPairCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-pair-callback] phase=before hit=%u arguments=%08X caller=%08X",
+             hit, static_cast<uint32_t>(arguments),
+             static_cast<uint32_t>(caller));
+    }
+
+    const int result = g_manufacturerPairCallback(arguments);
+    if (hit <= 128) {
+        LOGF("[addon][manufacturer-pair-callback] phase=after hit=%u arguments=%08X result=%d caller=%08X",
+             hit, static_cast<uint32_t>(arguments), result,
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -9264,6 +9329,69 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup selection-path lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
+        }
+
+        // Observe the two EasyDrive UI adapters that lead into the native
+        // manufacturer/vehicle hierarchy selection path. These hooks only
+        // record their incoming values and preserve the original behavior.
+        const lm_address_t coreManufacturerScalarCallbackTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerScalarCallbackRva);
+        if (LM_SigScan(kManufacturerScalarCallbackSignature,
+                       coreManufacturerScalarCallbackTarget, 64) ==
+            coreManufacturerScalarCallbackTarget) {
+            lm_address_t coreManufacturerScalarCallbackTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerScalarCallbackTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerScalarCallback),
+                    &coreManufacturerScalarCallbackTrampoline)) {
+                g_manufacturerScalarCallback =
+                    reinterpret_cast<ManufacturerScalarCallbackFn>(
+                        coreManufacturerScalarCallbackTrampoline);
+                LOGF("[addon] Manufacturer scalar UI-callback trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarCallbackTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarCallbackTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer scalar UI-callback trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarCallbackTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer scalar UI-callback signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerScalarCallbackTarget)));
+        }
+
+        const lm_address_t coreManufacturerPairCallbackTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerPairCallbackRva);
+        if (LM_SigScan(kManufacturerPairCallbackSignature,
+                       coreManufacturerPairCallbackTarget, 64) ==
+            coreManufacturerPairCallbackTarget) {
+            lm_address_t coreManufacturerPairCallbackTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerPairCallbackTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerPairCallback),
+                    &coreManufacturerPairCallbackTrampoline)) {
+                g_manufacturerPairCallback =
+                    reinterpret_cast<ManufacturerPairCallbackFn>(
+                        coreManufacturerPairCallbackTrampoline);
+                LOGF("[addon] Manufacturer pair UI-callback trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerPairCallbackTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerPairCallbackTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer pair UI-callback trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerPairCallbackTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer pair UI-callback signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerPairCallbackTarget)));
         }
 
         // Trace the parallel category-based menu builder. Its source array
