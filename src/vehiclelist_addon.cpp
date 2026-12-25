@@ -2652,13 +2652,22 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    // In lightweight mode, trace only the two sub_30BAA0 call sites. This keeps
-    // the resource-table walk out of unrelated per-frame/resource lookups.
+    const uint32_t hit =
+        g_manufacturerResourceSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    // Scan the resource table only for sub_30BAA0 call sites. Log a small sample
+    // of other callers too, so address mismatches cannot silently hide calls.
     const bool fromEasyDriveResourceRefresh =
         caller == imageBase + 0x0030CB31u || caller == imageBase + 0x0030CB5Du;
     if (!g_enableDiagnostics.load(std::memory_order_relaxed) &&
-        !fromEasyDriveResourceRefresh)
+        !fromEasyDriveResourceRefresh) {
+        if (hit <= 32) {
+            LOGF("[addon][manufacturer-resource-select-other] hit=%u self=%p key=%08X mode=%u caller=%08X imageBase=%08X",
+                 hit, self, key, mode, static_cast<uint32_t>(caller),
+                 static_cast<uint32_t>(imageBase));
+        }
         return g_manufacturerResourceSelect(self, key, mode);
+    }
 
     uint32_t resourceContext = 0;
     ReadU32(object + 0x04, resourceContext);
@@ -2726,8 +2735,6 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
     }
 
     const int result = g_manufacturerResourceSelect(self, key, mode);
-    const uint32_t hit =
-        g_manufacturerResourceSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
 
     uint32_t storedKey = 0, selectedHeader = 0, selectedOffset = 0;
     ReadU32(object + 0x2CE4, storedKey);
