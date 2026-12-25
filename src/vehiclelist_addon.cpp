@@ -1452,6 +1452,13 @@ constexpr uintptr_t kManufacturerGroupMarkRva = 0x003039D0;
 const char kManufacturerGroupMarkSignature[] =
     "83 EC 14 55 8B E9 8B 55";
 
+// sub_337830 evaluates the resource-record predicates used by sub_3029D0.
+// Trace rejected records from the manufacturer hierarchy build to identify
+// which native predicate prevents their keys from being marked active.
+constexpr uintptr_t kManufacturerResourceRecordFilterRva = 0x00338830;
+const char kManufacturerResourceRecordFilterSignature[] =
+    "53 55 56 57 8B F9 33 DB 39 9F 70 01 00 00 76 42 8B 6C 24 ? 8D 77 09";
+
 // sub_300CA0 is the query exposed to the EasyDrive menu for testing whether
 // a manufacturer/vehicle hierarchy node is active.
 constexpr uintptr_t kManufacturerGroupQueryRva = 0x00301CA0;
@@ -1865,6 +1872,11 @@ using ManufacturerGroupMarkFn =
     int (__thiscall*)(void* self, uint32_t contextKey, uint32_t markerKey);
 ManufacturerGroupMarkFn g_manufacturerGroupMark = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupMarkHits{0};
+
+using ManufacturerResourceRecordFilterFn =
+    char (__thiscall*)(void* self, void* record);
+ManufacturerResourceRecordFilterFn g_manufacturerResourceRecordFilter = nullptr;
+std::atomic<uint32_t> g_manufacturerResourceRecordFilterRejectHits{0};
 
 using ManufacturerGroupQueryFn = char (__thiscall*)(void* self);
 ManufacturerGroupQueryFn g_manufacturerGroupQuery = nullptr;
@@ -3131,6 +3143,66 @@ int __fastcall HookedManufacturerGroupMark(
              static_cast<unsigned>(capacityAfter), entriesAfter,
              makerFoundAfter ? 1u : 0u, static_cast<unsigned>(makerFlagAfter),
              vehicleFoundAfter ? 1u : 0u, static_cast<unsigned>(vehicleFlagAfter));
+    }
+    return result;
+}
+
+
+char __fastcall HookedManufacturerResourceRecordFilter(
+    void* self, void* edx, void* record)
+{
+    if (!g_manufacturerResourceRecordFilter)
+        return 0;
+
+    const char result = g_manufacturerResourceRecordFilter(self, record);
+    if (result)
+        return result;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t moduleBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // These are the return addresses after sub_337830 calls in sub_323AD0
+    // (resource-key extraction) and sub_323940 (resource record counting).
+    const bool manufacturerResourcePath =
+        caller == moduleBase + 0x00324BA0 ||
+        caller == moduleBase + 0x00324A34;
+    if (!manufacturerResourcePath)
+        return result;
+
+    const uint32_t hit =
+        g_manufacturerResourceRecordFilterRejectHits.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (hit > 256)
+        return result;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t predicateCount = 0;
+    uint32_t schema = 0;
+    const bool countReadable = ReadU32(object + 0x170, predicateCount);
+    const bool schemaReadable = ReadU32(object + 0x174, schema);
+    LOGF("[addon][manufacturer-resource-predicate-reject] hit=%u caller=%08X record=%p predicateCount=%u countReadable=%u schema=%08X schemaReadable=%u",
+         hit, static_cast<uint32_t>(caller), record, predicateCount,
+         countReadable ? 1u : 0u, schema, schemaReadable ? 1u : 0u);
+
+    const uint32_t dumpCount = countReadable
+        ? (predicateCount < 16 ? predicateCount : 16) : 0;
+    for (uint32_t i = 0; i < dumpCount; ++i) {
+        const uintptr_t entry = object + static_cast<uintptr_t>(i) * 16;
+        uint32_t callback = 0;
+        uint32_t parameter = 0;
+        uint16_t expected = 0;
+        uint8_t fieldIndex = 0;
+        uint8_t fieldFlags = 0;
+        const bool readable =
+            ReadU32(entry, callback) &&
+            ReadU8(entry + 8, fieldIndex) &&
+            ReadU8(entry + 9, fieldFlags) &&
+            ReadU16(entry + 10, expected) &&
+            ReadU32(entry + 12, parameter);
+        LOGF("[addon][manufacturer-resource-predicate] hit=%u index=%u readable=%u callback=%08X fieldIndex=%u fieldFlags=%u expected=%04X parameter=%08X",
+             hit, i, readable ? 1u : 0u, callback,
+             static_cast<unsigned>(fieldIndex),
+             static_cast<unsigned>(fieldFlags), expected, parameter);
     }
     return result;
 }
@@ -10627,6 +10699,39 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup active-key marker lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)));
+        }
+
+        // Trace the exact native resource predicates that reject records
+        // before sub_3029D0 marks manufacturer-category keys active.
+        const lm_address_t coreManufacturerResourceRecordFilterTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerResourceRecordFilterRva);
+        if (LM_SigScan(kManufacturerResourceRecordFilterSignature,
+                       coreManufacturerResourceRecordFilterTarget, 64) ==
+            coreManufacturerResourceRecordFilterTarget) {
+            lm_address_t coreManufacturerResourceRecordFilterTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerResourceRecordFilterTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerResourceRecordFilter),
+                    &coreManufacturerResourceRecordFilterTrampoline)) {
+                g_manufacturerResourceRecordFilter =
+                    reinterpret_cast<ManufacturerResourceRecordFilterFn>(
+                        coreManufacturerResourceRecordFilterTrampoline);
+                LOGF("[addon] Manufacturer resource-record predicate reject trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerResourceRecordFilterTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerResourceRecordFilterTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer resource-record predicate reject trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerResourceRecordFilterTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer resource-record predicate reject trace signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerResourceRecordFilterTarget)));
         }
 
         // Observe the two native notifications that can set the EasyDrive
