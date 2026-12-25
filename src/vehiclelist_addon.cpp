@@ -2318,12 +2318,16 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
 
     // Diagnostic-only snapshot: show which category children are represented
     // in the active-key table used by sub_300B90's leaf lookup.
-    if (categoryNode && hit <= 8) {
+    if (categoryNode) {
+        static std::atomic<uint32_t> categorySnapshotHits{0};
+        const uint32_t snapshotHit =
+            categorySnapshotHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (snapshotHit <= 8) {
         uint8_t fallbackFlag = 0;
         const bool fallbackReadable =
             ReadU8(contextAddress + 0x14, fallbackFlag);
         LOGF("[addon][manufacturer-category-snapshot] hit=%u key=%08X children=%u childArray=%08X activeCount=%u activeEntries=%08X fallbackReadable=%u fallback=%u",
-             hit, nodeKey, static_cast<unsigned>(childCount), childArray,
+             snapshotHit, nodeKey, static_cast<unsigned>(childCount), childArray,
              static_cast<unsigned>(activeCount), activeEntries,
              fallbackReadable ? 1u : 0u,
              static_cast<unsigned>(fallbackFlag));
@@ -2359,12 +2363,13 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                 }
 
                 LOGF("[addon][manufacturer-category-child] hit=%u index=%u node=%08X key=%08X pointerReadable=%u keyReadable=%u activeFound=%u activeFlag=%u",
-                     hit, static_cast<unsigned>(i), childNode, childKey,
+                     snapshotHit, static_cast<unsigned>(i), childNode, childKey,
                      pointerReadable ? 1u : 0u, keyReadable ? 1u : 0u,
                      activeFound ? 1u : 0u,
                      static_cast<unsigned>(activeFlag));
             }
         }
+    }
     }
 
     if (directCategoryChild && result == 0) {
