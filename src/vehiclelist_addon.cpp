@@ -31,6 +31,7 @@ constexpr uint32_t kManufacturerSize = 0x14;
 // Reserved test identities. The language patcher adds the three matching strings
 // to UI\\LANGUAGE\\0001..0014.BNDL before the game starts.
 constexpr uint32_t kAddonTestManufacturerId = 0x7F000001;
+constexpr uint32_t kManufacturerRootCategoryMarker = 0x00002AA1;
 constexpr uint32_t kAddonManufacturerNameStringId = 2366055;
 constexpr uint32_t kAddonVehicleNameStringId = 2366056;
 constexpr uint32_t kAddonVehicleDescriptionStringId = 2366057;
@@ -1506,12 +1507,6 @@ constexpr uintptr_t kSecondaryCatalogFilterTableOffset = 0x002F404; // [managerB
 constexpr uintptr_t kSecondaryCatalogVehicleFilterTableOffset = 0x002F3E4; // [managerBase + 0x2F3E4]
 constexpr uintptr_t kSecondaryCatalogStateTableOffset = 0x002F3DC; // [managerBase + 0x2F3DC]
 
-// sub_300B90 performs the final recursive visibility pass after sub_3042D0
-// has populated the manufacturer/category tree.
-constexpr uintptr_t kManufacturerOutputVisibilityRva = 0x00301B90;
-const char kManufacturerOutputVisibilitySignature[] =
-    "51 53 55 8B 6C 24 ? 56 57 8B F1 33 C0";
-
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1881,6 +1876,7 @@ ManufacturerGroupRecursiveQueryFn g_manufacturerGroupRecursiveQuery = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupRecursiveQueryHits{0};
 thread_local uint32_t g_manufacturerGroupRecursiveQueryDepth = 0;
 thread_local uintptr_t g_manufacturerGroupRecursiveQueryRootCaller = 0;
+thread_local uint32_t g_manufacturerGroupCategoryTraceDepth = UINT32_MAX;
 
 using ManufacturerGroupSelectFn =
     int (__thiscall*)(void* self, int context, int callback, uint32_t key);
@@ -1916,11 +1912,6 @@ using ManufacturerSecondaryCatalogBuildFn =
     int (__fastcall*)(void* self, void* edx);
 ManufacturerSecondaryCatalogBuildFn g_manufacturerSecondaryCatalogBuild = nullptr;
 std::atomic<uint32_t> g_manufacturerSecondaryCatalogBuildHits{0};
-
-using ManufacturerOutputVisibilityFn =
-    char (__thiscall*)(void* self, void* rootList);
-ManufacturerOutputVisibilityFn g_manufacturerOutputVisibility = nullptr;
-std::atomic<uint32_t> g_manufacturerOutputVisibilityHits{0};
 
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
@@ -2277,36 +2268,70 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const bool outermost = g_manufacturerGroupRecursiveQueryDepth++ == 0;
+    const uint32_t depthBefore = g_manufacturerGroupRecursiveQueryDepth;
+    const bool outermost = depthBefore == 0;
+    g_manufacturerGroupRecursiveQueryDepth = depthBefore + 1;
     if (outermost)
         g_manufacturerGroupRecursiveQueryRootCaller = caller;
     const uintptr_t rootCaller = g_manufacturerGroupRecursiveQueryRootCaller;
 
+    const uintptr_t node = reinterpret_cast<uintptr_t>(self);
     uint32_t nodeKey = 0;
+    uint16_t childCount = 0;
+    uint32_t childArray = 0;
     uint16_t activeCount = 0;
     uint32_t activeEntries = 0;
-    ReadU32(reinterpret_cast<uintptr_t>(self), nodeKey);
+    ReadU32(node, nodeKey);
+    ReadU16(node + 0x04, childCount);
+    ReadU32(node + 0x0C, childArray);
     const uintptr_t contextAddress = reinterpret_cast<uintptr_t>(context);
     ReadU16(contextAddress + 0x04, activeCount);
     ReadU32(contextAddress + 0x0C, activeEntries);
 
+    const bool categoryNode = nodeKey == kManufacturerRootCategoryMarker;
+    if (categoryNode)
+        g_manufacturerGroupCategoryTraceDepth = depthBefore;
+
     const char result = g_manufacturerGroupRecursiveQuery(self, context);
-    --g_manufacturerGroupRecursiveQueryDepth;
+    g_manufacturerGroupRecursiveQueryDepth = depthBefore;
+
+    const bool directCategoryChild =
+        g_manufacturerGroupCategoryTraceDepth != UINT32_MAX &&
+        depthBefore == g_manufacturerGroupCategoryTraceDepth + 1;
 
     if (nodeKey == kAddonTestManufacturerId ||
-        nodeKey == kAddonTestVehicleId) {
+        nodeKey == kAddonTestVehicleId ||
+        categoryNode || outermost) {
         const uint32_t hit =
             g_manufacturerGroupRecursiveQueryHits.fetch_add(
                 1, std::memory_order_relaxed) + 1;
-        if (hit <= 128) {
-            LOGF("[addon][manufacturer-recursive-query] hit=%u key=%08X caller=%08X rootCaller=%08X self=%p context=%p activeCount=%u activeEntries=%08X result=%u",
+        if (hit <= 256) {
+            LOGF("[addon][manufacturer-recursive-query] hit=%u key=%08X caller=%08X rootCaller=%08X self=%p context=%p childCount=%u childArray=%08X activeCount=%u activeEntries=%08X categoryNode=%u outermost=%u result=%u",
                  hit, nodeKey, static_cast<uint32_t>(caller),
                  static_cast<uint32_t>(rootCaller), self, context,
+                 static_cast<unsigned>(childCount), childArray,
+                 static_cast<unsigned>(activeCount), activeEntries,
+                 categoryNode ? 1u : 0u, outermost ? 1u : 0u,
+                 static_cast<unsigned>(static_cast<uint8_t>(result)));
+        }
+    }
+
+    if (directCategoryChild && result == 0) {
+        static std::atomic<uint32_t> rejectedChildHits{0};
+        const uint32_t hit =
+            rejectedChildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            LOGF("[addon][manufacturer-category-child-rejected] hit=%u key=%08X caller=%08X rootCaller=%08X self=%p childCount=%u childArray=%08X activeCount=%u activeEntries=%08X result=%u",
+                 hit, nodeKey, static_cast<uint32_t>(caller),
+                 static_cast<uint32_t>(rootCaller), self,
+                 static_cast<unsigned>(childCount), childArray,
                  static_cast<unsigned>(activeCount), activeEntries,
                  static_cast<unsigned>(static_cast<uint8_t>(result)));
         }
     }
 
+    if (categoryNode)
+        g_manufacturerGroupCategoryTraceDepth = UINT32_MAX;
     if (outermost)
         g_manufacturerGroupRecursiveQueryRootCaller = 0;
     return result;
@@ -2919,41 +2944,6 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
              output.addonManufacturerIndex,
              static_cast<unsigned>(output.addonManufacturerFlag),
              output.donorIndex, static_cast<unsigned>(output.donorFlag), result);
-    }
-    return result;
-}
-
-char __fastcall HookedManufacturerOutputVisibility(
-    void* self, void* edx, void* rootList)
-{
-    if (!g_manufacturerOutputVisibility)
-        return 0;
-
-    const uintptr_t node = reinterpret_cast<uintptr_t>(self);
-    const uintptr_t root = reinterpret_cast<uintptr_t>(rootList);
-    uint32_t key = 0;
-    uint32_t childArray = 0;
-    uint16_t childCount = 0;
-    uint16_t rootCount = 0;
-    uint8_t fallbackFlag = 0;
-    ReadU32(node, key);
-    ReadU16(node + 0x04, childCount);
-    ReadU32(node + 0x0C, childArray);
-    if (root) {
-        ReadU16(root + 0x04, rootCount);
-        ReadU8(root + 0x14, fallbackFlag);
-    }
-
-    const char result = g_manufacturerOutputVisibility(self, rootList);
-    if (key == kAddonTestVehicleId || key == kAddonTestManufacturerId) {
-        const uint32_t hit =
-            g_manufacturerOutputVisibilityHits.fetch_add(
-                1, std::memory_order_relaxed) + 1;
-        LOGF("[addon][manufacturer-output-visibility] hit=%u key=%08X node=%p childCount=%u childArray=%08X root=%p rootCount=%u fallback=%u result=%u",
-             hit, key, self, static_cast<unsigned>(childCount), childArray,
-             rootList, static_cast<unsigned>(rootCount),
-             static_cast<unsigned>(fallbackFlag),
-             static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
 }
@@ -10478,39 +10468,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] Secondary category catalogue lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreManufacturerSecondaryCatalogBuildTarget)));
-        }
-
-        // Observe the final recursive visibility decision for the ADDON row
-        // and its manufacturer after the category tree has been populated.
-        const lm_address_t coreManufacturerOutputVisibilityTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerOutputVisibilityRva);
-        if (LM_SigScan(kManufacturerOutputVisibilitySignature,
-                       coreManufacturerOutputVisibilityTarget, 64) ==
-            coreManufacturerOutputVisibilityTarget) {
-            lm_address_t coreManufacturerOutputVisibilityTrampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerOutputVisibilityTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerOutputVisibility),
-                    &coreManufacturerOutputVisibilityTrampoline)) {
-                g_manufacturerOutputVisibility =
-                    reinterpret_cast<ManufacturerOutputVisibilityFn>(
-                        coreManufacturerOutputVisibilityTrampoline);
-                LOGF("[addon] Manufacturer output-visibility trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerOutputVisibilityTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerOutputVisibilityTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer output-visibility hook installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerOutputVisibilityTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer output-visibility signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerOutputVisibilityTarget)));
         }
 
         // Observe which entries sub_3029D0 activates from the current
