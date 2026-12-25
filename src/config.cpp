@@ -45,6 +45,8 @@ const char kDefaults[] =
     "AddonDiagnostics=0\r\n"
     "; lightweight one-shot Car Select builder trace (requires Log=1)\r\n"
     "CarSelectTrace=0\r\n"
+    "; experimental: use donor nOnline stat for ADDON in Solo catalog (requires ModLoader=1)\r\n"
+    "AddonNOnlineFallback=0\r\n"
     "; trace vehicle request, resource callbacks, scheduler success callback and context update only (requires Log=1)\r\n"
     "VehicleContextTrace=0\r\n"
     "; install only the filtered resource descriptor-key lookup trace (requires Log=1)\r\n"
@@ -126,6 +128,7 @@ const Settings& Load(HMODULE self)
     g_settings.log = get("Log", 0) != 0;
     g_settings.addonDiagnostics = get("AddonDiagnostics", 0) != 0;
     g_settings.carSelectTrace = get("CarSelectTrace", 0) != 0;
+    g_settings.addonNOnlineFallback = get("AddonNOnlineFallback", 0) != 0;
     g_settings.resourceDescriptorLookupTrace = get("ResourceDescriptorLookupTrace", 0) != 0;
     g_settings.vehicleContextTrace = get("VehicleContextTrace", 0) != 0;
     g_settings.addonLoadPerformanceTrace = get("AddonLoadPerformanceTrace", 0) != 0;
