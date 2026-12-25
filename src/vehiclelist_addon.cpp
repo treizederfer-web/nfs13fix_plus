@@ -57,7 +57,7 @@ constexpr bool kEnableManufacturerProbeRedirect = false;
 // EXPERIMENT: retain the manufacturer-mode capability bit for the captured Solo
 // state after its initial catalogue rebuild. This probes whether normal UI queries
 // require E8 to remain enabled; process restart restores the game's original state.
-constexpr bool kKeepManufacturerSoloCatalogGateOpenForProbe = false;
+constexpr bool kKeepManufacturerSoloCatalogGateOpenForProbe = true;
 // Read-only scan of the native resource table; does not alter resource selection.
 constexpr bool kEnableManufacturerResourceCandidateScan = true;
 
