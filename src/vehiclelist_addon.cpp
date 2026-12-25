@@ -1408,7 +1408,7 @@ const char kSoloManufacturerMembershipSignature[] =
 // sub_2FC0A0 evaluates the matching resource record selected by sub_2FE620.
 constexpr uintptr_t kSoloManufacturerResourceItemEligibilityRva = 0x002FD0A0;
 const char kSoloManufacturerResourceItemEligibilitySignature[] =
-    "51 53 8B 5C 24 0C 55 8B 6B 18 56 8B F1 8B 8E D0 2F 00 00 8B 91 74 4C 01 00 8B 52 28 57 8B B9 78 4C 01 00 03 FA 0F B7 57 14 33 C0 85 D2 7E 16 8B 7F 10 8B 1F 39 6B 1C 74 27 40 83 C7 04 3B C2 7C";
+    "51 53 8B 5C 24 ?? 55 8B 6B";
 
 // EasyDrive manufacturer-group pipeline (IDA function offsets + .text RVA 0x1000).
 constexpr uintptr_t kManufacturerGroupBuildRva = 0x00306C90; // sub_305C90
