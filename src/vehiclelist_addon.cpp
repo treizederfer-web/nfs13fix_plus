@@ -153,6 +153,7 @@ void LogAddonLoadPerfSummary(const char* phase)
 }
 std::unordered_set<uintptr_t> g_installedLists;
 std::atomic<bool> g_addonTestRowReady{false};
+std::atomic<bool> g_manufacturerSoloGateOverrideUsed{false};
 
 bool IsReadableProtection(DWORD protection)
 {
@@ -2386,17 +2387,62 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
     ReadU16(container + 0x06, capacity);
     ReadU32(container + 0x0C, entries32);
 
-    const bool result = g_manufacturerGroupGateContains(self, key);
+    bool result = g_manufacturerGroupGateContains(self, key);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (caller == imageBase + kManufacturerGroupUpdateAGateReturnRva ||
-        caller == imageBase + kManufacturerGroupUpdateBGateReturnRva) {
+    const bool isNativeRefreshCaller =
+        caller == imageBase + kManufacturerGroupUpdateAGateReturnRva ||
+        caller == imageBase + kManufacturerGroupUpdateBGateReturnRva;
+
+    if (isNativeRefreshCaller) {
         const uint32_t hit =
             g_manufacturerGroupGateHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t globalKey = 0;
         ReadU32(0x010C58C4, globalKey);
 
-        if (hit <= 32) {
+        // A native reset leaves this set empty. Permit exactly one initial
+        // rebuild for the captured Solo state, but only while the normal
+        // dirty refresh is running with its temporary E8 enable in effect.
+        // The native sub_2F34E0 + sub_305C90 path then rebuilds the real set
+        // and manufacturer catalogue from the VehicleList/VehicleFilter.
+        if (!result && key != 0 && key == globalKey &&
+            g_addonTestRowReady.load(std::memory_order_acquire)) {
+            const uintptr_t groupObject = container >= 4 ? container - 4 : 0;
+            uint8_t dirtyFlag = 0;
+            uint32_t managerBase = 0;
+            uint32_t managerContext = 0;
+            uint32_t stateObject = 0;
+            uint8_t stateE8 = 0;
+            const uintptr_t capturedState =
+                g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
+            const bool capturedSoloContext =
+                groupObject &&
+                ReadU8(groupObject + 0x20, dirtyFlag) && dirtyFlag != 0 &&
+                ReadU32(groupObject + 0x28, managerBase) && managerBase &&
+                managerBase <= std::numeric_limits<uintptr_t>::max() - 0x2F3FC &&
+                ReadU32(static_cast<uintptr_t>(managerBase) + 0x2F3FC,
+                        managerContext) && managerContext &&
+                ReadU32(static_cast<uintptr_t>(managerContext) + 0x04,
+                        stateObject) && stateObject &&
+                static_cast<uintptr_t>(stateObject) == capturedState &&
+                ReadU8(static_cast<uintptr_t>(stateObject) + 0xE8, stateE8) &&
+                stateE8 == 1;
+
+            if (capturedSoloContext) {
+                bool notYetUsed = false;
+                if (g_manufacturerSoloGateOverrideUsed.compare_exchange_strong(
+                        notYetUsed, true, std::memory_order_relaxed)) {
+                    result = true;
+                    LOGF("[addon][manufacturer-gate-override] hit=%u group=%08X state=%08X key=%08X dirty20=%u e8=%u original=0 forced=1 caller=%08X",
+                         hit, static_cast<uint32_t>(groupObject), stateObject, key,
+                         static_cast<unsigned>(dirtyFlag),
+                         static_cast<unsigned>(stateE8),
+                         static_cast<uint32_t>(caller));
+                }
+            }
+        }
+
+        if (hit <= 32 || result) {
             uint32_t lowerIndex = UINT32_MAX;
             uint32_t lowerKey = 0;
             uint32_t lowerFlags = 0;
