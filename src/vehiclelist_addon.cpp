@@ -1888,6 +1888,7 @@ ManufacturerGroupRecursiveQueryFn g_manufacturerGroupRecursiveQuery = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupRecursiveQueryHits{0};
 thread_local uint32_t g_manufacturerGroupRecursiveQueryDepth = 0;
 thread_local uintptr_t g_manufacturerGroupRecursiveQueryRootCaller = 0;
+thread_local uint32_t g_manufacturerGroupRecursiveQueryRootDepth = UINT32_MAX;
 thread_local uint32_t g_manufacturerGroupCategoryTraceDepth = UINT32_MAX;
 
 using ManufacturerGroupSelectFn =
@@ -2292,9 +2293,14 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
     const uint32_t depthBefore = g_manufacturerGroupRecursiveQueryDepth;
     const bool outermost = depthBefore == 0;
     g_manufacturerGroupRecursiveQueryDepth = depthBefore + 1;
-    if (outermost)
+    if (outermost) {
         g_manufacturerGroupRecursiveQueryRootCaller = caller;
+        g_manufacturerGroupRecursiveQueryRootDepth = depthBefore;
+    }
     const uintptr_t rootCaller = g_manufacturerGroupRecursiveQueryRootCaller;
+    const uint32_t rootDepth = g_manufacturerGroupRecursiveQueryRootDepth;
+    const bool directRootChild =
+        rootDepth != UINT32_MAX && depthBefore == rootDepth + 1;
 
     const uintptr_t node = reinterpret_cast<uintptr_t>(self);
     uint32_t nodeKey = 0;
@@ -2319,6 +2325,39 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
     const bool directCategoryChild =
         g_manufacturerGroupCategoryTraceDepth != UINT32_MAX &&
         depthBefore == g_manufacturerGroupCategoryTraceDepth + 1;
+
+    // Record the result for every direct child of the outermost root. This
+    // distinguishes a category-subtree rejection from a second failing root
+    // branch without changing the native traversal or its flags.
+    if (directRootChild) {
+        static std::atomic<uint32_t> rootChildHits{0};
+        const uint32_t hit =
+            rootChildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 64) {
+            bool activeFound = false;
+            uint8_t activeFlag = 0;
+            if (activeEntries && activeCount <= 4096) {
+                for (uint16_t i = 0; i < activeCount; ++i) {
+                    const uintptr_t entry =
+                        static_cast<uintptr_t>(activeEntries) +
+                        static_cast<uintptr_t>(i) * 8;
+                    uint32_t entryKey = 0;
+                    if (!ReadU32(entry, entryKey))
+                        break;
+                    if (entryKey == nodeKey) {
+                        activeFound = ReadU8(entry + 4, activeFlag);
+                        break;
+                    }
+                }
+            }
+            LOGF("[addon][manufacturer-root-child] hit=%u key=%08X caller=%08X rootCaller=%08X self=%p context=%p result=%u activeFound=%u activeFlag=%u childCount=%u childArray=%08X",
+                 hit, nodeKey, static_cast<uint32_t>(caller),
+                 static_cast<uint32_t>(rootCaller), self, context,
+                 static_cast<unsigned>(static_cast<uint8_t>(result)),
+                 activeFound ? 1u : 0u, static_cast<unsigned>(activeFlag),
+                 static_cast<unsigned>(childCount), childArray);
+        }
+    }
 
     if (nodeKey == kAddonTestManufacturerId ||
         nodeKey == kAddonTestVehicleId ||
@@ -2485,8 +2524,10 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
 
     if (categoryNode)
         g_manufacturerGroupCategoryTraceDepth = UINT32_MAX;
-    if (outermost)
+    if (outermost) {
         g_manufacturerGroupRecursiveQueryRootCaller = 0;
+        g_manufacturerGroupRecursiveQueryRootDepth = UINT32_MAX;
+    }
     return result;
 }
 
