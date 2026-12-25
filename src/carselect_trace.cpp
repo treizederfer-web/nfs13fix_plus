@@ -15,12 +15,15 @@ namespace {
 
 static_assert(sizeof(void*) == 4, "MW2012 Car Select trace must be built for x86.");
 
-constexpr uintptr_t kCarSelectBuildRva = 0x00264650; // IDA VA 0x00664650
+constexpr uintptr_t kCarSelectBuildRva = 0x00264650; // IDA VA 0x00664650, bit 0x10 path
+constexpr uintptr_t kCarSelectStandardBuildRva = 0x002645C0; // IDA VA 0x006645C0, bit 0x02 path
 constexpr uintptr_t kGetVehicleListRva = 0x0043C220;  // IDA VA 0x0083C220
 constexpr uintptr_t kFindVehicleEntryRva = 0x0002E1B0; // IDA VA 0x0042E1B0
 
 const char kCarSelectBuildSignature[] =
     "83 EC D4 53 55 56 57 8B E9 E8 ?? ?? ?? ?? 8B 8D 98 52 00 00";
+const char kCarSelectStandardBuildSignature[] =
+    "55 8B EC 83 E4 F8 81 EC B4 00 00 00 53 56 57 8B D9 E8 ?? ?? ?? ?? 8B 45 0C";
 
 constexpr uint32_t kDonorVehicleId = 435169;
 constexpr uint32_t kAddonTestVehicleId = 2000000001;
@@ -37,7 +40,9 @@ using GetVehicleListFn = uintptr_t(__cdecl*)();
 using FindVehicleEntryFn = uintptr_t(__thiscall*)(void*, uint32_t);
 
 std::atomic<CarSelectBuildFn> g_original{nullptr};
+std::atomic<CarSelectBuildFn> g_originalStandard{nullptr};
 std::atomic<uint32_t> g_hits{0};
+std::atomic<uint32_t> g_hitsStandard{0};
 
 bool IsReadableProtection(DWORD protection)
 {
@@ -160,7 +165,7 @@ RowSnapshot CaptureRows(void* self)
     return result;
 }
 
-void LogSnapshot(uint32_t hit, void* self, int a2, int a3, int result)
+void LogSnapshot(const char* mode, uint32_t hit, void* self, int a2, int a3, int result)
 {
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -178,8 +183,8 @@ void LogSnapshot(uint32_t hit, void* self, int a2, int a3, int result)
         CaptureVehicleEntry(imageBase, list, kAddonTestVehicleId);
     const RowSnapshot rows = CaptureRows(self);
 
-    LOGF("[addon][carselect] hit=%u self=%p a2=%08X a3=%08X result=%d rows=%s%u donorRow=%s%u donorRowFlags=%s%08X addonRow=%s%u addonRowFlags=%s%08X list=%p mapCount=%s%u donorEntry=%p donorEntryReadable=%u donorEntryFlags=%08X donorLivery=%u donorMaker=%08X addonEntry=%p addonEntryReadable=%u addonEntryFlags=%08X addonLivery=%u addonMaker=%08X",
-         hit, self, static_cast<uint32_t>(a2), static_cast<uint32_t>(a3), result,
+    LOGF("[addon][carselect] mode=%s hit=%u self=%p a2=%08X a3=%08X result=%d rows=%s%u donorRow=%s%u donorRowFlags=%s%08X addonRow=%s%u addonRowFlags=%s%08X list=%p mapCount=%s%u donorEntry=%p donorEntryReadable=%u donorEntryFlags=%08X donorLivery=%u donorMaker=%08X addonEntry=%p addonEntryReadable=%u addonEntryFlags=%08X addonLivery=%u addonMaker=%08X",
+         mode, hit, self, static_cast<uint32_t>(a2), static_cast<uint32_t>(a3), result,
          rows.countReadable ? "" : "?", rows.count,
          rows.donorIndex == UINT32_MAX ? "no:" : "yes:", rows.donorIndex,
          rows.donorFlagsReadable ? "" : "?", rows.donorFlags,
@@ -192,13 +197,13 @@ void LogSnapshot(uint32_t hit, void* self, int a2, int a3, int result)
          addon.flags, addon.liveryId, addon.manufacturerId);
 }
 
-CarSelectBuildFn WaitForOriginal()
+CarSelectBuildFn WaitForOriginal(std::atomic<CarSelectBuildFn>& slot)
 {
     // Do not skip the game's function if the detour is reached just before
     // LM_HookCode returns its trampoline to the installer thread.
     for (;;) {
         if (const CarSelectBuildFn original =
-                g_original.load(std::memory_order_acquire))
+                slot.load(std::memory_order_acquire))
             return original;
         SwitchToThread();
     }
@@ -206,12 +211,51 @@ CarSelectBuildFn WaitForOriginal()
 
 int __fastcall HookCarSelectBuild(void* self, void*, int a2, int a3)
 {
-    const CarSelectBuildFn original = WaitForOriginal();
+    const CarSelectBuildFn original = WaitForOriginal(g_original);
     const int result = original(self, a2, a3);
     const uint32_t hit = g_hits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= kMaxLoggedCalls)
-        LogSnapshot(hit, self, a2, a3, result);
+        LogSnapshot("bit10-easydrive", hit, self, a2, a3, result);
     return result;
+}
+
+int __fastcall HookCarSelectStandardBuild(void* self, void*, int a2, int a3)
+{
+    const CarSelectBuildFn original = WaitForOriginal(g_originalStandard);
+    const int result = original(self, a2, a3);
+    const uint32_t hit =
+        g_hitsStandard.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= kMaxLoggedCalls)
+        LogSnapshot("bit02-standard", hit, self, a2, a3, result);
+    return result;
+}
+
+bool InstallOne(const lm_module_t& module, uintptr_t rva, const char* signature,
+                lm_address_t hook, std::atomic<CarSelectBuildFn>& original,
+                const char* label)
+{
+    if (original.load(std::memory_order_acquire))
+        return true;
+
+    const uintptr_t target = static_cast<uintptr_t>(module.base) + rva;
+    if (LM_SigScan(signature, static_cast<lm_address_t>(target), 96) != target)
+        return false;
+
+    lm_address_t trampoline = 0;
+    if (!LM_HookCode(static_cast<lm_address_t>(target), hook, &trampoline) ||
+        !trampoline) {
+        LOGF("[addon][carselect] hook installation failed mode=%s target=%p",
+             label, reinterpret_cast<void*>(target));
+        return false;
+    }
+
+    original.store(
+        reinterpret_cast<CarSelectBuildFn>(static_cast<uintptr_t>(trampoline)),
+        std::memory_order_release);
+    LOGF("[addon][carselect] hook installed mode=%s target=%p trampoline=%p",
+         label, reinterpret_cast<void*>(target),
+         reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    return true;
 }
 
 DWORD WINAPI InstallThread(LPVOID)
@@ -219,32 +263,24 @@ DWORD WINAPI InstallThread(LPVOID)
     lm_module_t module{};
     for (unsigned attempt = 0; attempt < 120; ++attempt) {
         if (FindGameModule(&module)) {
-            const uintptr_t target =
-                static_cast<uintptr_t>(module.base) + kCarSelectBuildRva;
-            if (LM_SigScan(kCarSelectBuildSignature,
-                           static_cast<lm_address_t>(target), 96) == target) {
-                lm_address_t trampoline = 0;
-                if (LM_HookCode(static_cast<lm_address_t>(target),
-                                reinterpret_cast<lm_address_t>(&HookCarSelectBuild),
-                                &trampoline) && trampoline) {
-                    g_original.store(
-                        reinterpret_cast<CarSelectBuildFn>(
-                            static_cast<uintptr_t>(trampoline)),
-                        std::memory_order_release);
-                    LOGF("[addon][carselect] EasyDrive Car Select hook installed target=%p trampoline=%p",
-                         reinterpret_cast<void*>(target),
-                         reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-                    return 0;
-                }
-                LOGF("[addon][carselect] hook installation failed target=%p",
-                     reinterpret_cast<void*>(target));
+            const bool bit10 = InstallOne(
+                module, kCarSelectBuildRva, kCarSelectBuildSignature,
+                reinterpret_cast<lm_address_t>(&HookCarSelectBuild),
+                g_original, "bit10-easydrive");
+            const bool bit02 = InstallOne(
+                module, kCarSelectStandardBuildRva,
+                kCarSelectStandardBuildSignature,
+                reinterpret_cast<lm_address_t>(&HookCarSelectStandardBuild),
+                g_originalStandard, "bit02-standard");
+            if (bit10 && bit02)
                 return 0;
-            }
         }
         Sleep(500);
     }
 
-    LOGF("[addon][carselect] signature not found; trace disabled");
+    LOGF("[addon][carselect] timed out waiting for both builders; bit10Hook=%u bit02Hook=%u",
+         g_original.load(std::memory_order_acquire) ? 1u : 0u,
+         g_originalStandard.load(std::memory_order_acquire) ? 1u : 0u);
     return 0;
 }
 
