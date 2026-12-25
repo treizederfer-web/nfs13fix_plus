@@ -2651,6 +2651,15 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // In lightweight mode, trace only the two sub_30BAA0 call sites. This keeps
+    // the resource-table walk out of unrelated per-frame/resource lookups.
+    const bool fromEasyDriveResourceRefresh =
+        caller == imageBase + 0x0030CB31u || caller == imageBase + 0x0030CB5Du;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed) &&
+        !fromEasyDriveResourceRefresh)
+        return g_manufacturerResourceSelect(self, key, mode);
+
     uint32_t resourceContext = 0;
     ReadU32(object + 0x04, resourceContext);
     const uintptr_t state = static_cast<uintptr_t>(resourceContext);
@@ -7967,6 +7976,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] Manufacturer state-enable lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
+        }
+
+        // Trace the sibling-resource selector used by sub_30BAA0. The hook
+        // itself filters to those two call sites in lightweight mode, so the
+        // bounded descriptor scan runs only during an EasyDrive refresh.
+        const lm_address_t coreManufacturerResourceSelectTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerResourceSelectRva);
+        if (LM_SigScan(kManufacturerResourceSelectSignature,
+                       coreManufacturerResourceSelectTarget, 64) ==
+            coreManufacturerResourceSelectTarget) {
+            lm_address_t coreManufacturerResourceSelectTrampoline = 0;
+            if (LM_HookCode(coreManufacturerResourceSelectTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerResourceSelect),
+                            &coreManufacturerResourceSelectTrampoline)) {
+                g_manufacturerResourceSelect =
+                    reinterpret_cast<ManufacturerResourceSelectFn>(
+                        coreManufacturerResourceSelectTrampoline);
+                LOGF("[addon] Manufacturer resource-select lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer resource-select lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer resource-select lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
         }
 
         const lm_address_t coreManufacturerCatalogBuildTarget =
