@@ -1463,6 +1463,14 @@ constexpr uintptr_t kManufacturerScalarFallbackRva = 0x003040B0; // sub_3030B0
 const char kManufacturerScalarFallbackSignature[] =
     "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 8B CE";
 
+// These two helpers decide why sub_273D90 takes its fallback branch.
+constexpr uintptr_t kManufacturerSoloModeGateRva = 0x002DEED0; // sub_2DEED0
+const char kManufacturerSoloModeGateSignature[] =
+    "8B 41 ? 8A 80 ? ? ? ? C3";
+constexpr uintptr_t kManufacturerScalarLookupRva = 0x002EBAE0; // sub_2EBAE0
+const char kManufacturerScalarLookupSignature[] =
+    "83 EC 0C 8B 81 ? ? ? ? 8B 89 ? ? ? ? 8B 50 ? 53 8D 04 11 0F B7 48";
+
 // sub_3042D0 builds the parallel category-based vehicle catalogue.
 // Its source filter is selected from the global dword_2F404 table using
 // the context offset stored at group+0x28.
@@ -1833,6 +1841,13 @@ using ManufacturerScalarFallbackFn =
     char* (__thiscall*)(void* self, int valueId);
 ManufacturerScalarFallbackFn g_manufacturerScalarFallback = nullptr;
 std::atomic<uint32_t> g_manufacturerScalarFallbackHits{0};
+
+using ManufacturerSoloModeGateFn = char (__fastcall*)(void* self, void* edx);
+ManufacturerSoloModeGateFn g_manufacturerSoloModeGate = nullptr;
+
+using ManufacturerScalarLookupFn =
+    int (__fastcall*)(void* self, void* edx, int decodedValue);
+ManufacturerScalarLookupFn g_manufacturerScalarLookup = nullptr;
 
 using ManufacturerPairCallbackFn = int (__cdecl*)(int arguments);
 ManufacturerPairCallbackFn g_manufacturerPairCallback = nullptr;
@@ -2295,6 +2310,41 @@ char* __fastcall HookedManufacturerScalarFallback(
         LOGF("[addon][manufacturer-scalar-fallback] hit=%u self=%p valueId=%08X result=%p caller=%08X",
              hit, self, static_cast<uint32_t>(valueId), result,
              static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+char __fastcall HookedManufacturerSoloModeGate(void* self, void* edx)
+{
+    if (!g_manufacturerSoloModeGate)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const char result = g_manufacturerSoloModeGate(self, edx);
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller == imageBase + 0x00273DB6) {
+        LOGF("[addon][manufacturer-solo-mode-gate] self=%p state=%u caller=%08X",
+             self, static_cast<unsigned>(result != 0),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerScalarLookup(
+    void* self, void* edx, int decodedValue)
+{
+    if (!g_manufacturerScalarLookup)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_manufacturerScalarLookup(self, edx, decodedValue);
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (caller == imageBase + 0x00273DE6) {
+        LOGF("[addon][manufacturer-scalar-lookup] self=%p decodedValue=%08X lookupResult=%08X caller=%08X",
+             self, static_cast<uint32_t>(decodedValue),
+             static_cast<uint32_t>(result), static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -9670,6 +9720,66 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] Manufacturer scalar fallback-branch signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreManufacturerScalarFallbackTarget)));
+        }
+
+        const lm_address_t coreManufacturerSoloModeGateTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerSoloModeGateRva);
+        if (LM_SigScan(kManufacturerSoloModeGateSignature,
+                       coreManufacturerSoloModeGateTarget, 64) ==
+            coreManufacturerSoloModeGateTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerSoloModeGateTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerSoloModeGate),
+                    &trampoline)) {
+                g_manufacturerSoloModeGate =
+                    reinterpret_cast<ManufacturerSoloModeGateFn>(trampoline);
+                LOGF("[addon] Manufacturer Solo-mode gate trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerSoloModeGateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         trampoline)));
+            } else {
+                LOGF("[addon] Manufacturer Solo-mode gate trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerSoloModeGateTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer Solo-mode gate signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerSoloModeGateTarget)));
+        }
+
+        const lm_address_t coreManufacturerScalarLookupTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerScalarLookupRva);
+        if (LM_SigScan(kManufacturerScalarLookupSignature,
+                       coreManufacturerScalarLookupTarget, 64) ==
+            coreManufacturerScalarLookupTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerScalarLookupTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerScalarLookup),
+                    &trampoline)) {
+                g_manufacturerScalarLookup =
+                    reinterpret_cast<ManufacturerScalarLookupFn>(trampoline);
+                LOGF("[addon] Manufacturer scalar lookup trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarLookupTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         trampoline)));
+            } else {
+                LOGF("[addon] Manufacturer scalar lookup trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerScalarLookupTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer scalar lookup signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerScalarLookupTarget)));
         }
 
         const lm_address_t coreManufacturerPairCallbackTarget =
