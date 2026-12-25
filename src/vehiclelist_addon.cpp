@@ -1464,10 +1464,10 @@ const char kManufacturerScalarFallbackSignature[] =
     "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 8B CE";
 
 // These two helpers decide why sub_273D90 takes its fallback branch.
-constexpr uintptr_t kManufacturerSoloModeGateRva = 0x002DEED0; // sub_2DEED0
+constexpr uintptr_t kManufacturerSoloModeGateRva = 0x002DFED0; // sub_2DEED0 + PE .text RVA base
 const char kManufacturerSoloModeGateSignature[] =
     "8B 41 ? 8A 80 ? ? ? ? C3";
-constexpr uintptr_t kManufacturerScalarLookupRva = 0x002EBAE0; // sub_2EBAE0
+constexpr uintptr_t kManufacturerScalarLookupRva = 0x002ECAE0; // sub_2EBAE0 + PE .text RVA base
 const char kManufacturerScalarLookupSignature[] =
     "83 EC 0C 8B 81 ? ? ? ? 8B 89 ? ? ? ? 8B 50 ? 53 8D 04 11 0F B7 48";
 
@@ -2323,7 +2323,7 @@ char __fastcall HookedManufacturerSoloModeGate(void* self, void* edx)
     const char result = g_manufacturerSoloModeGate(self, edx);
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (caller == imageBase + 0x00273DB6) {
+    if (caller == imageBase + 0x00274DB6) {
         LOGF("[addon][manufacturer-solo-mode-gate] self=%p state=%u caller=%08X",
              self, static_cast<unsigned>(result != 0),
              static_cast<uint32_t>(caller));
@@ -2341,7 +2341,7 @@ int __fastcall HookedManufacturerScalarLookup(
     const int result = g_manufacturerScalarLookup(self, edx, decodedValue);
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (caller == imageBase + 0x00273DE6) {
+    if (caller == imageBase + 0x00274DE6) {
         LOGF("[addon][manufacturer-scalar-lookup] self=%p decodedValue=%08X lookupResult=%08X caller=%08X",
              self, static_cast<uint32_t>(decodedValue),
              static_cast<uint32_t>(result), static_cast<uint32_t>(caller));
