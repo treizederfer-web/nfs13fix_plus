@@ -1531,6 +1531,14 @@ constexpr uintptr_t kVehicleMenuRefreshRva = 0x0028FD50; // sub_28ED50
 const char kVehicleMenuRefreshSignature[] =
     "55 8B EC 83 E4 F8 A1 ? ? ? ? 8B 88";
 
+// Scaleform callback at IDA 0x28F360 looks up the boolean stored under
+// dword_1177A70, then passes it to sub_28ED50. Trace the binding key/object
+// so we can identify which UI property is disabling the refresh.
+// IDA 0x28F360 -> PE RVA 0x00290360.
+constexpr uintptr_t kVehicleMenuRefreshBindingRva = 0x00290360;
+const char kVehicleMenuRefreshBindingSignature[] =
+    "A1 ? ? ? ? 8B 4C 24 ? 50 E8 ? ? ? ? 85 C0 74 ? 83 78 ? ? 74 ? 33 C0 0F B6 48";
+
 // Actual EasyDrive Change Car callback chain:
 // sub_350FD0 checks its +0x49 gate before calling sub_291800.
 constexpr uintptr_t kChangeCarActionRva = 0x00351FD0; // IDA offset 0x350FD0
@@ -1869,6 +1877,10 @@ std::atomic<uint32_t> g_manufacturerResourceRefreshHits{0};
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
 std::atomic<uint32_t> g_vehicleMenuRefreshHits{0};
+
+using VehicleMenuRefreshBindingFn = uint64_t (__cdecl*)(void* properties);
+VehicleMenuRefreshBindingFn g_vehicleMenuRefreshBinding = nullptr;
+std::atomic<uint32_t> g_vehicleMenuRefreshBindingHits{0};
 
 using ChangeCarActionFn = int (__thiscall*)(void* self);
 ChangeCarActionFn g_changeCarAction = nullptr;
@@ -3771,6 +3783,64 @@ int __cdecl HookedVehicleMenuRefresh(char enabled)
         LOGF("[addon][vehicle-menu-refresh] hit=%u enabled=%u result=%d caller=%08X",
              hit, static_cast<unsigned>(enabled != 0), result,
              static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+uint64_t __cdecl HookedVehicleMenuRefreshBinding(void* properties)
+{
+    if (!g_vehicleMenuRefreshBinding)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t propertyKey = 0;
+    ReadU32(0x1177A70, propertyKey);
+
+    uint16_t count = 0;
+    uint32_t entries = 0;
+    ReadU16(reinterpret_cast<uintptr_t>(properties) + 0x08, count);
+    ReadU32(reinterpret_cast<uintptr_t>(properties) + 0x10, entries);
+
+    uint32_t valueObject = 0;
+    uint32_t valueType = 0;
+    uint8_t valueByte = 0;
+    bool entryFound = false;
+    bool valueReadable = false;
+    const bool listReadable =
+        entries != 0 && count <= 4096 &&
+        ReadableRange(static_cast<uintptr_t>(entries),
+                      static_cast<size_t>(count) * 12);
+    if (listReadable) {
+        for (uint16_t i = 0; i < count; ++i) {
+            const uintptr_t entry =
+                static_cast<uintptr_t>(entries) + static_cast<uintptr_t>(i) * 12;
+            uint32_t key = 0;
+            if (!ReadU32(entry + 4, key))
+                break;
+            if (key == propertyKey) {
+                entryFound = ReadU32(entry + 8, valueObject);
+                break;
+            }
+        }
+    }
+
+    if (entryFound && valueObject != 0) {
+        const uintptr_t value = static_cast<uintptr_t>(valueObject);
+        if (ReadU32(value + 4, valueType) && valueType == 5)
+            valueReadable = ReadU8(value + 8, valueByte);
+    }
+
+    const uint64_t result = g_vehicleMenuRefreshBinding(properties);
+    const uint32_t hit =
+        g_vehicleMenuRefreshBindingHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][vehicle-menu-refresh-binding] hit=%u caller=%08X properties=%p key=%08X count=%u entries=%08X listReadable=%u found=%u valueObject=%08X type=%u boolReadable=%u boolValue=%u return=%08X:%08X",
+             hit, static_cast<uint32_t>(caller), properties, propertyKey,
+             static_cast<unsigned>(count), entries, listReadable ? 1u : 0u,
+             entryFound ? 1u : 0u, valueObject, valueType,
+             valueReadable ? 1u : 0u, static_cast<unsigned>(valueByte),
+             static_cast<uint32_t>(result >> 32),
+             static_cast<uint32_t>(result));
     }
     return result;
 }
@@ -9177,6 +9247,36 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] Vehicle menu-refresh lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
+        }
+
+        const lm_address_t vehicleMenuRefreshBindingTarget =
+            static_cast<lm_address_t>(module.base + kVehicleMenuRefreshBindingRva);
+        if (LM_SigScan(kVehicleMenuRefreshBindingSignature,
+                       vehicleMenuRefreshBindingTarget, 64) ==
+            vehicleMenuRefreshBindingTarget) {
+            lm_address_t vehicleMenuRefreshBindingTrampoline = 0;
+            if (LM_HookCode(
+                    vehicleMenuRefreshBindingTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedVehicleMenuRefreshBinding),
+                    &vehicleMenuRefreshBindingTrampoline)) {
+                g_vehicleMenuRefreshBinding =
+                    reinterpret_cast<VehicleMenuRefreshBindingFn>(
+                        vehicleMenuRefreshBindingTrampoline);
+                LOGF("[addon] Vehicle menu-refresh Scaleform-binding trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleMenuRefreshBindingTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleMenuRefreshBindingTrampoline)));
+            } else {
+                LOGF("[addon] Vehicle menu-refresh Scaleform-binding trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleMenuRefreshBindingTarget)));
+            }
+        } else {
+            LOGF("[addon] Vehicle menu-refresh Scaleform-binding signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleMenuRefreshBindingTarget)));
         }
 
         // Trace the next catalogue stage: resolving the ADDON's manufacturer row.
