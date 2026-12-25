@@ -2384,6 +2384,82 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                  static_cast<unsigned>(activeCount), activeEntries,
                  static_cast<unsigned>(static_cast<uint8_t>(result)));
         }
+
+        // A rejected direct category child is itself a parent node. Dump its
+        // descendants after the original recursion has assigned their flags,
+        // so we can identify the exact leaf that makes the subtree fail.
+        static std::atomic<uint32_t> subtreeDumpHits{0};
+        const uint32_t subtreeHit =
+            subtreeDumpHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (subtreeHit <= 32) {
+            struct PendingCategoryNode {
+                uintptr_t node;
+                uint32_t parentKey;
+                uint16_t index;
+                uint8_t depth;
+            };
+            PendingCategoryNode pending[128]{};
+            size_t pendingCount = 1;
+            pending[0] = {node, 0, 0, 0};
+            size_t dumped = 0;
+
+            while (pendingCount && dumped < 128) {
+                const PendingCategoryNode current = pending[--pendingCount];
+                uint32_t key = 0;
+                uint16_t descendants = 0;
+                uint32_t descendantsArray = 0;
+                const bool keyReadable = ReadU32(current.node, key);
+                const bool countReadable =
+                    ReadU16(current.node + 0x04, descendants);
+                const bool arrayReadable =
+                    ReadU32(current.node + 0x0C, descendantsArray);
+
+                bool flagFound = false;
+                uint8_t storedFlag = 0;
+                if (keyReadable && activeEntries && activeCount <= 4096) {
+                    for (uint16_t j = 0; j < activeCount; ++j) {
+                        const uintptr_t entry =
+                            static_cast<uintptr_t>(activeEntries) +
+                            static_cast<uintptr_t>(j) * 8;
+                        uint32_t entryKey = 0;
+                        if (!ReadU32(entry, entryKey))
+                            break;
+                        if (entryKey == key) {
+                            flagFound = ReadU8(entry + 4, storedFlag);
+                            break;
+                        }
+                    }
+                }
+
+                LOGF("[addon][manufacturer-category-descendant] dump=%u depth=%u parent=%08X index=%u node=%08X key=%08X keyReadable=%u children=%u countReadable=%u childArray=%08X arrayReadable=%u flagFound=%u storedFlag=%u",
+                     subtreeHit, static_cast<unsigned>(current.depth),
+                     current.parentKey, static_cast<unsigned>(current.index),
+                     static_cast<uint32_t>(current.node), key,
+                     keyReadable ? 1u : 0u,
+                     static_cast<unsigned>(descendants),
+                     countReadable ? 1u : 0u, descendantsArray,
+                     arrayReadable ? 1u : 0u, flagFound ? 1u : 0u,
+                     static_cast<unsigned>(storedFlag));
+                ++dumped;
+
+                if (!keyReadable || !countReadable || !arrayReadable ||
+                    !descendantsArray || !descendants ||
+                    current.depth >= 4 || descendants > 64)
+                    continue;
+
+                for (uint16_t j = 0; j < descendants; ++j) {
+                    uint32_t childNode = 0;
+                    if (!ReadU32(static_cast<uintptr_t>(descendantsArray) +
+                                     static_cast<uintptr_t>(j) * sizeof(uint32_t),
+                                 childNode) ||
+                        !childNode || pendingCount >= 128)
+                        continue;
+                    pending[pendingCount++] = {
+                        static_cast<uintptr_t>(childNode), key, j,
+                        static_cast<uint8_t>(current.depth + 1)};
+                }
+            }
+        }
     }
 
     if (categoryNode)
