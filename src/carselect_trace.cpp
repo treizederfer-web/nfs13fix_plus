@@ -28,11 +28,6 @@ const char kCarSelectStandardBuildSignature[] =
 constexpr uint32_t kDonorVehicleId = 435169;
 constexpr uint32_t kAddonTestVehicleId = 2000000001;
 constexpr uintptr_t kVehicleListMappingCountOffset = 0x2108;
-constexpr uintptr_t kCarSelectRowCountOffset = 0x4FB0;
-constexpr uintptr_t kCarSelectRowsOffset = 0x00C4;
-constexpr uintptr_t kCarSelectRowStride = 0x00CC;
-constexpr uintptr_t kCarSelectRowFlagsOffset = 0x00C4;
-constexpr uint32_t kMaxRows = 4096;
 // These builders can be called repeatedly while the menu is active. One
 // snapshot per path is enough to compare the donor and ADDON without stalling
 // the game's main thread with repeated memory inspection and log writes.
@@ -129,45 +124,6 @@ VehicleEntrySnapshot CaptureVehicleEntry(uintptr_t imageBase, uintptr_t list,
     return result;
 }
 
-struct RowSnapshot {
-    uint32_t count = 0;
-    uint32_t donorIndex = UINT32_MAX;
-    uint32_t addonIndex = UINT32_MAX;
-    uint32_t donorFlags = 0;
-    uint32_t addonFlags = 0;
-    bool countReadable = false;
-    bool donorFlagsReadable = false;
-    bool addonFlagsReadable = false;
-};
-
-RowSnapshot CaptureRows(void* self)
-{
-    RowSnapshot result{};
-    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    result.countReadable = ReadU32(object + kCarSelectRowCountOffset, result.count);
-    if (!result.countReadable || result.count > kMaxRows)
-        return result;
-
-    for (uint32_t i = 0; i < result.count; ++i) {
-        const uintptr_t row = object + kCarSelectRowsOffset +
-                              static_cast<uintptr_t>(i) * kCarSelectRowStride;
-        uint32_t id = 0;
-        if (!ReadU32(row, id))
-            continue;
-
-        if (id == kDonorVehicleId) {
-            result.donorIndex = i;
-            result.donorFlagsReadable =
-                ReadU32(row + kCarSelectRowFlagsOffset, result.donorFlags);
-        } else if (id == kAddonTestVehicleId) {
-            result.addonIndex = i;
-            result.addonFlagsReadable =
-                ReadU32(row + kCarSelectRowFlagsOffset, result.addonFlags);
-        }
-    }
-    return result;
-}
-
 void LogSnapshot(const char* mode, uint32_t hit, void* self, int a2, int a3, int result)
 {
     const uintptr_t imageBase =
@@ -184,20 +140,14 @@ void LogSnapshot(const char* mode, uint32_t hit, void* self, int a2, int a3, int
         CaptureVehicleEntry(imageBase, list, kDonorVehicleId);
     const VehicleEntrySnapshot addon =
         CaptureVehicleEntry(imageBase, list, kAddonTestVehicleId);
-    const RowSnapshot rows = CaptureRows(self);
 
-    LOGF("[addon][carselect] mode=%s hit=%u self=%p a2=%08X a3=%08X result=%d rows=%s%u donorRow=%s%u donorRowFlags=%s%08X addonRow=%s%u addonRowFlags=%s%08X list=%p mapCount=%s%u donorEntry=%p donorEntryReadable=%u donorEntryFlags=%08X donorLivery=%u donorMaker=%08X addonEntry=%p addonEntryReadable=%u addonEntryFlags=%08X addonLivery=%u addonMaker=%08X",
+    LOGF("[addon][carselect] mode=%s hit=%u self=%p a2=%08X a3=%08X result=%d list=%p mapCount=%s%u donorEntry=%p donorEntryReadable=%u donorEntryFlags=%08X addonEntry=%p addonEntryReadable=%u addonEntryFlags=%08X",
          mode, hit, self, static_cast<uint32_t>(a2), static_cast<uint32_t>(a3), result,
-         rows.countReadable ? "" : "?", rows.count,
-         rows.donorIndex == UINT32_MAX ? "no:" : "yes:", rows.donorIndex,
-         rows.donorFlagsReadable ? "" : "?", rows.donorFlags,
-         rows.addonIndex == UINT32_MAX ? "no:" : "yes:", rows.addonIndex,
-         rows.addonFlagsReadable ? "" : "?", rows.addonFlags,
          reinterpret_cast<void*>(list), mappingCountReadable ? "" : "?", mappingCount,
          reinterpret_cast<void*>(donor.address), donor.readable ? 1u : 0u,
-         donor.flags, donor.liveryId, donor.manufacturerId,
+         donor.flags,
          reinterpret_cast<void*>(addon.address), addon.readable ? 1u : 0u,
-         addon.flags, addon.liveryId, addon.manufacturerId);
+         addon.flags);
 }
 
 CarSelectBuildFn WaitForOriginal(std::atomic<CarSelectBuildFn>& slot)
