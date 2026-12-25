@@ -1506,6 +1506,12 @@ constexpr uintptr_t kSecondaryCatalogFilterTableOffset = 0x002F404; // [managerB
 constexpr uintptr_t kSecondaryCatalogVehicleFilterTableOffset = 0x002F3E4; // [managerBase + 0x2F3E4]
 constexpr uintptr_t kSecondaryCatalogStateTableOffset = 0x002F3DC; // [managerBase + 0x2F3DC]
 
+// sub_300B90 performs the final recursive visibility pass after sub_3042D0
+// has populated the manufacturer/category tree.
+constexpr uintptr_t kManufacturerOutputVisibilityRva = 0x00301B90;
+const char kManufacturerOutputVisibilitySignature[] =
+    "51 53 55 8B 6C 24 0C 56 57 8B F1 33 C0 32 DB 33 FF";
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1910,6 +1916,11 @@ using ManufacturerSecondaryCatalogBuildFn =
     int (__fastcall*)(void* self, void* edx);
 ManufacturerSecondaryCatalogBuildFn g_manufacturerSecondaryCatalogBuild = nullptr;
 std::atomic<uint32_t> g_manufacturerSecondaryCatalogBuildHits{0};
+
+using ManufacturerOutputVisibilityFn =
+    char (__thiscall*)(void* self, void* rootList);
+ManufacturerOutputVisibilityFn g_manufacturerOutputVisibility = nullptr;
+std::atomic<uint32_t> g_manufacturerOutputVisibilityHits{0};
 
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
@@ -2908,6 +2919,41 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
              output.addonManufacturerIndex,
              static_cast<unsigned>(output.addonManufacturerFlag),
              output.donorIndex, static_cast<unsigned>(output.donorFlag), result);
+    }
+    return result;
+}
+
+char __fastcall HookedManufacturerOutputVisibility(
+    void* self, void* edx, void* rootList)
+{
+    if (!g_manufacturerOutputVisibility)
+        return 0;
+
+    const uintptr_t node = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t root = reinterpret_cast<uintptr_t>(rootList);
+    uint32_t key = 0;
+    uint32_t childArray = 0;
+    uint16_t childCount = 0;
+    uint16_t rootCount = 0;
+    uint8_t fallbackFlag = 0;
+    ReadU32(node, key);
+    ReadU16(node + 0x04, childCount);
+    ReadU32(node + 0x0C, childArray);
+    if (root) {
+        ReadU16(root + 0x04, rootCount);
+        ReadU8(root + 0x14, fallbackFlag);
+    }
+
+    const char result = g_manufacturerOutputVisibility(self, rootList);
+    if (key == kAddonTestVehicleId || key == kAddonTestManufacturerId) {
+        const uint32_t hit =
+            g_manufacturerOutputVisibilityHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        LOGF("[addon][manufacturer-output-visibility] hit=%u key=%08X node=%p childCount=%u childArray=%08X root=%p rootCount=%u fallback=%u result=%u",
+             hit, key, self, static_cast<unsigned>(childCount), childArray,
+             rootList, static_cast<unsigned>(rootCount),
+             static_cast<unsigned>(fallbackFlag),
+             static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
 }
@@ -10432,6 +10478,39 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] Secondary category catalogue lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreManufacturerSecondaryCatalogBuildTarget)));
+        }
+
+        // Observe the final recursive visibility decision for the ADDON row
+        // and its manufacturer after the category tree has been populated.
+        const lm_address_t coreManufacturerOutputVisibilityTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerOutputVisibilityRva);
+        if (LM_SigScan(kManufacturerOutputVisibilitySignature,
+                       coreManufacturerOutputVisibilityTarget, 64) ==
+            coreManufacturerOutputVisibilityTarget) {
+            lm_address_t coreManufacturerOutputVisibilityTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerOutputVisibilityTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerOutputVisibility),
+                    &coreManufacturerOutputVisibilityTrampoline)) {
+                g_manufacturerOutputVisibility =
+                    reinterpret_cast<ManufacturerOutputVisibilityFn>(
+                        coreManufacturerOutputVisibilityTrampoline);
+                LOGF("[addon] Manufacturer output-visibility trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerOutputVisibilityTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerOutputVisibilityTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer output-visibility hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerOutputVisibilityTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer output-visibility signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerOutputVisibilityTarget)));
         }
 
         // Observe which entries sub_3029D0 activates from the current
