@@ -2529,8 +2529,6 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
             ReadU32(filter + 0x04, array);
             ReadU32(filter + 0x0C, count);
             ReadU32(filter + 0x2C, object2C);
-            const uintptr_t caller =
-                reinterpret_cast<uintptr_t>(_ReturnAddress());
             LOGF("[addon][vehicle-filter] hit=%u source=lightweight filter=%p requested=%u original=%d forced=1 array=%08X count=%u object2C=%08X caller=%08X",
                  hit, self, vehicleId, static_cast<int>(originalResult),
                  array, count, object2C, static_cast<uint32_t>(caller));
