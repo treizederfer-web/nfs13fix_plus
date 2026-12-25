@@ -2679,13 +2679,31 @@ int __fastcall HookedManufacturerContextSelect(void* self, void* edx)
         ReadU32(static_cast<uintptr_t>(owner) + 0x04, slotOffset);
     ReadU32(object + 0x48, storedKeyBefore);
 
+    const uintptr_t moduleBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+    uintptr_t keySourceAddress = 0, contextSourceAddress = 0;
+    uint32_t keySourceValue = 0, contextSourceValue = 0;
+    if (slotChainValid && moduleBase &&
+        moduleBase <= maxAddress - 0x002F6F8 &&
+        moduleBase + 0x002F6F8 <= maxAddress - slotOffset &&
+        moduleBase <= maxAddress - 0x002F3FC &&
+        moduleBase + 0x002F3FC <= maxAddress - slotOffset) {
+        keySourceAddress = moduleBase + 0x002F6F8 + slotOffset;
+        contextSourceAddress = moduleBase + 0x002F3FC + slotOffset;
+        ReadU32(keySourceAddress, keySourceValue);
+        ReadU32(contextSourceAddress, contextSourceValue);
+    }
+
     const int result = g_manufacturerContextSelect(self);
 
     uint32_t selectedKey = 0;
     ReadU32(object + 0x48, selectedKey);
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-context-source] hit=%u self=%p parent=%08X owner=%08X slotOffset=%08X chainValid=%u storedKeyBefore=%08X selectedKey=%08X result=%08X caller=%08X",
+        LOGF("[addon][manufacturer-context-source] hit=%u self=%p parent=%08X owner=%08X slotOffset=%08X chainValid=%u keySource=%08X keyValue=%08X contextSource=%08X contextValue=%08X storedKeyBefore=%08X selectedKey=%08X result=%08X caller=%08X",
              hit, self, parent, owner, slotOffset, slotChainValid ? 1u : 0u,
+             static_cast<uint32_t>(keySourceAddress), keySourceValue,
+             static_cast<uint32_t>(contextSourceAddress), contextSourceValue,
              storedKeyBefore, selectedKey, static_cast<uint32_t>(result),
              static_cast<uint32_t>(caller));
     }
