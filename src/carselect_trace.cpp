@@ -92,8 +92,6 @@ bool ReadU32(uintptr_t address, uint32_t& value)
 struct VehicleEntrySnapshot {
     uintptr_t address = 0;
     uint32_t flags = 0;
-    uint32_t liveryId = 0;
-    uint32_t manufacturerId = 0;
     bool readable = false;
 };
 
@@ -119,8 +117,6 @@ VehicleEntrySnapshot CaptureVehicleEntry(uintptr_t imageBase, uintptr_t list,
     // Keep the ID separate from the flag field in the log.
     result.flags = 0;
     ReadU32(entry + 0x64, result.flags);
-    ReadU32(entry + 0x04, result.liveryId);
-    ReadU32(entry + 0x14, result.manufacturerId);
     return result;
 }
 
