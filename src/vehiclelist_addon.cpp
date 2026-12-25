@@ -2443,8 +2443,10 @@ void LogManufacturerScalarLookupCandidates(
 
             foundGlobalKey = true;
             foundComponentIndex = j;
+            // sub_2EBAE0 passes the component-record base in ECX,
+            // the resource item in arg1, and zero in arg2.
             const uintptr_t resolved =
-                resolveComponentValue(reinterpret_cast<void*>(record + 0x0C),
+                resolveComponentValue(reinterpret_cast<void*>(record),
                                       reinterpret_cast<void*>(item), 0);
             if (resolved <= 0xFFFFFFFFu)
                 resultPointer32 = static_cast<uint32_t>(resolved);
