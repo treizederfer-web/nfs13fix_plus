@@ -2331,8 +2331,84 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
     if (categoryNode)
         g_manufacturerGroupCategoryTraceDepth = depthBefore;
 
-    const char result = g_manufacturerGroupRecursiveQuery(self, context);
+    char result = g_manufacturerGroupRecursiveQuery(self, context);
     g_manufacturerGroupRecursiveQueryDepth = depthBefore;
+
+    // The native category aggregate uses AND semantics: one unavailable stock
+    // subcategory makes the whole category inactive, even when it contains a
+    // valid ADDON manufacturer branch. Keep the exception strictly scoped to
+    // the known parent category and verify the complete ADDON maker->vehicle
+    // chain before allowing this category to participate in the root query.
+    bool addonBranchPresent = false;
+    if (categoryNode && !result && childArray && childCount <= 64) {
+        for (uint16_t i = 0; i < childCount; ++i) {
+            uint32_t childNode = 0;
+            uint32_t childKey = 0;
+            if (!ReadU32(static_cast<uintptr_t>(childArray) +
+                             static_cast<uintptr_t>(i) * sizeof(uint32_t),
+                         childNode) ||
+                !childNode || !ReadU32(static_cast<uintptr_t>(childNode), childKey) ||
+                childKey != kAddonTestManufacturerId)
+                continue;
+
+            uint16_t makerChildCount = 0;
+            uint32_t makerChildArray = 0;
+            if (!ReadU16(static_cast<uintptr_t>(childNode) + 0x04,
+                         makerChildCount) ||
+                !ReadU32(static_cast<uintptr_t>(childNode) + 0x0C,
+                         makerChildArray) ||
+                !makerChildArray || makerChildCount > 16)
+                continue;
+
+            for (uint16_t j = 0; j < makerChildCount; ++j) {
+                uint32_t vehicleNode = 0;
+                uint32_t vehicleKey = 0;
+                if (ReadU32(static_cast<uintptr_t>(makerChildArray) +
+                                static_cast<uintptr_t>(j) * sizeof(uint32_t),
+                            vehicleNode) &&
+                    vehicleNode &&
+                    ReadU32(static_cast<uintptr_t>(vehicleNode), vehicleKey) &&
+                    vehicleKey == kAddonTestVehicleId) {
+                    addonBranchPresent = true;
+                    break;
+                }
+            }
+            if (addonBranchPresent)
+                break;
+        }
+    }
+
+    if (addonBranchPresent) {
+        result = 1;
+        // Keep the category's cached active-key bit consistent with the
+        // overridden recursive result so later selection checks see it too.
+        if (activeEntries && activeCount <= 4096) {
+            for (uint16_t i = 0; i < activeCount; ++i) {
+                const uintptr_t entry =
+                    static_cast<uintptr_t>(activeEntries) +
+                    static_cast<uintptr_t>(i) * 8;
+                uint32_t entryKey = 0;
+                if (!ReadU32(entry, entryKey))
+                    break;
+                if (entryKey == nodeKey) {
+                    const uint8_t activeFlag = 1;
+                    SIZE_T written = 0;
+                    WriteProcessMemory(GetCurrentProcess(),
+                        reinterpret_cast<void*>(entry + 4), &activeFlag,
+                        sizeof(activeFlag), &written);
+                    break;
+                }
+            }
+        }
+        static std::atomic<uint32_t> addonCategoryOverrideHits{0};
+        const uint32_t overrideHit =
+            addonCategoryOverrideHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (overrideHit <= 16) {
+            LOGF("[addon][manufacturer-category-addon-override] hit=%u key=%08X manufacturer=%08X vehicle=%08X context=%p result=1",
+                 overrideHit, nodeKey, kAddonTestManufacturerId,
+                 kAddonTestVehicleId, context);
+        }
+    }
 
     const bool directCategoryChild =
         g_manufacturerGroupCategoryTraceDepth != UINT32_MAX &&
