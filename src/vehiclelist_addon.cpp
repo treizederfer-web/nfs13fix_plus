@@ -1447,6 +1447,13 @@ constexpr uintptr_t kManufacturerContextUpdateRva = 0x00301CB0; // sub_300CB0
 const char kManufacturerContextUpdateSignature[] =
     "83 EC 20 53 56 8B F1 33 DB 57 38 9E 7F 2E 00 00 75 0D 8B 44 24 30 8B 4E 04 50 E8 ?? ?? ?? ?? 8B 06 8B 88 54 F4 02 00 8B 91 0C 4B 00 00 8B 88 CC F3 02 00 52 83 C1 58 E8 ?? ?? ?? ??";
 
+// Resolve the EasyDrive context's actual slot offset before it is converted to
+// a resource key by sub_300CB0. This distinguishes the selector from pointers
+// stored in the context object itself.
+constexpr uintptr_t kManufacturerContextSelectRva = 0x003450E0; // sub_3440E0
+const char kManufacturerContextSelectSignature[] =
+    "56 8B F1 8B 46 ? 8B 48 ? 8B 51 ? 8B 8A ? ? ? ? 89 4E";
+
 // Observe entry into the EasyDrive resource-refresh routine that may select
 // a sibling descriptor through sub_2E64F0.
 constexpr uintptr_t kManufacturerResourceRefreshRva = 0x0030CAA0; // sub_30BAA0
@@ -1726,6 +1733,9 @@ std::atomic<uint32_t> g_manufacturerStateInitializeHits{0};
 
 using ManufacturerContextUpdateFn = int (__thiscall*)(void* self, uint32_t key);
 ManufacturerContextUpdateFn g_manufacturerContextUpdate = nullptr;
+using ManufacturerContextSelectFn = int (__thiscall*)(void* self);
+ManufacturerContextSelectFn g_manufacturerContextSelect = nullptr;
+std::atomic<uint32_t> g_manufacturerContextSelectHits{0};
 
 // The context hook captures only the state object about to receive the original
 // 0x5F62F key. The state-init hook redirects that exact object once.
@@ -2649,6 +2659,35 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
                      groupOwner, managerContext, static_cast<uint32_t>(object));
             }
         }
+    }
+    return result;
+}
+
+int __fastcall HookedManufacturerContextSelect(void* self, void* edx)
+{
+    if (!g_manufacturerContextSelect)
+        return 0;
+
+    const uint32_t hit =
+        g_manufacturerContextSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t parent = 0, owner = 0, slotOffset = 0, storedKeyBefore = 0;
+    const bool slotChainValid =
+        ReadU32(object + 0x18, parent) &&
+        ReadU32(static_cast<uintptr_t>(parent) + 0x28, owner) &&
+        ReadU32(static_cast<uintptr_t>(owner) + 0x04, slotOffset);
+    ReadU32(object + 0x48, storedKeyBefore);
+
+    const int result = g_manufacturerContextSelect(self);
+
+    uint32_t selectedKey = 0;
+    ReadU32(object + 0x48, selectedKey);
+    if (hit <= 64) {
+        LOGF("[addon][manufacturer-context-source] hit=%u self=%p parent=%08X owner=%08X slotOffset=%08X chainValid=%u storedKeyBefore=%08X selectedKey=%08X result=%08X caller=%08X",
+             hit, self, parent, owner, slotOffset, slotChainValid ? 1u : 0u,
+             storedKeyBefore, selectedKey, static_cast<uint32_t>(result),
+             static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -8042,6 +8081,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] Manufacturer context-update lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)));
+        }
+
+        const lm_address_t coreManufacturerContextSelectTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerContextSelectRva);
+        if (LM_SigScan(kManufacturerContextSelectSignature,
+                       coreManufacturerContextSelectTarget, 64) ==
+            coreManufacturerContextSelectTarget) {
+            lm_address_t coreManufacturerContextSelectTrampoline = 0;
+            if (LM_HookCode(coreManufacturerContextSelectTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerContextSelect),
+                            &coreManufacturerContextSelectTrampoline)) {
+                g_manufacturerContextSelect =
+                    reinterpret_cast<ManufacturerContextSelectFn>(
+                        coreManufacturerContextSelectTrampoline);
+                LOGF("[addon] Manufacturer context-source lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTrampoline)));
+            } else {
+                LOGF("[addon] Manufacturer context-source lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)));
+            }
+        } else {
+            LOGF("[addon] Manufacturer context-source lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)));
         }
 
         const lm_address_t coreManufacturerStateEnableTarget =
