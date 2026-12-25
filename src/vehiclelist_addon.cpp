@@ -1501,6 +1501,13 @@ const char kVehicleResourceRequestSignature[] =
 constexpr uintptr_t kVehicleResourcePairScanRva = 0x0017CA50;
 const char kVehicleResourcePairScanSignature[] =
     "83 EC 14 53 55 56 89 4C 24 0C 33 C9 57 C7 44 24 14 ?? ?? ?? ??";
+
+// Slot resource-pair reset helper sub_1709D0. It clears the five per-slot
+// (resource object, offset) pairs, including the pair consumed by sub_17BA50.
+// IDA 0x1709D0 -> PE RVA 0x001719D0.
+constexpr uintptr_t kVehicleResourcePairResetRva = 0x001719D0;
+const char kVehicleResourcePairResetSignature[] =
+    "8B 44 24 10 33 D2 89 94 C1 28 04 00 00 89 94 C1 2C 04 00 00";
 constexpr uintptr_t kVehicleContextUpdateRva = 0x00193AC0; // sub_192AC0
 const char kVehicleContextUpdateSignature[] =
     "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
@@ -2982,6 +2989,11 @@ using VehicleResourcePairScanFn =
 VehicleResourcePairScanFn g_vehicleResourcePairScan = nullptr;
 std::atomic<uint32_t> g_vehicleResourcePairScanHits{0};
 
+using VehicleResourcePairResetFn =
+    int (__thiscall*)(void* self, int arg1, int arg2, int arg3, int slot);
+VehicleResourcePairResetFn g_vehicleResourcePairReset = nullptr;
+std::atomic<uint32_t> g_vehicleResourcePairResetHits{0};
+
 using VehicleResourceRequestFn =
     int (__thiscall*)(void* self, int mode, int32_t vehicleId, int slot,
                       int arg5, void* resourceManager);
@@ -3378,6 +3390,116 @@ void InstallVehicleResourcePairScanTraceHook(const lm_module_t& module)
              reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
     } else {
         LOGF("[addon] resource-pair-scan trace installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
+__declspec(noinline) int __fastcall HookedVehicleResourcePairReset(
+    void* self, void* edx, int arg1, int arg2, int arg3, int slot)
+{
+    if (!g_vehicleResourcePairReset)
+        return slot;
+
+    if (slot != 0)
+        return g_vehicleResourcePairReset(self, arg1, arg2, arg3, slot);
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const uintptr_t callerRva = caller >= imageBase ? caller - imageBase : 0;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+
+    uint32_t mainObjectBefore = 0, mainOffsetBefore = 0;
+    uint32_t pair4A8ObjectBefore = 0, pair4A8OffsetBefore = 0;
+    uint32_t pair528ObjectBefore = 0, pair528OffsetBefore = 0;
+    uint32_t pair5A8ObjectBefore = 0, pair5A8OffsetBefore = 0;
+    uint32_t pair628ObjectBefore = 0, pair628OffsetBefore = 0;
+
+    const bool mainReadBefore =
+        ReadU32(object + 0x428, mainObjectBefore) &&
+        ReadU32(object + 0x42C, mainOffsetBefore);
+    const bool pair4A8ReadBefore =
+        ReadU32(object + 0x4A8, pair4A8ObjectBefore) &&
+        ReadU32(object + 0x4AC, pair4A8OffsetBefore);
+    const bool pair528ReadBefore =
+        ReadU32(object + 0x528, pair528ObjectBefore) &&
+        ReadU32(object + 0x52C, pair528OffsetBefore);
+    const bool pair5A8ReadBefore =
+        ReadU32(object + 0x5A8, pair5A8ObjectBefore) &&
+        ReadU32(object + 0x5AC, pair5A8OffsetBefore);
+    const bool pair628ReadBefore =
+        ReadU32(object + 0x628, pair628ObjectBefore) &&
+        ReadU32(object + 0x62C, pair628OffsetBefore);
+
+    const uint32_t hit =
+        g_vehicleResourcePairResetHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool meaningfulBefore =
+        mainObjectBefore || mainOffsetBefore ||
+        pair4A8ObjectBefore || pair4A8OffsetBefore ||
+        pair528ObjectBefore || pair528OffsetBefore ||
+        pair5A8ObjectBefore || pair5A8OffsetBefore ||
+        pair628ObjectBefore || pair628OffsetBefore;
+
+    // This helper really clears these fields. Capture the old values before
+    // forwarding so the log identifies whether it invalidated the live slot.
+    if (hit <= 64 || meaningfulBefore) {
+        LOGF("[addon][resource-pair-reset] phase=before hit=%u self=%p slot=%d args={%08X,%08X,%08X} main={%08X,%08X}/read=%u pair4A8={%08X,%08X}/read=%u pair528={%08X,%08X}/read=%u pair5A8={%08X,%08X}/read=%u pair628={%08X,%08X}/read=%u caller=%08X callerRva=%08X",
+             hit, self, slot,
+             static_cast<uint32_t>(arg1), static_cast<uint32_t>(arg2),
+             static_cast<uint32_t>(arg3),
+             mainObjectBefore, mainOffsetBefore,
+             static_cast<unsigned>(mainReadBefore),
+             pair4A8ObjectBefore, pair4A8OffsetBefore,
+             static_cast<unsigned>(pair4A8ReadBefore),
+             pair528ObjectBefore, pair528OffsetBefore,
+             static_cast<unsigned>(pair528ReadBefore),
+             pair5A8ObjectBefore, pair5A8OffsetBefore,
+             static_cast<unsigned>(pair5A8ReadBefore),
+             pair628ObjectBefore, pair628OffsetBefore,
+             static_cast<unsigned>(pair628ReadBefore),
+             static_cast<uint32_t>(caller),
+             static_cast<uint32_t>(callerRva));
+    }
+
+    const int result = g_vehicleResourcePairReset(self, arg1, arg2, arg3, slot);
+
+    uint32_t mainObjectAfter = 0, mainOffsetAfter = 0;
+    const bool mainReadAfter =
+        ReadU32(object + 0x428, mainObjectAfter) &&
+        ReadU32(object + 0x42C, mainOffsetAfter);
+    if (hit <= 64 || meaningfulBefore ||
+        mainObjectAfter != mainObjectBefore ||
+        mainOffsetAfter != mainOffsetBefore) {
+        LOGF("[addon][resource-pair-reset] phase=after hit=%u self=%p slot=%d result=%d main={%08X,%08X}/read=%u callerRva=%08X",
+             hit, self, slot, result,
+             mainObjectAfter, mainOffsetAfter,
+             static_cast<unsigned>(mainReadAfter),
+             static_cast<uint32_t>(callerRva));
+    }
+    return result;
+}
+
+void InstallVehicleResourcePairResetTraceHook(const lm_module_t& module)
+{
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleResourcePairResetRva);
+    if (LM_SigScan(kVehicleResourcePairResetSignature, target, 64) != target) {
+        LOGF("[addon] resource-pair-reset trace signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleResourcePairReset),
+                    &trampoline)) {
+        g_vehicleResourcePairReset =
+            reinterpret_cast<VehicleResourcePairResetFn>(trampoline);
+        LOGF("[addon] resource-pair-reset trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] resource-pair-reset trace installation failed at %p",
              reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
     }
 }
@@ -8439,6 +8561,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
         InstallVehicleResourcePairScanTraceHook(module);
+        InstallVehicleResourcePairResetTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
         return 0;
     }
