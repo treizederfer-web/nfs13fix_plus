@@ -1426,6 +1426,12 @@ constexpr uintptr_t kManufacturerGroupMarkRva = 0x003039D0;
 const char kManufacturerGroupMarkSignature[] =
     "83 EC 14 55 8B E9 8B 55";
 
+// sub_300CA0 is the query exposed to the EasyDrive menu for testing whether
+// a manufacturer/vehicle hierarchy node is active.
+constexpr uintptr_t kManufacturerGroupQueryRva = 0x00301CA0;
+const char kManufacturerGroupQuerySignature[] =
+    "8D 41 ? 8B 08 50";
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1748,6 +1754,10 @@ using ManufacturerGroupMarkFn =
 ManufacturerGroupMarkFn g_manufacturerGroupMark = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupMarkHits{0};
 
+using ManufacturerGroupQueryFn = char (__thiscall*)(void* self);
+ManufacturerGroupQueryFn g_manufacturerGroupQuery = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupQueryHits{0};
+
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
@@ -1948,6 +1958,38 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
          resultFlagReadable ? 1u : 0u,
          static_cast<unsigned>(count),
          static_cast<unsigned>(capacity), entries, treeOwner, treeRoot);
+    return result;
+}
+
+char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
+{
+    if (!g_manufacturerGroupQuery)
+        return 0;
+
+    uint32_t node = 0;
+    uint32_t key = 0;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const bool nodeReadable = ReadU32(object + 0x04, node) && node != 0;
+    const bool keyReadable =
+        nodeReadable && ReadU32(static_cast<uintptr_t>(node), key);
+
+    const char result = g_manufacturerGroupQuery(self);
+    if (keyReadable &&
+        (key == kAddonTestManufacturerId || key == kAddonTestVehicleId)) {
+        const uint32_t hit =
+            g_manufacturerGroupQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint16_t childCount = 0;
+        uint32_t children = 0;
+        uint8_t nodeFlag = 0;
+        ReadU16(static_cast<uintptr_t>(node) + 0x04, childCount);
+        ReadU32(static_cast<uintptr_t>(node) + 0x0C, children);
+        LOGF("[addon][manufacturer-query] hit=%u caller=%08X self=%p node=%08X key=%08X nodeFlag=%u nodeFlagReadable=%u childCount=%u children=%08X result=%u",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
+             self, node, key, static_cast<unsigned>(nodeFlag),
+             ReadU8(static_cast<uintptr_t>(node) + 0x04, nodeFlag) ? 1u : 0u,
+             static_cast<unsigned>(childCount), children,
+             static_cast<unsigned>(static_cast<uint8_t>(result)));
+    }
     return result;
 }
 
@@ -8823,6 +8865,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup parent-child insertion lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTarget)));
+        }
+
+        // Observe the actual EasyDrive-menu query against the manufacturer
+        // hierarchy. If it asks for the ADDON keys, log the result returned by
+        // the native recursive availability test.
+        const lm_address_t coreManufacturerGroupQueryTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupQueryRva);
+        if (LM_SigScan(kManufacturerGroupQuerySignature,
+                       coreManufacturerGroupQueryTarget, 64) ==
+            coreManufacturerGroupQueryTarget) {
+            lm_address_t coreManufacturerGroupQueryTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupQueryTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupQuery),
+                            &coreManufacturerGroupQueryTrampoline)) {
+                g_manufacturerGroupQuery =
+                    reinterpret_cast<ManufacturerGroupQueryFn>(
+                        coreManufacturerGroupQueryTrampoline);
+                LOGF("[addon] ManufacturerGroup menu-query lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup menu-query lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup menu-query lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
         }
 
         // Observe which entries sub_3029D0 activates from the current
