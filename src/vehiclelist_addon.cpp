@@ -1760,7 +1760,7 @@ std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
 // Re-arm only after the captured state has successfully initialized the
 // candidate key and confirmed the 0x45D55 marker. The atomic guard limits this to once.
-constexpr bool kEnableManufacturerProbeDirtyRearm = false;
+constexpr bool kEnableManufacturerProbeDirtyRearm = true;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -2753,23 +2753,24 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
              static_cast<uint32_t>(caller));
     }
 
-    // The initial dirty notification can be consumed by Update-B before this
-    // context has finished initializing. Re-arm it once, after the captured
-    // state has actually become the 0x45D55-capable candidate state.
-    const bool isCapturedCandidateState =
+    // The first native dirty notification can be consumed by Update-B before
+    // this context finishes initializing. Re-arm it once after the exact
+    // captured Solo state has been initialized under its original resource key.
+    // The subsequent Update-B hook temporarily opens E8 only for this state.
+    const bool isCapturedSoloState =
         key == kManufacturerProbeOriginalKey &&
         stateObject &&
         static_cast<uintptr_t>(stateObject) ==
             g_manufacturerProbeTargetState.load(std::memory_order_relaxed) &&
-        stateKeyAfter == kManufacturerProbeCandidateKey &&
-        stateE8After != 0 && result != 0;
+        stateKeyAfter == kManufacturerProbeOriginalKey &&
+        stateE8After == 0 && result != 0;
 
-    if (!kEnableManufacturerProbeDirtyRearm && isCapturedCandidateState) {
+    if (!kEnableManufacturerProbeDirtyRearm && isCapturedSoloState) {
         LOGF("[addon][manufacturer-probe] action=dirty-rearm-disabled context=%p state=%08X stateKey=%08X stateE8=%u",
              self, stateObject, stateKeyAfter, static_cast<unsigned>(stateE8After));
     }
 
-    if (kEnableManufacturerProbeDirtyRearm && isCapturedCandidateState &&
+    if (kEnableManufacturerProbeDirtyRearm && isCapturedSoloState &&
         g_manufacturerGroupDirtySet) {
         constexpr uintptr_t kManufacturerGroupDirtyObjectOffset = 0x14C08;
         const uintptr_t managerBase = static_cast<uintptr_t>(contextIndex);
