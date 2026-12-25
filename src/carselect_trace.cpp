@@ -33,7 +33,10 @@ constexpr uintptr_t kCarSelectRowsOffset = 0x00C4;
 constexpr uintptr_t kCarSelectRowStride = 0x00CC;
 constexpr uintptr_t kCarSelectRowFlagsOffset = 0x00C4;
 constexpr uint32_t kMaxRows = 4096;
-constexpr uint32_t kMaxLoggedCalls = 64;
+// These builders can be called repeatedly while the menu is active. One
+// snapshot per path is enough to compare the donor and ADDON without stalling
+// the game's main thread with repeated memory inspection and log writes.
+constexpr uint32_t kMaxLoggedCalls = 1;
 
 using CarSelectBuildFn = int(__thiscall*)(void*, int, int);
 using GetVehicleListFn = uintptr_t(__cdecl*)();
