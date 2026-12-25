@@ -1766,7 +1766,7 @@ using ChangeCarSelectionFn = uint8_t (__thiscall*)(void* self);
 ChangeCarSelectionFn g_changeCarSelection = nullptr;
 std::atomic<uint32_t> g_changeCarSelectionHits{0};
 
-using ChangeCarCandidateValueFn = uint32_t* (__stdcall*)(uint32_t* outValue);
+using ChangeCarCandidateValueFn = uint32_t* (__thiscall*)(void* self, uint32_t* outValue);
 ChangeCarCandidateValueFn g_changeCarCandidateValue = nullptr;
 std::atomic<uint32_t> g_changeCarCandidateValueHits{0};
 
@@ -3124,13 +3124,16 @@ using VehicleResourceFollowupEnqueueFn =
 VehicleResourceFollowupEnqueueFn g_vehicleResourceFollowupEnqueue = nullptr;
 std::atomic<uint32_t> g_vehicleResourceFollowupEnqueueHits{0};
 
-uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
+uint32_t* __fastcall HookedChangeCarCandidateValue(
+    void* self, void* edx, uint32_t* outValue)
 {
     if (!g_changeCarCandidateValue)
         return outValue;
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uint32_t* result = g_changeCarCandidateValue(outValue);
+    // sub_3272B0 is a thiscall method: ECX carries its context object while
+    // the output pointer is the sole stack argument. Preserve both at the trampoline.
+    uint32_t* result = g_changeCarCandidateValue(self, outValue);
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (caller == imageBase + kChangeCarCandidateCallerRva) {
@@ -3143,7 +3146,7 @@ uint32_t* __stdcall HookedChangeCarCandidateValue(uint32_t* outValue)
                  hit, candidateId, outValue, result, static_cast<uint32_t>(caller));
         }
     }
-    return const_cast<uint32_t*>(result);
+    return result;
 }
 
 int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
