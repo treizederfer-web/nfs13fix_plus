@@ -1824,7 +1824,9 @@ SoloManufacturerVehicleMarkerBuildFn g_soloManufacturerVehicleMarkerBuild = null
 std::atomic<uint32_t> g_soloManufacturerVehicleMarkerBuildHits{0};
 
 using SoloManufacturerConfigLookupFn =
-    uint32_t (__stdcall*)(uint32_t vehicleId, uint32_t configIndex);
+    uint32_t (__thiscall*)(void* self,
+                           uint32_t vehicleId,
+                           uint32_t configIndex);
 SoloManufacturerConfigLookupFn g_soloManufacturerConfigLookup = nullptr;
 std::atomic<uint32_t> g_soloManufacturerConfigLookupHits{0};
 
@@ -3239,22 +3241,29 @@ char* __fastcall HookedSoloManufacturerVehicleMarkerBuild(void* self, void* edx)
 }
 
 // Read-only trace for the config/resource-key lookup used by sub_301710.
-uint32_t __stdcall HookedSoloManufacturerConfigLookup(uint32_t vehicleId,
-                                                       uint32_t configIndex)
+// The game calls this as __thiscall: ECX is the owning object, with two stack args.
+// The __fastcall adapter captures ECX in self and supplies the unused EDX slot.
+uint32_t __fastcall HookedSoloManufacturerConfigLookup(void* self,
+                                                        void* edx,
+                                                        uint32_t vehicleId,
+                                                        uint32_t configIndex)
 {
+    (void)edx;
     if (!g_soloManufacturerConfigLookup)
         return 0;
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t originalResult =
-        g_soloManufacturerConfigLookup(vehicleId, configIndex);
+        g_soloManufacturerConfigLookup(self, vehicleId, configIndex);
     uint32_t result = originalResult;
     uint32_t donorFallback = 0;
     if (vehicleId == kAddonTestVehicleId && configIndex == 0 &&
         originalResult == 0 &&
         g_enableAddonNOnlineFallback.load(std::memory_order_relaxed)) {
-        donorFallback = g_soloManufacturerConfigLookup(kDonorVehicleId, 0);
+        // The original lookup may clobber ECX; pass the saved object explicitly again.
+        donorFallback =
+            g_soloManufacturerConfigLookup(self, kDonorVehicleId, 0);
         if (donorFallback)
             result = donorFallback;
     }
