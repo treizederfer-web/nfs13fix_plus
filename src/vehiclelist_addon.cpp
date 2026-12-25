@@ -7910,6 +7910,96 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
         }
 
+        // Keep the actual EasyDrive Change Car path observable without enabling
+        // the broad diagnostic mode. These hooks are read-only and bounded.
+        const lm_address_t changeCarActionTarget =
+            static_cast<lm_address_t>(module.base + kChangeCarActionRva);
+        if (LM_SigScan(kChangeCarActionSignature, changeCarActionTarget, 64) ==
+            changeCarActionTarget) {
+            lm_address_t changeCarActionTrampoline = 0;
+            if (LM_HookCode(changeCarActionTarget,
+                            reinterpret_cast<lm_address_t>(&HookedChangeCarAction),
+                            &changeCarActionTrampoline)) {
+                g_changeCarAction =
+                    reinterpret_cast<ChangeCarActionFn>(changeCarActionTrampoline);
+                LOGF("[addon] Change Car action lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTrampoline)));
+            } else {
+                LOGF("[addon] Change Car action lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)));
+            }
+        } else {
+            LOGF("[addon] Change Car action lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)));
+        }
+
+        const lm_address_t changeCarSelectionTarget =
+            static_cast<lm_address_t>(module.base + kChangeCarSelectionRva);
+        if (LM_SigScan(kChangeCarSelectionSignature, changeCarSelectionTarget, 64) ==
+            changeCarSelectionTarget) {
+            lm_address_t changeCarSelectionTrampoline = 0;
+            if (LM_HookCode(changeCarSelectionTarget,
+                            reinterpret_cast<lm_address_t>(&HookedChangeCarSelection),
+                            &changeCarSelectionTrampoline)) {
+                g_changeCarSelection =
+                    reinterpret_cast<ChangeCarSelectionFn>(changeCarSelectionTrampoline);
+                LOGF("[addon] Change Car selection lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTrampoline)));
+            } else {
+                LOGF("[addon] Change Car selection lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
+            }
+        } else {
+            LOGF("[addon] Change Car selection lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
+        }
+
+        const lm_address_t changeCarCandidateValueTarget =
+            static_cast<lm_address_t>(module.base + kChangeCarCandidateValueRva);
+        if (LM_SigScan(kChangeCarCandidateValueSignature,
+                       changeCarCandidateValueTarget, 64) == changeCarCandidateValueTarget) {
+            lm_address_t changeCarCandidateValueTrampoline = 0;
+            if (LM_HookCode(changeCarCandidateValueTarget,
+                            reinterpret_cast<lm_address_t>(&HookedChangeCarCandidateValue),
+                            &changeCarCandidateValueTrampoline)) {
+                g_changeCarCandidateValue =
+                    reinterpret_cast<ChangeCarCandidateValueFn>(changeCarCandidateValueTrampoline);
+                LOGF("[addon] Change Car candidate-value lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTrampoline)));
+            } else {
+                LOGF("[addon] Change Car candidate-value lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
+            }
+        } else {
+            LOGF("[addon] Change Car candidate-value lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
+        }
+
+        const lm_address_t vehicleMenuRefreshTarget =
+            static_cast<lm_address_t>(module.base + kVehicleMenuRefreshRva);
+        if (LM_SigScan(kVehicleMenuRefreshSignature, vehicleMenuRefreshTarget, 64) ==
+            vehicleMenuRefreshTarget) {
+            lm_address_t vehicleMenuRefreshTrampoline = 0;
+            if (LM_HookCode(vehicleMenuRefreshTarget,
+                            reinterpret_cast<lm_address_t>(&HookedVehicleMenuRefresh),
+                            &vehicleMenuRefreshTrampoline)) {
+                g_vehicleMenuRefresh =
+                    reinterpret_cast<VehicleMenuRefreshFn>(vehicleMenuRefreshTrampoline);
+                LOGF("[addon] Vehicle menu-refresh lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTrampoline)));
+            } else {
+                LOGF("[addon] Vehicle menu-refresh lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
+            }
+        } else {
+            LOGF("[addon] Vehicle menu-refresh lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
+        }
+
         // Trace the next catalogue stage: resolving the ADDON's manufacturer row.
         // These wrappers only observe lookups for the reserved test manufacturer.
         const lm_address_t coreManufacturerFindByIdTarget =
