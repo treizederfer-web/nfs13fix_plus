@@ -1444,9 +1444,9 @@ const char kManufacturerGroupSelectSignature[] =
 constexpr uintptr_t kManufacturerSecondaryCatalogBuildRva = 0x003052D0;
 const char kManufacturerSecondaryCatalogBuildSignature[] =
     "81 EC 34 02 00 00 53 56 8B F1";
-constexpr uintptr_t kSecondaryCatalogFilterTableRva = 0x0030404; // IDB offset 0x2F404 plus the dump's 0x1000 runtime bias.
-constexpr uintptr_t kSecondaryCatalogVehicleFilterTableRva = 0x00303E4; // dword_2F3E4
-constexpr uintptr_t kSecondaryCatalogStateTableRva = 0x00303DC; // dword_2F3DC
+constexpr uintptr_t kSecondaryCatalogFilterTableOffset = 0x002F404; // [managerBase + 0x2F404]
+constexpr uintptr_t kSecondaryCatalogVehicleFilterTableOffset = 0x002F3E4; // [managerBase + 0x2F3E4]
+constexpr uintptr_t kSecondaryCatalogStateTableOffset = 0x002F3DC; // [managerBase + 0x2F3DC]
 
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
@@ -2164,9 +2164,11 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
 
     const bool contextReadable =
         ReadU32(object + 0x28, contextOffset);
+    // The instruction is mov ecx, [eax+0x2F404], with eax = self+0x28.
+    // These are fields inside the manager block, not module-relative globals.
     const uintptr_t sourceSlotAddress =
-        imageBase + kSecondaryCatalogFilterTableRva +
-        static_cast<uintptr_t>(contextOffset);
+        static_cast<uintptr_t>(contextOffset) +
+        kSecondaryCatalogFilterTableOffset;
     sourceListSlot = static_cast<uint32_t>(sourceSlotAddress);
     const bool sourceSlotRead =
         contextReadable && ReadU32(sourceSlotAddress, sourceList);
@@ -2183,8 +2185,8 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
         sourceSlotReadable &&
         ReadU32(static_cast<uintptr_t>(sourceList) + 4, sourceContextOffset);
     const uintptr_t stateSlotAddress =
-        imageBase + kSecondaryCatalogStateTableRva +
-        static_cast<uintptr_t>(sourceContextOffset);
+        static_cast<uintptr_t>(sourceContextOffset) +
+        kSecondaryCatalogStateTableOffset;
     stateTableSlot = static_cast<uint32_t>(stateSlotAddress);
     const bool stateSlotRead =
         sourceContextReadable && ReadU32(stateSlotAddress, sourceStateBase);
@@ -2196,8 +2198,8 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
     // sub_3042D0 also selects the independent VehicleFilter through
     // dword_2F3E4 using the same context offset.
     const uintptr_t filterSlotAddress =
-        imageBase + kSecondaryCatalogVehicleFilterTableRva +
-        static_cast<uintptr_t>(contextOffset);
+        static_cast<uintptr_t>(contextOffset) +
+        kSecondaryCatalogVehicleFilterTableOffset;
     filterTableSlot = static_cast<uint32_t>(filterSlotAddress);
     const bool filterSlotRead =
         contextReadable && ReadU32(filterSlotAddress, vehicleFilter);
