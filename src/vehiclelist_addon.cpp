@@ -1494,6 +1494,13 @@ constexpr uintptr_t kChangeCarCandidateCallerRva = 0x0029281A;
 constexpr uintptr_t kVehicleResourceRequestRva = 0x0017BC70; // sub_17AC70
 const char kVehicleResourceRequestSignature[] =
     "81 EC 38 03 00 00 8B 94 24 44 03 00 00 53 55 56 57 8D 84 24 40 02 00 00 50 BE 08 00 00 00 BF 00 01 00 00 52 89 4C 24 2C";
+
+// Exact helper where Windows reported the access violation:
+// IDA 0x17BA50 -> PE RVA 0x0017CA50. Its two direct callers are
+// sub_192AC0 and sub_1EEC20; trace only the pair passed to this helper.
+constexpr uintptr_t kVehicleResourcePairScanRva = 0x0017CA50;
+const char kVehicleResourcePairScanSignature[] =
+    "83 EC 14 53 55 56 89 4C 24 0C 33 C9 57 C7 44 24 14 ?? ?? ?? ??";
 constexpr uintptr_t kVehicleContextUpdateRva = 0x00193AC0; // sub_192AC0
 const char kVehicleContextUpdateSignature[] =
     "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
@@ -2970,6 +2977,11 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
     return result;
 }
 
+using VehicleResourcePairScanFn =
+    int (__thiscall*)(void* self, const uint32_t* pair);
+VehicleResourcePairScanFn g_vehicleResourcePairScan = nullptr;
+std::atomic<uint32_t> g_vehicleResourcePairScanHits{0};
+
 using VehicleResourceRequestFn =
     int (__thiscall*)(void* self, int mode, int32_t vehicleId, int slot,
                       int arg5, void* resourceManager);
@@ -3292,6 +3304,82 @@ int __fastcall HookedVehicleContextUpdate(void* self, void* edx, int slot)
         }
     }
     return result;
+}
+
+__declspec(noinline) int __fastcall HookedVehicleResourcePairScan(
+    void* self, void* edx, const uint32_t* pair)
+{
+    if (!g_vehicleResourcePairScan)
+        return 0;
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    const uintptr_t callerRva = caller >= imageBase ? caller - imageBase : 0;
+    // Return addresses immediately after the two direct calls in the game.
+    const bool knownCaller =
+        callerRva == 0x00193AFA || // sub_192AC0, IDA 0x192AF5 + call length
+        callerRva == 0x001EFC47;   // sub_1EEC20, IDA 0x1EEC42 + call length
+
+    if (knownCaller) {
+        const uint32_t hit =
+            g_vehicleResourcePairScanHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint32_t pairObject = 0;
+        uint32_t pairOffset = 0;
+        uint32_t objectField = 0;
+        uint32_t resourcePointer = 0;
+
+        const uintptr_t pairAddress = reinterpret_cast<uintptr_t>(pair);
+        const bool pairRead = pair &&
+            ReadU32(pairAddress, pairObject) &&
+            ReadU32(pairAddress + sizeof(uint32_t), pairOffset);
+        const bool objectFieldRead = pairRead && pairObject &&
+            ReadU32(static_cast<uintptr_t>(pairObject) + 0x28, objectField);
+        const bool resourcePointerRead = objectFieldRead && objectField &&
+            ReadU32(static_cast<uintptr_t>(objectField) + pairOffset + 0x0C,
+                    resourcePointer);
+
+        // A crash inside the original function will still leave this pre-call
+        // record in the log. ReadU32 uses VirtualQuery before touching memory.
+        if (hit <= 64 || !pairRead || !pairObject ||
+            !objectFieldRead || !objectField || !resourcePointerRead) {
+            LOGF("[addon][resource-pair-scan] phase=before hit=%u self=%p pair=%p pairRead=%u object=%08X offset=%08X objectField=%08X objectFieldRead=%u resourcePointer=%08X resourcePointerRead=%u caller=%08X callerRva=%08X",
+                 hit, self, pair,
+                 static_cast<unsigned>(pairRead),
+                 pairObject, pairOffset, objectField,
+                 static_cast<unsigned>(objectFieldRead),
+                 resourcePointer, static_cast<unsigned>(resourcePointerRead),
+                 static_cast<uint32_t>(caller),
+                 static_cast<uint32_t>(callerRva));
+        }
+    }
+
+    return g_vehicleResourcePairScan(self, pair);
+}
+
+void InstallVehicleResourcePairScanTraceHook(const lm_module_t& module)
+{
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleResourcePairScanRva);
+    if (LM_SigScan(kVehicleResourcePairScanSignature, target, 64) != target) {
+        LOGF("[addon] resource-pair-scan trace signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleResourcePairScan),
+                    &trampoline)) {
+        g_vehicleResourcePairScan =
+            reinterpret_cast<VehicleResourcePairScanFn>(trampoline);
+        LOGF("[addon] resource-pair-scan trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] resource-pair-scan trace installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
 }
 
 struct VehicleLoadSchedulerSnapshot {
@@ -8350,6 +8438,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
+        InstallVehicleResourcePairScanTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
         return 0;
     }
