@@ -2316,6 +2316,57 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
         }
     }
 
+    // Diagnostic-only snapshot: show which category children are represented
+    // in the active-key table used by sub_300B90's leaf lookup.
+    if (categoryNode && hit <= 8) {
+        uint8_t fallbackFlag = 0;
+        const bool fallbackReadable =
+            ReadU8(contextAddress + 0x14, fallbackFlag);
+        LOGF("[addon][manufacturer-category-snapshot] hit=%u key=%08X children=%u childArray=%08X activeCount=%u activeEntries=%08X fallbackReadable=%u fallback=%u",
+             hit, nodeKey, static_cast<unsigned>(childCount), childArray,
+             static_cast<unsigned>(activeCount), activeEntries,
+             fallbackReadable ? 1u : 0u,
+             static_cast<unsigned>(fallbackFlag));
+
+        if (childArray && childCount <= 64) {
+            for (uint16_t i = 0; i < childCount; ++i) {
+                uint32_t childNode = 0;
+                uint32_t childKey = 0;
+                const bool pointerReadable =
+                    ReadU32(static_cast<uintptr_t>(childArray) +
+                                static_cast<uintptr_t>(i) * sizeof(uint32_t),
+                            childNode);
+                const bool keyReadable =
+                    pointerReadable && childNode &&
+                    ReadU32(static_cast<uintptr_t>(childNode), childKey);
+                bool activeFound = false;
+                uint8_t activeFlag = 0;
+
+                if (keyReadable && activeEntries && activeCount <= 4096) {
+                    for (uint16_t j = 0; j < activeCount; ++j) {
+                        const uintptr_t entry =
+                            static_cast<uintptr_t>(activeEntries) +
+                            static_cast<uintptr_t>(j) * 8;
+                        uint32_t entryKey = 0;
+                        if (!ReadU32(entry, entryKey))
+                            break;
+                        if (entryKey == childKey) {
+                            activeFound =
+                                ReadU8(entry + 4, activeFlag);
+                            break;
+                        }
+                    }
+                }
+
+                LOGF("[addon][manufacturer-category-child] hit=%u index=%u node=%08X key=%08X pointerReadable=%u keyReadable=%u activeFound=%u activeFlag=%u",
+                     hit, static_cast<unsigned>(i), childNode, childKey,
+                     pointerReadable ? 1u : 0u, keyReadable ? 1u : 0u,
+                     activeFound ? 1u : 0u,
+                     static_cast<unsigned>(activeFlag));
+            }
+        }
+    }
+
     if (directCategoryChild && result == 0) {
         static std::atomic<uint32_t> rejectedChildHits{0};
         const uint32_t hit =
