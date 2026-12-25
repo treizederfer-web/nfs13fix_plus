@@ -1432,6 +1432,12 @@ constexpr uintptr_t kManufacturerGroupQueryRva = 0x00301CA0;
 const char kManufacturerGroupQuerySignature[] =
     "8D 41 ? 8B 08 50";
 
+// Observe leaf-key evaluations made by the recursive hierarchy query itself.
+// IDA 0x300B90 maps to PE RVA 0x00301B90.
+constexpr uintptr_t kManufacturerGroupRecursiveQueryRva = 0x00301B90;
+const char kManufacturerGroupRecursiveQuerySignature[] =
+    "51 53 55 8B 6C 24 ? 56 57 8B F1 33 C0";
+
 // sub_302AF0 is the common menu selection/update path for a manufacturer-group
 // node. It checks the hierarchy, marks the selected key, and updates Scaleform.
 constexpr uintptr_t kManufacturerGroupSelectRva = 0x00303AF0;
@@ -1785,6 +1791,13 @@ using ManufacturerGroupQueryFn = char (__thiscall*)(void* self);
 ManufacturerGroupQueryFn g_manufacturerGroupQuery = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupQueryHits{0};
 
+using ManufacturerGroupRecursiveQueryFn =
+    char (__thiscall*)(void* self, void* context);
+ManufacturerGroupRecursiveQueryFn g_manufacturerGroupRecursiveQuery = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupRecursiveQueryHits{0};
+thread_local uint32_t g_manufacturerGroupRecursiveQueryDepth = 0;
+thread_local uintptr_t g_manufacturerGroupRecursiveQueryRootCaller = 0;
+
 using ManufacturerGroupSelectFn =
     int (__thiscall*)(void* self, int context, int callback, uint32_t key);
 ManufacturerGroupSelectFn g_manufacturerGroupSelect = nullptr;
@@ -2075,6 +2088,49 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
              static_cast<unsigned>(makerFlag), vehicleFound ? 1u : 0u,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
+    return result;
+}
+
+char __fastcall HookedManufacturerGroupRecursiveQuery(
+    void* self, void* edx, void* context)
+{
+    if (!g_manufacturerGroupRecursiveQuery)
+        return 0;
+
+    const uintptr_t caller =
+        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const bool outermost = g_manufacturerGroupRecursiveQueryDepth++ == 0;
+    if (outermost)
+        g_manufacturerGroupRecursiveQueryRootCaller = caller;
+    const uintptr_t rootCaller = g_manufacturerGroupRecursiveQueryRootCaller;
+
+    uint32_t nodeKey = 0;
+    uint16_t activeCount = 0;
+    uint32_t activeEntries = 0;
+    ReadU32(reinterpret_cast<uintptr_t>(self), nodeKey);
+    const uintptr_t contextAddress = reinterpret_cast<uintptr_t>(context);
+    ReadU16(contextAddress + 0x04, activeCount);
+    ReadU32(contextAddress + 0x0C, activeEntries);
+
+    const char result = g_manufacturerGroupRecursiveQuery(self, context);
+    --g_manufacturerGroupRecursiveQueryDepth;
+
+    if (nodeKey == kAddonTestManufacturerId ||
+        nodeKey == kAddonTestVehicleId) {
+        const uint32_t hit =
+            g_manufacturerGroupRecursiveQueryHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            LOGF("[addon][manufacturer-recursive-query] hit=%u key=%08X caller=%08X rootCaller=%08X self=%p context=%p activeCount=%u activeEntries=%08X result=%u",
+                 hit, nodeKey, static_cast<uint32_t>(caller),
+                 static_cast<uint32_t>(rootCaller), self, context,
+                 static_cast<unsigned>(activeCount), activeEntries,
+                 static_cast<unsigned>(static_cast<uint8_t>(result)));
+        }
+    }
+
+    if (outermost)
+        g_manufacturerGroupRecursiveQueryRootCaller = 0;
     return result;
 }
 
@@ -9302,6 +9358,39 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup menu-query lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
+        }
+
+        // Observe leaf checks in the recursive hierarchy evaluator. This
+        // catches reads made by consumers other than the sub_300CA0 wrapper.
+        const lm_address_t coreManufacturerGroupRecursiveQueryTarget =
+            static_cast<lm_address_t>(
+                module.base + kManufacturerGroupRecursiveQueryRva);
+        if (LM_SigScan(kManufacturerGroupRecursiveQuerySignature,
+                       coreManufacturerGroupRecursiveQueryTarget, 64) ==
+            coreManufacturerGroupRecursiveQueryTarget) {
+            lm_address_t coreManufacturerGroupRecursiveQueryTrampoline = 0;
+            if (LM_HookCode(
+                    coreManufacturerGroupRecursiveQueryTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedManufacturerGroupRecursiveQuery),
+                    &coreManufacturerGroupRecursiveQueryTrampoline)) {
+                g_manufacturerGroupRecursiveQuery =
+                    reinterpret_cast<ManufacturerGroupRecursiveQueryFn>(
+                        coreManufacturerGroupRecursiveQueryTrampoline);
+                LOGF("[addon] ManufacturerGroup recursive menu-query trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerGroupRecursiveQueryTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerGroupRecursiveQueryTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup recursive menu-query trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreManufacturerGroupRecursiveQueryTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup recursive menu-query signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreManufacturerGroupRecursiveQueryTarget)));
         }
 
         // Trace the common hierarchy-node selection path used by the
