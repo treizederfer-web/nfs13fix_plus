@@ -51,8 +51,9 @@ constexpr uint32_t kDonorVehicleSoundKey = 0x642D499F;
 // 0x45D55-bearing resource instead of the current 0x5F62F resource.
 constexpr uint32_t kManufacturerProbeOriginalKey = 0x0005F62F;
 constexpr uint32_t kManufacturerProbeCandidateKey = 0x0010FEAF; // resource-table index 31
-// Keep the game on its native EasyDrive resource until candidate selection is proven safe.
-constexpr bool kEnableManufacturerProbeRedirect = false;
+// TEMPORARY, narrowly scoped validation: redirect only the captured EasyDrive
+// state that was about to initialize 0x5F62F, then re-arm its native group refresh once.
+constexpr bool kEnableManufacturerProbeRedirect = true;
 // Read-only scan of the native resource table; does not alter resource selection.
 constexpr bool kEnableManufacturerResourceCandidateScan = true;
 
@@ -1741,9 +1742,9 @@ std::atomic<uint32_t> g_manufacturerContextSelectHits{0};
 // 0x5F62F key. The state-init hook redirects that exact object once.
 std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
-// Regression isolation: keep the candidate-state probe, but do not mutate the
-// EasyDrive dirty flag until the new loading regression has been ruled out.
-constexpr bool kEnableManufacturerProbeDirtyRearm = false;
+// Re-arm only after the captured state has successfully initialized the
+// candidate key and confirmed the 0x45D55 marker. The atomic guard limits this to once.
+constexpr bool kEnableManufacturerProbeDirtyRearm = true;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -2409,12 +2410,23 @@ int __fastcall HookedManufacturerStateInitializeLightweight(void* self, void* ed
     ReadU32(object + 0xF4, f4Before);
     ReadU32(object + 0xF8, f8Before);
 
-    // One bounded, read-only resource-map scan: identify which resource entries
-    // carry the 0x45D55 marker and whether the currently selected key has one.
-    if (kEnableManufacturerResourceCandidateScan && hit == 1)
-        LogManufacturerResourceComponentCandidates(object, key, hit);
+    uint32_t initKey = key;
+    const uintptr_t probeTargetState =
+        g_manufacturerProbeTargetState.load(std::memory_order_relaxed);
+    if (kEnableManufacturerProbeRedirect &&
+        key == kManufacturerProbeOriginalKey && probeTargetState &&
+        object == probeTargetState) {
+        initKey = kManufacturerProbeCandidateKey;
+        LOGF("[addon][manufacturer-probe] action=redirect-light self=%p originalKey=%08X candidateKey=%08X caller=%08X",
+             self, key, initKey, static_cast<uint32_t>(caller));
+    }
 
-    const int result = g_manufacturerStateInitialize(self, key);
+    // One bounded, read-only resource-map scan: identify which resource entries
+    // carry the 0x45D55 marker and whether the resource actually being initialized has one.
+    if (kEnableManufacturerResourceCandidateScan && hit == 1)
+        LogManufacturerResourceComponentCandidates(object, initKey, hit);
+
+    const int result = g_manufacturerStateInitialize(self, initKey);
 
     uint8_t e8After = 0, e9After = 0;
     uint32_t dcAfter = 0, e4After = 0, f4After = 0, f8After = 0;
@@ -2426,8 +2438,8 @@ int __fastcall HookedManufacturerStateInitializeLightweight(void* self, void* ed
     ReadU32(object + 0xF8, f8After);
 
     if (hit <= 64) {
-        LOGF("[addon][manufacturer-state-init-light] hit=%u self=%p key=%08X result=%08X dc=%08X->%08X e4=%08X->%08X e8=%u->%u e9=%u->%u f4=%08X->%08X f8=%08X->%08X caller=%08X",
-             hit, self, key, static_cast<uint32_t>(result),
+        LOGF("[addon][manufacturer-state-init-light] hit=%u self=%p key=%08X initKey=%08X result=%08X dc=%08X->%08X e4=%08X->%08X e8=%u->%u e9=%u->%u f4=%08X->%08X f8=%08X->%08X caller=%08X",
+             hit, self, key, initKey, static_cast<uint32_t>(result),
              dcBefore, dcAfter, e4Before, e4After,
              static_cast<unsigned>(e8Before), static_cast<unsigned>(e8After),
              static_cast<unsigned>(e9Before), static_cast<unsigned>(e9After),
