@@ -1420,6 +1420,12 @@ constexpr uintptr_t kManufacturerCatalogRootInsertReturnRva = 0x00306D7A;
 constexpr uintptr_t kManufacturerCatalogMakerInsertReturnRva = 0x00306E10;
 constexpr uintptr_t kManufacturerCatalogVehicleInsertReturnRva = 0x00306E4E;
 
+// sub_3029D0 marks the sorted manufacturer/vehicle entries that are present
+// in the current resource-derived key set, then recomputes the tree flags.
+constexpr uintptr_t kManufacturerGroupMarkRva = 0x003039D0;
+const char kManufacturerGroupMarkSignature[] =
+    "83 EC 14 55 8B E9 8B 55";
+
 // Functions that set the dirty byte consumed by sub_3070A0/sub_3075E0.
 constexpr uintptr_t kManufacturerGroupDirtyConditionalRva = 0x002E2390; // sub_2E1390
 const char kManufacturerGroupDirtyConditionalSignature[] =
@@ -1737,6 +1743,11 @@ using ManufacturerGroupInsertFn =
 ManufacturerGroupInsertFn g_manufacturerGroupInsert = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupInsertHits{0};
 
+using ManufacturerGroupMarkFn =
+    int (__thiscall*)(void* self, uint32_t contextKey, uint32_t markerKey);
+ManufacturerGroupMarkFn g_manufacturerGroupMark = nullptr;
+std::atomic<uint32_t> g_manufacturerGroupMarkHits{0};
+
 using ManufacturerGroupDirtyConditionalFn = int (__thiscall*)(void* self, void* state);
 ManufacturerGroupDirtyConditionalFn g_manufacturerGroupDirtyConditional = nullptr;
 std::atomic<uint32_t> g_manufacturerGroupDirtyConditionalHits{0};
@@ -1937,6 +1948,82 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
          resultFlagReadable ? 1u : 0u,
          static_cast<unsigned>(count),
          static_cast<unsigned>(capacity), entries, treeOwner, treeRoot);
+    return result;
+}
+
+bool ReadManufacturerGroupKeyFlag(uint32_t entries32, uint16_t count,
+                                      uint32_t key, uint8_t& flag)
+{
+    flag = 0;
+    if (!entries32 || count > 4096)
+        return false;
+
+    const uintptr_t entries = static_cast<uintptr_t>(entries32);
+    if (!ReadableRange(entries, static_cast<size_t>(count) * 8))
+        return false;
+
+    for (uint16_t i = 0; i < count; ++i) {
+        uint32_t entryKey = 0;
+        if (!ReadU32(entries + static_cast<uintptr_t>(i) * 8, entryKey))
+            return false;
+        if (entryKey == key)
+            return ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4, flag);
+    }
+    return false;
+}
+
+int __fastcall HookedManufacturerGroupMark(
+    void* self, void* edx, uint32_t contextKey, uint32_t markerKey)
+{
+    if (!g_manufacturerGroupMark)
+        return 0;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint16_t countBefore = 0;
+    uint16_t capacityBefore = 0;
+    uint32_t entriesBefore = 0;
+    uint8_t makerFlagBefore = 0;
+    uint8_t vehicleFlagBefore = 0;
+    ReadU16(object + 0x04, countBefore);
+    ReadU16(object + 0x06, capacityBefore);
+    ReadU32(object + 0x0C, entriesBefore);
+    const bool makerFoundBefore = ReadManufacturerGroupKeyFlag(
+        entriesBefore, countBefore, kAddonTestManufacturerId, makerFlagBefore);
+    const bool vehicleFoundBefore = ReadManufacturerGroupKeyFlag(
+        entriesBefore, countBefore, kAddonTestVehicleId, vehicleFlagBefore);
+
+    const int result = g_manufacturerGroupMark(self, contextKey, markerKey);
+
+    uint16_t countAfter = 0;
+    uint16_t capacityAfter = 0;
+    uint32_t entriesAfter = 0;
+    uint8_t makerFlagAfter = 0;
+    uint8_t vehicleFlagAfter = 0;
+    ReadU16(object + 0x04, countAfter);
+    ReadU16(object + 0x06, capacityAfter);
+    ReadU32(object + 0x0C, entriesAfter);
+    const bool makerFoundAfter = ReadManufacturerGroupKeyFlag(
+        entriesAfter, countAfter, kAddonTestManufacturerId, makerFlagAfter);
+    const bool vehicleFoundAfter = ReadManufacturerGroupKeyFlag(
+        entriesAfter, countAfter, kAddonTestVehicleId, vehicleFlagAfter);
+
+    const uint32_t hit =
+        g_manufacturerGroupMarkHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 64 || makerFoundBefore || vehicleFoundBefore ||
+        makerFoundAfter || vehicleFoundAfter) {
+        const uintptr_t caller =
+            reinterpret_cast<uintptr_t>(_ReturnAddress());
+        LOGF("[addon][manufacturer-mark] hit=%u caller=%08X self=%p context=%08X marker=%08X result=%d before={count:%u capacity:%u entries:%08X maker:{found:%u flag:%u} vehicle:{found:%u flag:%u}} after={count:%u capacity:%u entries:%08X maker:{found:%u flag:%u} vehicle:{found:%u flag:%u}}",
+             hit, static_cast<uint32_t>(caller), self, contextKey, markerKey, result,
+             static_cast<unsigned>(countBefore),
+             static_cast<unsigned>(capacityBefore), entriesBefore,
+             makerFoundBefore ? 1u : 0u, static_cast<unsigned>(makerFlagBefore),
+             vehicleFoundBefore ? 1u : 0u, static_cast<unsigned>(vehicleFlagBefore),
+             static_cast<unsigned>(countAfter),
+             static_cast<unsigned>(capacityAfter), entriesAfter,
+             makerFoundAfter ? 1u : 0u, static_cast<unsigned>(makerFlagAfter),
+             vehicleFoundAfter ? 1u : 0u, static_cast<unsigned>(vehicleFlagAfter));
+    }
     return result;
 }
 
@@ -8736,6 +8823,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] ManufacturerGroup parent-child insertion lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupInsertTarget)));
+        }
+
+        // Observe which entries sub_3029D0 activates from the current
+        // resource-derived key set. This distinguishes a successful hierarchy
+        // insertion from a key that never becomes active/visible in Solo.
+        const lm_address_t coreManufacturerGroupMarkTarget =
+            static_cast<lm_address_t>(module.base + kManufacturerGroupMarkRva);
+        if (LM_SigScan(kManufacturerGroupMarkSignature,
+                       coreManufacturerGroupMarkTarget, 64) ==
+            coreManufacturerGroupMarkTarget) {
+            lm_address_t coreManufacturerGroupMarkTrampoline = 0;
+            if (LM_HookCode(coreManufacturerGroupMarkTarget,
+                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupMark),
+                            &coreManufacturerGroupMarkTrampoline)) {
+                g_manufacturerGroupMark =
+                    reinterpret_cast<ManufacturerGroupMarkFn>(
+                        coreManufacturerGroupMarkTrampoline);
+                LOGF("[addon] ManufacturerGroup active-key marker lightweight trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTrampoline)));
+            } else {
+                LOGF("[addon] ManufacturerGroup active-key marker lightweight trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)));
+            }
+        } else {
+            LOGF("[addon] ManufacturerGroup active-key marker lightweight signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)));
         }
 
         // Observe the two native notifications that can set the EasyDrive
