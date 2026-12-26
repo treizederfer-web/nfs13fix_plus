@@ -1613,6 +1613,12 @@ const char kCarSwapStateMachineTickSignature[] =
 constexpr uintptr_t kCarSwapJackspotDataTickRva = 0x00335D50; // IDA sub_735D50
 const char kCarSwapJackspotDataTickSignature[] =
     "56 8B F1 8B 0D ? ? ? ? E8 ? ? ? ? 80 7E 15 00 F3 0F 10 40 14";
+constexpr uintptr_t kCarSwapPhaseEventAppendRva = 0x0036A480; // IDA sub_76A480
+const char kCarSwapPhaseEventAppendSignature[] =
+    "8B 11 3B 51 04 7C 04 33 C0 EB ? 56 8B 71 10 83 C6 ? 83 E6 ? 57 8D 7E 10 3B 79 14";
+constexpr uintptr_t kCarSwapEvent11NotifyRva = 0x00444660; // IDA sub_844660
+const char kCarSwapEvent11NotifySignature[] =
+    "83 EC 10 8B 4C 24 18 8B 44 24 14 89 4C 24 0C 8B 0D ? ? ? ? 8D 14 24 52 83 C1 10";
 constexpr uintptr_t kCarSwapAlternateTargetRva = 0x004017F0; // IDA sub_8017F0
 const char kCarSwapAlternateTargetSignature[] =
     "8B 81 ? ? ? ? 8B 40 ? 8B 89 ? ? ? ? 8B 89";
@@ -2074,6 +2080,12 @@ std::atomic<uint32_t> g_carSwapStateMachineTickHits{0};
 using CarSwapJackspotDataTickFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataTickFn g_carSwapJackspotDataTick = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotDataTickHits{0};
+using CarSwapPhaseEventAppendFn = uint64_t* (__thiscall*)(void* self, const uint64_t* eventRecord);
+CarSwapPhaseEventAppendFn g_carSwapPhaseEventAppend = nullptr;
+std::atomic<uint32_t> g_carSwapPhaseEventAppendHits{0};
+using CarSwapEvent11NotifyFn = int (__stdcall*)(int target, int value);
+CarSwapEvent11NotifyFn g_carSwapEvent11Notify = nullptr;
+std::atomic<uint32_t> g_carSwapEvent11NotifyHits{0};
 using CarSwapTargetSetFn = int (__cdecl*)(int targetKey);
 CarSwapTargetSetFn g_carSwapTargetSet = nullptr;
 std::atomic<uint32_t> g_carSwapTargetSetHits{0};
@@ -5505,7 +5517,7 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         uint32_t phase = 0, candidateCount = 0, selectedSlot = 0;
         uint8_t active = 0;
         uint32_t selectedKeyA = 0, selectedVehicleId = 0, selectedKeyB = 0;
-        uint32_t selectedState = 0, selectedAux = 0;
+        uint32_t selectedWord70 = 0, selectedState = 0, selectedAux = 0;
     };
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -5521,6 +5533,7 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
             ReadU32(row + 0x60, out.selectedKeyA);
             ReadU32(row + 0x64, out.selectedVehicleId);
             ReadU32(row + 0x68, out.selectedKeyB);
+            ReadU32(row + 0x70, out.selectedWord70);
             ReadU32(row + 0x74, out.selectedState);
             ReadU32(row + 0x78, out.selectedAux);
         }
@@ -5542,7 +5555,7 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         before.selectedSlot != after.selectedSlot ||
         targetBefore != targetAfter || mirrorBefore != mirrorAfter;
     if (hit <= 12 || changed) {
-        LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
+        LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
              hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
              static_cast<uint32_t>(result), before.phase, after.phase,
              static_cast<unsigned>(before.active), static_cast<unsigned>(after.active),
@@ -5550,10 +5563,60 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
              static_cast<int32_t>(before.selectedSlot),
              static_cast<int32_t>(after.selectedSlot),
              before.selectedKeyA, before.selectedVehicleId, before.selectedKeyB,
-             before.selectedState, before.selectedAux,
+             before.selectedWord70, before.selectedState, before.selectedAux,
              after.selectedKeyA, after.selectedVehicleId, after.selectedKeyB,
-             after.selectedState, after.selectedAux,
+             after.selectedWord70, after.selectedState, after.selectedAux,
              targetBefore, mirrorBefore, targetAfter, mirrorAfter);
+    }
+    return result;
+}
+
+uint64_t* __fastcall HookedCarSwapPhaseEventAppend(
+    void* self, void* edx, const uint64_t* eventRecord)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t recordAddress = reinterpret_cast<uintptr_t>(eventRecord);
+    uint32_t words[4]{};
+    bool readable = true;
+    for (uint32_t i = 0; i < 4; ++i)
+        readable = ReadU32(recordAddress + i * sizeof(uint32_t), words[i]) && readable;
+
+    if (!readable || words[0] != 24)
+        return g_carSwapPhaseEventAppend
+            ? g_carSwapPhaseEventAppend(self, eventRecord) : nullptr;
+
+    uint64_t* result = g_carSwapPhaseEventAppend
+        ? g_carSwapPhaseEventAppend(self, eventRecord) : nullptr;
+    uint32_t stored[4]{};
+    bool storedReadable = result != nullptr;
+    const uintptr_t resultAddress = reinterpret_cast<uintptr_t>(result);
+    for (uint32_t i = 0; i < 4 && storedReadable; ++i)
+        storedReadable = ReadU32(resultAddress + i * sizeof(uint32_t), stored[i]) && storedReadable;
+
+    const uint32_t hit =
+        g_carSwapPhaseEventAppendHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][carswap-event24-append] hit=%u self=%08X caller=%08X input={%08X,%08X,%08X,%08X} stored=%08X readable=%u output={%08X,%08X,%08X,%08X}",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             static_cast<uint32_t>(caller),
+             words[0], words[1], words[2], words[3],
+             static_cast<uint32_t>(resultAddress), storedReadable ? 1u : 0u,
+             stored[0], stored[1], stored[2], stored[3]);
+    }
+    return result;
+}
+
+int __stdcall HookedCarSwapEvent11Notify(int target, int value)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_carSwapEvent11Notify
+        ? g_carSwapEvent11Notify(target, value) : 0;
+    const uint32_t hit =
+        g_carSwapEvent11NotifyHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][carswap-event11-notify] hit=%u target=%08X value=%08X result=%08X caller=%08X",
+             hit, static_cast<uint32_t>(target), static_cast<uint32_t>(value),
+             static_cast<uint32_t>(result), static_cast<uint32_t>(caller));
     }
     return result;
 }
@@ -12764,6 +12827,60 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] CarSwap Jackspot-data tick signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      carSwapJackspotDataTickTarget)));
+        }
+
+        // Observe the type-24 phase-completion records emitted by sub_761D70.
+        const lm_address_t carSwapPhaseEventAppendTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapPhaseEventAppendRva);
+        if (LM_SigScan(kCarSwapPhaseEventAppendSignature,
+                       carSwapPhaseEventAppendTarget, 64) ==
+            carSwapPhaseEventAppendTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapPhaseEventAppendTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapPhaseEventAppend),
+                            &trampoline)) {
+                g_carSwapPhaseEventAppend =
+                    reinterpret_cast<CarSwapPhaseEventAppendFn>(trampoline);
+                LOGF("[addon] CarSwap event-24 append trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapPhaseEventAppendTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap event-24 append trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapPhaseEventAppendTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap event-24 append signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     carSwapPhaseEventAppendTarget)));
+        }
+
+        // sub_844660 packages a type-11 record with target/value fields.
+        const lm_address_t carSwapEvent11NotifyTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapEvent11NotifyRva);
+        if (LM_SigScan(kCarSwapEvent11NotifySignature,
+                       carSwapEvent11NotifyTarget, 64) ==
+            carSwapEvent11NotifyTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapEvent11NotifyTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapEvent11Notify),
+                            &trampoline)) {
+                g_carSwapEvent11Notify =
+                    reinterpret_cast<CarSwapEvent11NotifyFn>(trampoline);
+                LOGF("[addon] CarSwap event-11 notify trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapEvent11NotifyTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap event-11 notify trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapEvent11NotifyTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap event-11 notify signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     carSwapEvent11NotifyTarget)));
         }
 
         // sub_8017F0 is the alternate known path that also publishes a CarSwap key.
