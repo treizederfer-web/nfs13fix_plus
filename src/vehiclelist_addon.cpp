@@ -1619,6 +1619,17 @@ const char kVehicleDescriptorCatalogLoadSignature[] =
 // Read-only traces for EasyDrive model selection and per-vehicle initialization.
 constexpr uintptr_t kEasyDriveModelSelectRva = 0x00403B60; // sub_803B60
 const char kEasyDriveModelSelectSignature[] = "8B 44 24 ? 56 8B F1 85 C0 74 ? 83 BE ? ? ? ? ? 74 ? 50";
+// EasyDrive's own action-event dispatcher and its child-selection callbacks.
+// These are separate from the CarSwap HSM dispatcher at sub_8188E0.
+constexpr uintptr_t kEasyDriveEventDispatchRva = 0x0040E7A0; // sub_80E7A0
+const char kEasyDriveEventDispatchSignature[] =
+    "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 83 C4 ? 3B 05 ? ? ? ? 75 ?";
+constexpr uintptr_t kEasyDriveChildSelectRva = 0x00403BF0; // sub_803BF0
+const char kEasyDriveChildSelectSignature[] =
+    "8B 44 24 ? 56 8B F1 85 C0 74 ? 83 BE D4 00 00 00 00 74 ?";
+constexpr uintptr_t kEasyDriveSelectedChildActivateRva = 0x00403C60; // sub_803C60
+const char kEasyDriveSelectedChildActivateSignature[] =
+    "56 8B F1 83 BE D4 00 00 00 00 74 ? 83 BE D8 00 00 00 00 74 ?";
 constexpr uintptr_t kEasyDriveModelStateInitRva = 0x00291110; // sub_691110
 const char kEasyDriveModelStateInitSignature[] = "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 84 C0 75 ? 53";
 constexpr uintptr_t kEasyDriveModelStateResolveRva = 0x00291050; // sub_691050
@@ -2122,6 +2133,15 @@ std::atomic<uint32_t> g_easyDriveSoloPopulateHits{0};
 using EasyDriveModelSelectFn = char (__thiscall*)(void* self, int selection);
 EasyDriveModelSelectFn g_easyDriveModelSelect = nullptr;
 std::atomic<uint32_t> g_easyDriveModelSelectHits{0};
+using EasyDriveEventDispatchFn = char (__thiscall*)(void* self, const char* eventName, int payload);
+EasyDriveEventDispatchFn g_easyDriveEventDispatch = nullptr;
+std::atomic<uint32_t> g_easyDriveEventDispatchHits{0};
+using EasyDriveChildSelectFn = int (__thiscall*)(void* self, const char* selectionName);
+EasyDriveChildSelectFn g_easyDriveChildSelect = nullptr;
+std::atomic<uint32_t> g_easyDriveChildSelectHits{0};
+using EasyDriveSelectedChildActivateFn = void (__thiscall*)(void* self);
+EasyDriveSelectedChildActivateFn g_easyDriveSelectedChildActivate = nullptr;
+std::atomic<uint32_t> g_easyDriveSelectedChildActivateHits{0};
 using CarSwapEventDispatchFn = char (__thiscall*)(void* self, const char* eventName, int payload);
 CarSwapEventDispatchFn g_carSwapEventDispatch = nullptr;
 std::atomic<uint32_t> g_carSwapEventDispatchHits{0};
@@ -5739,6 +5759,87 @@ static void CopyCarSwapEventName(const char* source, char* destination, size_t c
         destination[i] = (value >= 0x20 && value <= 0x7E)
             ? static_cast<char>(value) : '?';
         destination[i + 1] = '\\0';
+    }
+}
+
+// Observe the EasyDrive click/event path separately from the CarSwap HSM.
+char __fastcall HookedEasyDriveEventDispatch(
+    void* self, void* edx, const char* eventName, int payload)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    char safeName[80]{};
+    CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
+    const uint32_t hit =
+        g_easyDriveEventDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const char result = g_easyDriveEventDispatch
+        ? g_easyDriveEventDispatch(self, eventName, payload) : 0;
+    if (hit <= 128) {
+        LOGF("[addon][easy-drive-event-dispatch] hit=%u self=%08X event=%s eventPtr=%08X payload=%08X result=%u caller=%08X",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             safeName, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eventName)),
+             static_cast<uint32_t>(payload),
+             static_cast<unsigned>(static_cast<uint8_t>(result)),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedEasyDriveChildSelect(
+    void* self, void* edx, const char* selectionName)
+{
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    char safeSelection[80]{};
+    CopyCarSwapEventName(selectionName, safeSelection, sizeof(safeSelection));
+    uint32_t modelBefore = 0, childBefore = 0;
+    ReadU32(object + 0xD4, modelBefore);
+    ReadU32(object + 0xD8, childBefore);
+    const int result = g_easyDriveChildSelect
+        ? g_easyDriveChildSelect(self, selectionName) : 0;
+    uint32_t modelAfter = 0, childAfter = 0;
+    ReadU32(object + 0xD4, modelAfter);
+    ReadU32(object + 0xD8, childAfter);
+    uint32_t childWords[3]{};
+    if (childAfter)
+        for (uint32_t i = 0; i < 3; ++i)
+            ReadU32(static_cast<uintptr_t>(childAfter) + i * 4, childWords[i]);
+    const uint32_t hit =
+        g_easyDriveChildSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][easy-drive-child-select] hit=%u self=%08X input=%s inputPtr=%08X model={%08X->%08X} child={%08X->%08X} childWords={%08X,%08X,%08X} result=%08X caller=%08X",
+             hit, static_cast<uint32_t>(object), safeSelection,
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(selectionName)),
+             modelBefore, modelAfter, childBefore, childAfter,
+             childWords[0], childWords[1], childWords[2],
+             static_cast<uint32_t>(result),
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
+    }
+    return result;
+}
+
+void __fastcall HookedEasyDriveSelectedChildActivate(void* self, void* edx)
+{
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t model = 0, child = 0;
+    ReadU32(object + 0xD4, model);
+    ReadU32(object + 0xD8, child);
+    uint32_t childWords[3]{};
+    if (child)
+        for (uint32_t i = 0; i < 3; ++i)
+            ReadU32(static_cast<uintptr_t>(child) + i * 4, childWords[i]);
+    uint32_t targetBefore = 0, mirrorBefore = 0;
+    ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
+    if (g_easyDriveSelectedChildActivate)
+        g_easyDriveSelectedChildActivate(self);
+    uint32_t targetAfter = 0, mirrorAfter = 0;
+    ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
+    const uint32_t hit =
+        g_easyDriveSelectedChildActivateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][easy-drive-child-activate] hit=%u self=%08X model=%08X child=%08X childWords={%08X,%08X,%08X} target={%08X,%08X}->{%08X,%08X} caller=%08X",
+             hit, static_cast<uint32_t>(object), model, child,
+             childWords[0], childWords[1], childWords[2],
+             targetBefore, mirrorBefore, targetAfter, mirrorAfter,
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
     }
 }
 
@@ -13482,6 +13583,81 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
 
         if (kEnableCarSwapActionTrace) {
+        // Trace EasyDrive's click dispatcher. sub_80E7A0 is not the CarSwap HSM
+        // dispatcher: it decodes EasyDrive events and routes child selection.
+        const lm_address_t easyDriveEventDispatchTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveEventDispatchRva);
+        if (LM_SigScan(kEasyDriveEventDispatchSignature,
+                       easyDriveEventDispatchTarget, 64) ==
+            easyDriveEventDispatchTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(easyDriveEventDispatchTarget,
+                            reinterpret_cast<lm_address_t>(&HookedEasyDriveEventDispatch),
+                            &trampoline)) {
+                g_easyDriveEventDispatch =
+                    reinterpret_cast<EasyDriveEventDispatchFn>(trampoline);
+                LOGF("[addon] EasyDrive action-event trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] EasyDrive action-event trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive action-event signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)));
+        }
+
+        const lm_address_t easyDriveChildSelectTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveChildSelectRva);
+        if (LM_SigScan(kEasyDriveChildSelectSignature,
+                       easyDriveChildSelectTarget, 64) ==
+            easyDriveChildSelectTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(easyDriveChildSelectTarget,
+                            reinterpret_cast<lm_address_t>(&HookedEasyDriveChildSelect),
+                            &trampoline)) {
+                g_easyDriveChildSelect =
+                    reinterpret_cast<EasyDriveChildSelectFn>(trampoline);
+                LOGF("[addon] EasyDrive child-selection trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveChildSelectTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] EasyDrive child-selection trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveChildSelectTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive child-selection signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveChildSelectTarget)));
+        }
+
+        const lm_address_t easyDriveSelectedChildActivateTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveSelectedChildActivateRva);
+        if (LM_SigScan(kEasyDriveSelectedChildActivateSignature,
+                       easyDriveSelectedChildActivateTarget, 64) ==
+            easyDriveSelectedChildActivateTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(
+                    easyDriveSelectedChildActivateTarget,
+                    reinterpret_cast<lm_address_t>(&HookedEasyDriveSelectedChildActivate),
+                    &trampoline)) {
+                g_easyDriveSelectedChildActivate =
+                    reinterpret_cast<EasyDriveSelectedChildActivateFn>(trampoline);
+                LOGF("[addon] EasyDrive selected-child activation trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         easyDriveSelectedChildActivateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] EasyDrive selected-child activation trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         easyDriveSelectedChildActivateTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive selected-child activation signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     easyDriveSelectedChildActivateTarget)));
+        }
+
         // Trace HSM callback names to identify which event handles each livery selection.
         const lm_address_t carSwapEventDispatchTarget =
             static_cast<lm_address_t>(module.base + kCarSwapEventDispatchRva);
