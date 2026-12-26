@@ -6096,38 +6096,40 @@ void AppendAddonCarSwapCandidate(void* self)
     const uintptr_t row = object + 80u +
         static_cast<uintptr_t>(candidateIndex) * 160u;
 
-    // row+0x60 = EasyDrive selection key; row+0x68 = no-spot key (-1).
+    // row+0x60 is the EasyDrive selection key. Both spatial keys (+0x68/+0x6C)
+    // stay zero so the transition uses the transforms embedded in this row.
+    // The no-spot sentinel (-1) is written to the HSM context at transition start.
     // The vehicle ID remains zero until EasyDrive actually publishes this key.
     buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
-                   kAddonTestVehicleId, 0xFFFFFFFFu, 0,
+                   kAddonTestVehicleId, 0, 0,
                    transformA, transformB);
 
-    uint32_t key = 0, vehicleId = 0, noSpotKey = 0, reservedKey = 0;
+    uint32_t key = 0, vehicleId = 0, spatialKeyA = 0, spatialKeyB = 0;
     uint32_t spawnAfter = 0, transformMode = 0, state = 0;
     const bool rowReady =
         ReadU32(row + 0x60, key) &&
         ReadU32(row + 0x64, vehicleId) &&
-        ReadU32(row + 0x68, noSpotKey) &&
-        ReadU32(row + 0x6C, reservedKey) &&
+        ReadU32(row + 0x68, spatialKeyA) &&
+        ReadU32(row + 0x6C, spatialKeyB) &&
         ReadU32(row + 0x70, spawnAfter) &&
         ReadU32(row + 0x74, transformMode) &&
         ReadU32(row + 0x78, state) &&
         key == kAddonTestVehicleId && vehicleId == 0 &&
-        noSpotKey == 0xFFFFFFFFu && reservedKey == 0 &&
+        spatialKeyA == 0 && spatialKeyB == 0 &&
         spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
         state == 0;
     if (!rowReady ||
         !WriteU32Checked(object + 38480, candidateCount + 1)) {
         if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation row=%08X fields={key:%u,vehicle:%u,noSpot:%08X,reserved:%08X,spawn:%08X,transform:%08X,state:%u}",
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,spawn:%08X,transform:%08X,state:%u}",
                  hit, static_cast<uint32_t>(row), key, vehicleId,
-                 noSpotKey, reservedKey, spawnAfter, transformMode, state);
+                 spatialKeyA, spatialKeyB, spawnAfter, transformMode, state);
         return;
     }
 
     g_addonCarSwapCandidateIndex.store(candidateIndex, std::memory_order_release);
     if (hit <= 16) {
-        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X noSpotKey=-1 transforms=pending-selection",
+        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X spatialKeys={0,0} transforms=pending-selection",
              hit, static_cast<uint32_t>(object), candidateIndex,
              candidateCount, candidateCount + 1, nativeCandidateBase,
              static_cast<uint32_t>(row), kAddonTestVehicleId,
@@ -6201,8 +6203,11 @@ int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
         uint32_t selectedIndex = 0xFFFFFFFFu;
         if (ReadU32(hsmObject + 38536, selectedIndex) &&
             selectedIndex == static_cast<uint32_t>(candidateIndex)) {
+            // The selection branch temporarily copies row+0x68 (zero) here.
+            // Keep both spatial keys at zero in the candidate so phase 3 uses
+            // the embedded transforms, then set the separate HSM no-spot sentinel.
             if (WriteU32Checked(hsmObject + 38584, 0xFFFFFFFFu)) {
-                LOGF("[addon][carswap-addon-candidate] action=transition-begin index=%d hsmSpotKey=-1",
+                LOGF("[addon][carswap-addon-candidate] action=transition-begin index=%d rowSpatialKeys={0,0} hsmSpotKey=-1",
                      candidateIndex);
             }
         }
