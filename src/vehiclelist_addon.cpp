@@ -1576,6 +1576,13 @@ constexpr uintptr_t kManufacturerResourceRefreshRva = 0x0030CAA0; // sub_30BAA0
 const char kManufacturerResourceRefreshSignature[] =
     "81 EC 20 01 00 00 53 56 8B F1 C6 86 79 2E 00 00 00";
 
+// Build the Scaleform Manufacturers collection for the EasyDrive car-swap view.
+// This trace snapshots the selected descriptor before native processing and the
+// resulting 24-byte manufacturer / 56-byte model rows afterwards.
+constexpr uintptr_t kEasyDriveManufacturerListBuildRva = 0x00414EB0; // sub_814EB0
+const char kEasyDriveManufacturerListBuildSignature[] =
+    "53 56 8B F1 8B 46 18 33 DB 33 C9 89 8E C0 00 00 00 89 9E C8 00 00 00 89 86 CC 00 00 00 57 89 9E D0 00 00 00 89 9E D4 00 00 00 89 9E D8 00 00 00 8B CE 38 9E E0 00 00 00";
+
 // Trace keys passed through sub_2E64F0, which selects an auxiliary resource
 // entry for the current vehicle/menu context.
 constexpr uintptr_t kManufacturerResourceSelectRva = 0x002E74F0; // sub_2E64F0
@@ -1978,7 +1985,7 @@ std::atomic<uintptr_t> g_manufacturerProbeTargetState{0};
 std::atomic<bool> g_manufacturerProbeDirtyRearmed{false};
 // Re-arm once after the captured Solo context initializes under its
 // original key; the group/context relationship is validated before dirtying.
-constexpr bool kEnableManufacturerProbeDirtyRearm = true;
+constexpr bool kEnableManufacturerProbeDirtyRearm = false;
 
 using ManufacturerResourceSelectFn = int (__thiscall*)(void* self, uint32_t key, uint32_t mode);
 ManufacturerResourceSelectFn g_manufacturerResourceSelect = nullptr;
@@ -1987,6 +1994,10 @@ std::atomic<uint32_t> g_manufacturerResourceSelectHits{0};
 using ManufacturerResourceRefreshFn = int (__fastcall*)(void* self);
 ManufacturerResourceRefreshFn g_manufacturerResourceRefresh = nullptr;
 std::atomic<uint32_t> g_manufacturerResourceRefreshHits{0};
+
+using EasyDriveManufacturerListBuildFn = unsigned int (__thiscall*)(void* self);
+EasyDriveManufacturerListBuildFn g_easyDriveManufacturerListBuild = nullptr;
+std::atomic<uint32_t> g_easyDriveManufacturerListBuildHits{0};
 
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
@@ -4736,6 +4747,190 @@ int __fastcall HookedManufacturerResourceRefresh(void* self, void* edx)
              static_cast<unsigned>(contextFlag2),
              static_cast<unsigned>(contextFlag3), result,
              static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+
+unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* edx)
+{
+    if (!g_easyDriveManufacturerListBuild)
+        return 0;
+
+    const uint32_t hit =
+        g_easyDriveManufacturerListBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+
+    uint8_t forceOnlineMode = 0xFF;
+    const bool modeReadable = ReadU8(object + 0xE0, forceOnlineMode);
+
+    uint32_t manager32 = 0;
+    ReadU32(object + 0xDC, manager32);
+
+    uint32_t resourceManager32 = 0;
+    uint32_t descriptorObject32 = 0;
+    uint32_t descriptorOffset = 0;
+    uint32_t descriptorHeader32 = 0;
+    uint32_t itemArray32 = 0;
+    uint16_t sourceCount = 0;
+    uint32_t addonSourceCount = 0;
+    uint32_t donorSourceCount = 0;
+    uint32_t addonSourceIndex = UINT32_MAX;
+    uint32_t donorSourceIndex = UINT32_MAX;
+    uint32_t firstSourceVehicle = 0;
+    uint32_t lastSourceVehicle = 0;
+    bool sourceHeaderReadable = false;
+    bool sourceItemsReadable = false;
+
+    // In Solo mode sub_8130E0 enumerates the currently selected descriptor:
+    // manager+0x14E40 -> descriptor manager; +0x41B0 -> descriptor object;
+    // descriptorObject+0x28 -> resource header; +0x41B4 -> header offset.
+    if (modeReadable && forceOnlineMode == 0 && manager32 &&
+        static_cast<uintptr_t>(manager32) <= maxAddress - 0x14E40) {
+        const uintptr_t manager = static_cast<uintptr_t>(manager32);
+        if (ReadPointer(manager + 0x14E40,
+                        reinterpret_cast<uintptr_t&>(resourceManager32)) &&
+            static_cast<uintptr_t>(resourceManager32) <= maxAddress - 0x41B8) {
+            const uintptr_t resourceManager = static_cast<uintptr_t>(resourceManager32);
+            uintptr_t descriptorObject = 0;
+            if (ReadPointer(resourceManager + 0x41B0, descriptorObject) &&
+                ReadU32(resourceManager + 0x41B4, descriptorOffset) &&
+                descriptorObject <= maxAddress - 0x2C) {
+                uintptr_t descriptorHeader = 0;
+                if (ReadPointer(descriptorObject + 0x28, descriptorHeader) &&
+                    descriptorHeader <= maxAddress - 0x18 &&
+                    static_cast<uintptr_t>(descriptorOffset) <=
+                        maxAddress - descriptorHeader - 0x18) {
+                    const uintptr_t entryHeader =
+                        descriptorHeader + static_cast<uintptr_t>(descriptorOffset);
+                    sourceHeaderReadable =
+                        ReadU16(entryHeader + 0x14, sourceCount) &&
+                        ReadPointer(entryHeader + 0x10,
+                                    reinterpret_cast<uintptr_t&>(itemArray32));
+                    descriptorObject32 = static_cast<uint32_t>(descriptorObject);
+                    descriptorHeader32 = static_cast<uint32_t>(descriptorHeader);
+                }
+            }
+        }
+    }
+
+    if (sourceHeaderReadable && sourceCount <= 256) {
+        const uintptr_t itemArray = static_cast<uintptr_t>(itemArray32);
+        sourceItemsReadable = sourceCount == 0 ||
+            (itemArray && ReadableRange(itemArray,
+                static_cast<size_t>(sourceCount) * sizeof(uint32_t)));
+        if (sourceItemsReadable && sourceCount) {
+            for (uint32_t i = 0; i < sourceCount; ++i) {
+                uint32_t item32 = 0;
+                uint32_t vehicleId = 0;
+                if (!ReadU32(itemArray + static_cast<uintptr_t>(i) * 4, item32) ||
+                    !item32 || static_cast<uintptr_t>(item32) > maxAddress - 0x28 ||
+                    !ReadU32(static_cast<uintptr_t>(item32) + 0x24, vehicleId))
+                    continue;
+
+                if (i == 0)
+                    firstSourceVehicle = vehicleId;
+                if (i + 1 == sourceCount)
+                    lastSourceVehicle = vehicleId;
+                if (vehicleId == kAddonTestVehicleId) {
+                    ++addonSourceCount;
+                    if (addonSourceIndex == UINT32_MAX)
+                        addonSourceIndex = i;
+                }
+                if (vehicleId == kDonorVehicleId) {
+                    ++donorSourceCount;
+                    if (donorSourceIndex == UINT32_MAX)
+                        donorSourceIndex = i;
+                }
+            }
+        }
+    }
+
+    if (hit <= 64) {
+        LOGF("[addon][easy-drive-manufacturers] phase=before hit=%u self=%p modeReadable=%u forceOnlineMode=%u manager=%08X resourceManager=%08X descriptor=%08X header=%08X offset=%08X sourceReadable=%u sourceCount=%u itemArray=%08X firstVehicle=%u lastVehicle=%u addonCount=%u addonIndex=%u donorCount=%u donorIndex=%u",
+             hit, self, modeReadable ? 1u : 0u,
+             static_cast<unsigned>(forceOnlineMode), manager32,
+             resourceManager32, descriptorObject32, descriptorHeader32,
+             descriptorOffset, sourceItemsReadable ? 1u : 0u, sourceCount,
+             itemArray32, firstSourceVehicle, lastSourceVehicle,
+             addonSourceCount, addonSourceIndex, donorSourceCount,
+             donorSourceIndex);
+    }
+
+    const unsigned int result = g_easyDriveManufacturerListBuild(self);
+
+    uint16_t manufacturerCount = 0;
+    uint16_t manufacturerCapacity = 0;
+    uintptr_t manufacturerArray = 0;
+    const bool outputHeaderReadable =
+        ReadU16(object + 0xC0, manufacturerCount) &&
+        ReadU16(object + 0xC2, manufacturerCapacity) &&
+        ReadPointer(object + 0xC8, manufacturerArray);
+
+    bool outputArrayReadable = false;
+    uint32_t addonManufacturerIndex = UINT32_MAX;
+    uint32_t addonManufacturerNameString = 0;
+    uint16_t addonManufacturerModelCount = 0;
+    uint32_t addonManufacturerModels = 0;
+    uint32_t addonModelIndex = UINT32_MAX;
+    uint32_t addonCarManufacturerIndex = UINT32_MAX;
+    uint32_t addonCarManufacturerId = 0;
+
+    // Native manufacturer rows are 24 bytes; each nested model row is 56 bytes.
+    // The test vehicle ID is stored at model-row +0x28 in both native builders.
+    if (outputHeaderReadable && manufacturerCount <= 128 &&
+        (manufacturerCount == 0 ||
+         ReadableRange(manufacturerArray,
+             static_cast<size_t>(manufacturerCount) * 24))) {
+        outputArrayReadable = true;
+        for (uint32_t i = 0; i < manufacturerCount; ++i) {
+            const uintptr_t makerRow = manufacturerArray +
+                                       static_cast<uintptr_t>(i) * 24;
+            uint32_t manufacturerId = 0;
+            uint32_t nameStringId = 0;
+            uint16_t modelCount = 0;
+            uintptr_t modelArray = 0;
+            if (!ReadU32(makerRow + 0x10, manufacturerId))
+                continue;
+            if (manufacturerId == kAddonTestManufacturerId) {
+                addonManufacturerIndex = i;
+                ReadU32(makerRow + 0x14, addonManufacturerNameString);
+                ReadU16(makerRow, addonManufacturerModelCount);
+                ReadPointer(makerRow + 0x08,
+                            reinterpret_cast<uintptr_t&>(addonManufacturerModels));
+            }
+            if (!ReadU16(makerRow, modelCount) ||
+                !ReadPointer(makerRow + 0x08, modelArray) ||
+                !modelCount || modelCount > 256 ||
+                !ReadableRange(modelArray,
+                    static_cast<size_t>(modelCount) * 56))
+                continue;
+
+            for (uint32_t j = 0; j < modelCount; ++j) {
+                uint32_t modelVehicleId = 0;
+                const uintptr_t modelRow = modelArray +
+                                           static_cast<uintptr_t>(j) * 56;
+                if (ReadU32(modelRow + 0x28, modelVehicleId) &&
+                    modelVehicleId == kAddonTestVehicleId) {
+                    addonModelIndex = j;
+                    addonCarManufacturerIndex = i;
+                    addonCarManufacturerId = manufacturerId;
+                }
+            }
+        }
+    }
+
+    if (hit <= 64) {
+        LOGF("[addon][easy-drive-manufacturers] phase=after hit=%u self=%p mode=%u result=%08X outputHeaderReadable=%u outputArrayReadable=%u manufacturerCount=%u capacity=%u manufacturerArray=%08X addonManufacturerIndex=%u addonManufacturerNameString=%u addonManufacturerModels=%08X addonManufacturerModelCount=%u addonCarManufacturerIndex=%u addonCarManufacturerId=%08X addonModelIndex=%u",
+             hit, self, static_cast<unsigned>(forceOnlineMode), result,
+             outputHeaderReadable ? 1u : 0u, outputArrayReadable ? 1u : 0u,
+             manufacturerCount, manufacturerCapacity,
+             static_cast<uint32_t>(manufacturerArray), addonManufacturerIndex,
+             addonManufacturerNameString,
+             addonManufacturerModels, addonManufacturerModelCount,
+             addonCarManufacturerIndex, addonCarManufacturerId,
+             addonModelIndex);
     }
     return result;
 }
@@ -11131,6 +11326,37 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] Manufacturer resource-select lightweight signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
+        }
+
+
+        const lm_address_t coreEasyDriveManufacturerListBuildTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveManufacturerListBuildRva);
+        if (LM_SigScan(kEasyDriveManufacturerListBuildSignature,
+                       coreEasyDriveManufacturerListBuildTarget, 64) ==
+            coreEasyDriveManufacturerListBuildTarget) {
+            lm_address_t coreEasyDriveManufacturerListBuildTrampoline = 0;
+            if (LM_HookCode(
+                    coreEasyDriveManufacturerListBuildTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedEasyDriveManufacturerListBuild),
+                    &coreEasyDriveManufacturerListBuildTrampoline)) {
+                g_easyDriveManufacturerListBuild =
+                    reinterpret_cast<EasyDriveManufacturerListBuildFn>(
+                        coreEasyDriveManufacturerListBuildTrampoline);
+                LOGF("[addon] EasyDrive Manufacturers collection passive trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveManufacturerListBuildTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveManufacturerListBuildTrampoline)));
+            } else {
+                LOGF("[addon] EasyDrive Manufacturers collection passive trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveManufacturerListBuildTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive Manufacturers collection signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreEasyDriveManufacturerListBuildTarget)));
         }
 
         const lm_address_t coreManufacturerCatalogBuildTarget =
