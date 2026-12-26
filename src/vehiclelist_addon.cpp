@@ -5820,7 +5820,13 @@ void* __fastcall HookedCarSwapJackspotLookup(void* self, void* edx, int key)
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     void* result = g_carSwapJackspotLookup
         ? g_carSwapJackspotLookup(self, key) : nullptr;
-    if (key == 0 || key == -1) {
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // Return address immediately after the sub_6FA850 call that feeds
+    // UsedSpotBefore in sub_761D70 (IDA call at 0x762234).
+    const bool usedSpotBeforeLookup =
+        imageBase && caller == imageBase + 0x00362239u;
+    if (key == 0 || key == -1 || usedSpotBeforeLookup) {
         const uint32_t hit =
             g_carSwapJackspotLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (hit <= 128) {
