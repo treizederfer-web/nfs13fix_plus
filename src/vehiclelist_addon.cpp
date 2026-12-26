@@ -5750,10 +5750,29 @@ char __fastcall HookedCarSwapEventDispatch(
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     char safeName[80]{};
     CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
-    const char result = g_carSwapEventDispatch
-        ? g_carSwapEventDispatch(self, eventName, payload) : 0;
     const uint32_t hit =
         g_carSwapEventDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
+
+    // EasyDrive has already published the ADDON vehicle ID through sub_73B7D0.
+    // The native OnJumpToJackspot handler then calls sub_6FA850 and blindly
+    // dereferences the missing Jack Spot record. For this one no-spot target,
+    // consume that event and let the CarSwap HSM process the published key.
+    uint32_t targetKey = 0, targetKeyMirror = 0;
+    ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
+    if (std::strcmp(safeName, "OnJumpToJackspot") == 0 &&
+        (targetKey == kAddonTestVehicleId ||
+         targetKeyMirror == kAddonTestVehicleId)) {
+        if (hit <= 512) {
+            LOGF("[addon][carswap-event-dispatch] action=BLOCK_NO_SPOT hit=%u self=%08X event=%s target={%08X,%08X} payload=%08X caller=%08X",
+                 hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+                 safeName, targetKey, targetKeyMirror,
+                 static_cast<uint32_t>(payload), static_cast<uint32_t>(caller));
+        }
+        return 1;
+    }
+
+    const char result = g_carSwapEventDispatch
+        ? g_carSwapEventDispatch(self, eventName, payload) : 0;
     if (hit <= 512) {
         LOGF("[addon][carswap-event-dispatch] hit=%u self=%08X event=%s eventPtr=%08X payload=%08X result=%u caller=%08X",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
