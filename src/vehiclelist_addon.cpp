@@ -1632,6 +1632,14 @@ const char kCarSwapCandidateEligibilitySignature[] = "51 A1 ? ? ? ? 53 56 8B F1 
 constexpr uintptr_t kCarSwapCandidateBuildRva = 0x0033B440; // IDA sub_73B440
 const char kCarSwapCandidateBuildSignature[] =
     "56 8B F1 E8 ? ? ? ? 8B 44 24 08 8B 4C 24 0C 8B 54 24 10 89 46 64 8B 44 24 14 89 4E 70";
+// Observe how CarSwap resolves the key used by UsedSpotBefore (including the
+// native -1 no-spot sentinel) and how candidate rows advance through sub_75D290.
+constexpr uintptr_t kCarSwapJackspotLookupRva = 0x002FA850; // IDA sub_6FA850
+const char kCarSwapJackspotLookupSignature[] =
+    "83 EC 08 53 55 8B 6C 24 ? 56 57 8B F9 0F B7 47";
+constexpr uintptr_t kCarSwapCandidateUpdateRva = 0x0035D290; // IDA sub_75D290
+const char kCarSwapCandidateUpdateSignature[] =
+    "55 8B EC 83 E4 F0 81 EC 94 00 00 00 53 8B D9 8B 43 ? 56";
 constexpr uintptr_t kCarSwapIsJackspotFoundRva = 0x0033B810; // IDA sub_73B810
 const char kCarSwapIsJackspotFoundSignature[] =
     "56 8B F1 8B 46 ? 8B 48 ? 8B 51 ? 8B 8A ? ? ? ? 57 8B 7C 24";
@@ -2109,6 +2117,12 @@ std::atomic<uint32_t> g_carSwapIsJackspotFoundLoggedKeys[32]{};
 using CarSwapJackspotDataLookupFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataLookupFn g_carSwapJackspotDataLookup = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotDataLookupHits{0};
+using CarSwapJackspotLookupFn = void* (__thiscall*)(void* self, int key);
+CarSwapJackspotLookupFn g_carSwapJackspotLookup = nullptr;
+std::atomic<uint32_t> g_carSwapJackspotLookupHits{0};
+using CarSwapCandidateUpdateFn = char (__thiscall*)(void* self, void* gameState);
+CarSwapCandidateUpdateFn g_carSwapCandidateUpdate = nullptr;
+std::atomic<uint32_t> g_carSwapCandidateUpdateHits{0};
 using EasyDriveModelStateInitFn = char (__thiscall*)(void* self, int vehicleId);
 EasyDriveModelStateInitFn g_easyDriveModelStateInit = nullptr;
 std::atomic<uint32_t> g_easyDriveModelStateInitHits{0};
@@ -5794,6 +5808,67 @@ int __fastcall HookedCarSwapCandidateBuild(
              a2, a3, a4, a5, a6, keyA, vehicleId, keyB, field6C, field70,
              transform[0], transform[1], transform[2], transform[3],
              transform[4], transform[5], transform[6], transform[7], result);
+    }
+    return result;
+}
+
+// Observe the Jackspots manager map lookup without changing its result. The
+// -1 key is deliberately included because the native zero-spatial candidate
+// path leaves the state-machine lookup key at this sentinel.
+void* __fastcall HookedCarSwapJackspotLookup(void* self, void* edx, int key)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    void* result = g_carSwapJackspotLookup
+        ? g_carSwapJackspotLookup(self, key) : nullptr;
+    if (key == 0 || key == -1) {
+        const uint32_t hit =
+            g_carSwapJackspotLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 128) {
+            uint32_t recordField18 = 0, recordField28 = 0;
+            const uintptr_t record = reinterpret_cast<uintptr_t>(result);
+            if (record) {
+                ReadU32(record + 0x18, recordField18);
+                ReadU32(record + 0x28, recordField28);
+            }
+            LOGF("[addon][carswap-jackspot-map] hit=%u manager=%08X key=%08X result=%08X record={field18:%08X,field28:%08X} caller=%08X",
+                 hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+                 static_cast<uint32_t>(key), static_cast<uint32_t>(record),
+                 recordField18, recordField28, static_cast<uint32_t>(caller));
+        }
+    }
+    return result;
+}
+
+// Trace candidate update only for zero-spatial rows, which includes the
+// native nearby-car candidate and the future ADDON SWAP CAR candidate.
+char __fastcall HookedCarSwapCandidateUpdate(void* self, void* edx, void* gameState)
+{
+    const uintptr_t row = reinterpret_cast<uintptr_t>(self);
+    uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, field70 = 0;
+    uint32_t state74Before = 0, state78Before = 0;
+    ReadU32(row + 0x60, keyA);
+    ReadU32(row + 0x64, vehicleId);
+    ReadU32(row + 0x68, keyB);
+    ReadU32(row + 0x6C, field6C);
+    ReadU32(row + 0x70, field70);
+    ReadU32(row + 0x74, state74Before);
+    ReadU32(row + 0x78, state78Before);
+    const char result = g_carSwapCandidateUpdate
+        ? g_carSwapCandidateUpdate(self, gameState) : 0;
+    if (vehicleId && keyB == 0) {
+        const uint32_t hit =
+            g_carSwapCandidateUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 64) {
+            uint32_t state74After = 0, state78After = 0;
+            ReadU32(row + 0x74, state74After);
+            ReadU32(row + 0x78, state78After);
+            LOGF("[addon][carswap-candidate-update] hit=%u row=%08X gameState=%08X keys={%08X,%08X,%08X} vehicle=%u fields={6C:%08X,70:%08X} state={74:%08X->%08X,78:%08X->%08X} result=%u",
+                 hit, static_cast<uint32_t>(row),
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gameState)),
+                 keyA, keyB, field6C, vehicleId, field6C, field70,
+                 state74Before, state74After, state78Before, state78After,
+                 static_cast<unsigned>(static_cast<uint8_t>(result)));
+        }
     }
     return result;
 }
@@ -13049,6 +13124,52 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] CarSwap candidate-row build signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)));
+        }
+
+        const lm_address_t carSwapJackspotLookupTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapJackspotLookupRva);
+        if (LM_SigScan(kCarSwapJackspotLookupSignature,
+                       carSwapJackspotLookupTarget, 64) ==
+            carSwapJackspotLookupTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapJackspotLookupTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapJackspotLookup),
+                            &trampoline)) {
+                g_carSwapJackspotLookup =
+                    reinterpret_cast<CarSwapJackspotLookupFn>(trampoline);
+                LOGF("[addon] CarSwap Jackspots-map trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap Jackspots-map trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap Jackspots-map signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)));
+        }
+
+        const lm_address_t carSwapCandidateUpdateTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapCandidateUpdateRva);
+        if (LM_SigScan(kCarSwapCandidateUpdateSignature,
+                       carSwapCandidateUpdateTarget, 64) ==
+            carSwapCandidateUpdateTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapCandidateUpdateTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateUpdate),
+                            &trampoline)) {
+                g_carSwapCandidateUpdate =
+                    reinterpret_cast<CarSwapCandidateUpdateFn>(trampoline);
+                LOGF("[addon] CarSwap zero-spatial candidate-update trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap candidate-update trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap candidate-update signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)));
         }
 
         const lm_address_t carSwapIsJackspotFoundTarget =
