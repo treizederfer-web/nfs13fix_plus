@@ -1587,14 +1587,14 @@ const char kEasyDriveManufacturerListBuildSignature[] =
 // +0x14E40. sub_6FC970 requests resource key 0x0E92CB/type 17 and writes the
 // returned descriptor pair to +0x41B0/+0x41B4. This probe compares its live
 // object with the descriptor manager later consumed by the Solo EasyDrive builder.
+constexpr uintptr_t kVehicleDescriptorCatalogLoadRva = 0x002FC970; // sub_6FC970
+const char kVehicleDescriptorCatalogLoadSignature[] =
+    "83 EC 28 55 8B E9 8B 85 B8 41 00 00 56 57 89 6C 24 10 83 F8 03";
+
 // Trace the Solo descriptor-to-EasyDrive boundary after native population.
 constexpr uintptr_t kEasyDriveSoloPopulateRva = 0x004130E0; // IDA sub_8130E0
 const char kEasyDriveSoloPopulateSignature[] =
     "83 EC 3C 55 56 8B E9 57 8B BD DC 00 00 00 81 C7 70 ED 02 00";
-
-
-const char kVehicleDescriptorCatalogLoadSignature[] =
-    "83 EC 28 55 8B E9 8B 85 B8 41 00 00 56 57 89 6C 24 10 83 F8 03";
 
 // Trace keys passed through sub_2E64F0, which selects an auxiliary resource
 // entry for the current vehicle/menu context.
