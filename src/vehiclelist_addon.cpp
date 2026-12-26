@@ -1424,11 +1424,10 @@ constexpr uintptr_t kVehicleFilterIsVehicleAvailableRva = 0x0028CC30;
 const char kVehicleFilterIsVehicleAvailableSignature[] =
     "51 57 8B F9 80 7F 2C 00 74 16 8B 44 24 10 8B 4C 24 0C 50 51 8B CF E8 55 C3 FF FF 5F 59 C2 08 00 8B 47 04 8B 57 0C 53 56 8D 1C D0 C6 44 24 0C 00 8B 4C 24 0C 51 8D 54 24 18 52 53 50 E8 CF D5 00 00";
 
-// Wrapper used by catalogue builders before VehicleFilter_IsVehicleAvailable.
-// Capture its caller so addon-test checks can be attributed to their actual builder.
-constexpr uintptr_t kVehicleAvailabilityWrapperRva = 0x0028F190; // sub_28E190
-const char kVehicleAvailabilityWrapperSignature[] =
-    "33 C0 50 8B 44 24 08 50 E8 ?? ?? ?? ?? C2 04 00";
+// Shared EasyDrive/CarSwap availability predicate (IDA sub_68F190).
+// This is a five-byte near-jump thunk; callers consume its AL result as bool.
+constexpr uintptr_t kVehicleAvailabilityPredicateRva = 0x0028F190;
+const char kVehicleAvailabilityPredicateSignature[] = "E9 ? ? ? ?";
 
 // Solo Change Car candidate-list diagnostics (IDA function addresses + .text RVA 0x1000).
 // sub_301710 rebuilds the vehicle marker list used by the Solo candidate state.
@@ -1952,9 +1951,10 @@ VehicleFilterIsAvailableFn g_vehicleFilterIsAvailable = nullptr;
 std::atomic<uint32_t> g_testVehicleAvailableHits{0};
 std::atomic<uint32_t> g_changeCarAvailableHits{0};
 
-using VehicleAvailabilityWrapperFn = int (__stdcall*)(uint32_t vehicleId);
-VehicleAvailabilityWrapperFn g_vehicleAvailabilityWrapper = nullptr;
-std::atomic<uint32_t> g_vehicleAvailabilityWrapperHits{0};
+using VehicleAvailabilityPredicateFn =
+    uint8_t (__thiscall*)(void* self, uint32_t vehicleId);
+VehicleAvailabilityPredicateFn g_vehicleAvailabilityPredicate = nullptr;
+std::atomic<uint32_t> g_addonAvailabilityPredicateHits{0};
 
 using SoloManufacturerVehicleMarkerBuildFn = char* (__fastcall*)(void* self);
 SoloManufacturerVehicleMarkerBuildFn g_soloManufacturerVehicleMarkerBuild = nullptr;
@@ -3812,24 +3812,28 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
     return result;
 }
 
-int __stdcall HookedVehicleAvailabilityWrapper(uint32_t vehicleId)
+uint8_t __fastcall HookedVehicleAvailabilityPredicate(
+    void* self, void* edx, uint32_t vehicleId)
 {
-    if (!g_vehicleAvailabilityWrapper)
-        return 0;
-
-    const uintptr_t caller =
-        reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const int result = g_vehicleAvailabilityWrapper(vehicleId);
-
-    if (vehicleId == kAddonTestVehicleId) {
+    if (vehicleId == kAddonTestVehicleId &&
+        g_addonTestRowReady.load(std::memory_order_acquire)) {
         const uint32_t hit =
-            g_vehicleAvailabilityWrapperHits.fetch_add(1, std::memory_order_relaxed) + 1;
+            g_addonAvailabilityPredicateHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (hit <= 128) {
-            LOGF("[addon][vehicle-availability-wrapper] hit=%u requested=%u result=%d caller=%08X",
-                 hit, vehicleId, result, static_cast<uint32_t>(caller));
+            LOGF("[addon][vehicle-availability] action=allow-addon hit=%u vehicle=%u caller=%08X",
+                 hit, vehicleId,
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
         }
+
+        // ADDON vehicles are not in the stock ownership/unlock catalogue.
+        // The ready flag is set only after the ADDON VehicleList entry,
+        // manufacturer record and resource pair have been validated/installed.
+        return 1;
     }
-    return result;
+
+    return g_vehicleAvailabilityPredicate
+        ? g_vehicleAvailabilityPredicate(self, vehicleId)
+        : 0;
 }
 
 // IDs of interest for the Solo candidate path: the custom vehicle and its maker.
@@ -12538,30 +12542,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)));
         }
 
-        const lm_address_t coreVehicleAvailabilityWrapperTarget =
-            static_cast<lm_address_t>(module.base + kVehicleAvailabilityWrapperRva);
-        if (LM_SigScan(kVehicleAvailabilityWrapperSignature,
-                       coreVehicleAvailabilityWrapperTarget, 64) ==
-            coreVehicleAvailabilityWrapperTarget) {
-            lm_address_t coreVehicleAvailabilityWrapperTrampoline = 0;
-            if (LM_HookCode(coreVehicleAvailabilityWrapperTarget,
-                            reinterpret_cast<lm_address_t>(&HookedVehicleAvailabilityWrapper),
-                            &coreVehicleAvailabilityWrapperTrampoline)) {
-                g_vehicleAvailabilityWrapper =
-                    reinterpret_cast<VehicleAvailabilityWrapperFn>(
-                        coreVehicleAvailabilityWrapperTrampoline);
-                LOGF("[addon] Vehicle availability-wrapper lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTrampoline)));
-            } else {
-                LOGF("[addon] Vehicle availability-wrapper lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
-            }
-        } else {
-            LOGF("[addon] Vehicle availability-wrapper lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleAvailabilityWrapperTarget)));
-        }
-
         // Keep the actual EasyDrive Change Car path observable without enabling
         // the broad diagnostic mode. These hooks are read-only and bounded.
         const lm_address_t changeCarActionTarget =
@@ -14317,27 +14297,33 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleFilterAvailableTarget)));
     }
 
-    const lm_address_t vehicleAvailabilityWrapperTarget =
-        static_cast<lm_address_t>(module.base + kVehicleAvailabilityWrapperRva);
-    if (LM_SigScan(kVehicleAvailabilityWrapperSignature,
-                   vehicleAvailabilityWrapperTarget, 64) ==
-        vehicleAvailabilityWrapperTarget) {
-        lm_address_t vehicleAvailabilityWrapperTrampoline = 0;
-        if (LM_HookCode(vehicleAvailabilityWrapperTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleAvailabilityWrapper),
-                        &vehicleAvailabilityWrapperTrampoline)) {
-            g_vehicleAvailabilityWrapper =
-                reinterpret_cast<VehicleAvailabilityWrapperFn>(vehicleAvailabilityWrapperTrampoline);
-            LOGF("[addon] Vehicle availability-wrapper hook installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTrampoline)));
+    const lm_address_t vehicleAvailabilityPredicateTarget =
+        static_cast<lm_address_t>(module.base + kVehicleAvailabilityPredicateRva);
+    if (LM_SigScan(kVehicleAvailabilityPredicateSignature,
+                   vehicleAvailabilityPredicateTarget, 5) ==
+        vehicleAvailabilityPredicateTarget) {
+        lm_address_t vehicleAvailabilityPredicateTrampoline = 0;
+        if (LM_HookCode(
+                vehicleAvailabilityPredicateTarget,
+                reinterpret_cast<lm_address_t>(&HookedVehicleAvailabilityPredicate),
+                &vehicleAvailabilityPredicateTrampoline)) {
+            g_vehicleAvailabilityPredicate =
+                reinterpret_cast<VehicleAvailabilityPredicateFn>(
+                    vehicleAvailabilityPredicateTrampoline);
+            LOGF("[addon] EasyDrive/CarSwap ADDON availability predicate hook installed target=%p trampoline=%p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleAvailabilityPredicateTarget)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleAvailabilityPredicateTrampoline)));
         } else {
-            LOGF("[addon] Vehicle availability-wrapper hook installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
+            LOGF("[addon] EasyDrive/CarSwap ADDON availability predicate hook installation failed at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleAvailabilityPredicateTarget)));
         }
     } else {
-        LOGF("[addon] Vehicle availability-wrapper signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleAvailabilityWrapperTarget)));
+        LOGF("[addon] EasyDrive/CarSwap ADDON availability predicate signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(
+                 vehicleAvailabilityPredicateTarget)));
     }
 
     const lm_address_t changeCarActionTarget =
