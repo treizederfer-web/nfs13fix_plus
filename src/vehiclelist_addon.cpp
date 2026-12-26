@@ -5764,7 +5764,9 @@ static void CopyCarSwapEventName(const char* source, char* destination, size_t c
 
 void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror);
 
-// Observe the EasyDrive click/event path separately from the CarSwap HSM.
+// Observe EasyDrive's event dispatcher separately from the CarSwap HSM.
+// The ADDON no-spot action is handled after sub_803BF0 selects its child;
+// at this dispatcher entry, self+0xD8 still points to the previous selection (often null).
 char __fastcall HookedEasyDriveEventDispatch(
     void* self, void* edx, const char* eventName, int payload)
 {
@@ -5773,69 +5775,6 @@ char __fastcall HookedEasyDriveEventDispatch(
     CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
     const uint32_t hit =
         g_easyDriveEventDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
-
-    // SWAP CAR is represented by our synthetic child tuple {vehicleId, -1, label}.
-    // EasyDrive currently routes its SelectLocation0 event to sub_807720, which
-    // opens the native JUMP TO CAR / SET DESTINATION submenu. For this exact
-    // ADDON no-spot tuple, route to the native selected-child activation callback
-    // (sub_803C60) instead. That callback publishes child[0] through sub_73B7D0,
-    // allowing the existing CarSwap candidate/HSM path to perform the actual swap.
-    if (std::strcmp(safeName, "SelectLocation0") == 0) {
-        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-        uint32_t modelRow = 0, selectedChild = 0, selectedVehicleId = 0;
-        uint32_t childSelection = 0, childSpatialKey = 0, childLabel = 0;
-        const bool modelPointerReadable =
-            ReadU32(object + 0xD4, modelRow) &&
-            modelRow &&
-            ReadableRange(static_cast<uintptr_t>(modelRow), 56);
-        const bool modelIdReadable = modelPointerReadable &&
-            ReadU32(static_cast<uintptr_t>(modelRow) + 0x28, selectedVehicleId);
-        const bool childPointerReadable =
-            ReadU32(object + 0xD8, selectedChild) &&
-            selectedChild &&
-            ReadableRange(static_cast<uintptr_t>(selectedChild), 12);
-        const bool childTupleReadable = childPointerReadable &&
-            ReadU32(static_cast<uintptr_t>(selectedChild) + 0x00, childSelection) &&
-            ReadU32(static_cast<uintptr_t>(selectedChild) + 0x04, childSpatialKey) &&
-            ReadU32(static_cast<uintptr_t>(selectedChild) + 0x08, childLabel);
-        const bool isAddonNoSpotChild =
-            childTupleReadable &&
-            childSelection == kAddonTestVehicleId &&
-            childSpatialKey == 0xFFFFFFFFu &&
-            childLabel == kAddonSwapCarStringId;
-
-        if (hit <= 128) {
-            LOGF("[addon][easy-drive-direct-swap-check] hit=%u self=%08X activateHook=%08X model={ptr:%08X,ptrReadable:%u,idReadable:%u,id:%u} child={ptr:%08X,ptrReadable:%u,tupleReadable:%u,values:{%08X,%08X,%08X}} addonChildMatch=%u caller=%08X",
-                 hit, static_cast<uint32_t>(object),
-                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
-                     g_easyDriveSelectedChildActivate)),
-                 modelRow, modelPointerReadable ? 1u : 0u,
-                 modelIdReadable ? 1u : 0u, selectedVehicleId,
-                 selectedChild, childPointerReadable ? 1u : 0u,
-                 childTupleReadable ? 1u : 0u, childSelection,
-                 childSpatialKey, childLabel, isAddonNoSpotChild ? 1u : 0u,
-                 static_cast<uint32_t>(caller));
-        }
-
-        // Match only the complete synthetic child tuple. The model pointer is
-        // diagnostic context, not a prerequisite: native EasyDrive can refresh
-        // its selected model row independently while retaining the child tuple.
-        if (isAddonNoSpotChild && g_easyDriveSelectedChildActivate) {
-            uint32_t targetBefore = 0, mirrorBefore = 0;
-            ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
-            g_easyDriveSelectedChildActivate(self);
-            uint32_t targetAfter = 0, mirrorAfter = 0;
-            ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-            if (hit <= 128) {
-                LOGF("[addon][easy-drive-direct-swap] action=ACTIVATE_ADDON_CHILD hit=%u self=%08X model={%08X,id:%u} child=%08X tuple={%08X,%08X,%08X} target={%08X,%08X}->{%08X,%08X} caller=%08X",
-                     hit, static_cast<uint32_t>(object), modelRow,
-                     selectedVehicleId, selectedChild, childSelection,
-                     childSpatialKey, childLabel, targetBefore, mirrorBefore,
-                     targetAfter, mirrorAfter, static_cast<uint32_t>(caller));
-            }
-            return 1;
-        }
-    }
 
     const char result = g_easyDriveEventDispatch
         ? g_easyDriveEventDispatch(self, eventName, payload) : 0;
@@ -5859,26 +5798,73 @@ int __fastcall HookedEasyDriveChildSelect(
     uint32_t modelBefore = 0, childBefore = 0;
     ReadU32(object + 0xD4, modelBefore);
     ReadU32(object + 0xD8, childBefore);
+
+    // sub_803BF0 must run first: it resolves the requested child and writes the
+    // selected 12-byte child pointer to self+0xD8. Only after that is it safe to
+    // match/activate our synthetic ADDON child.
     const int result = g_easyDriveChildSelect
         ? g_easyDriveChildSelect(self, selectionName) : 0;
-    uint32_t modelAfter = 0, childAfter = 0;
+
+    uint32_t modelAfter = 0, childAfter = 0, selectedVehicleId = 0;
     ReadU32(object + 0xD4, modelAfter);
     ReadU32(object + 0xD8, childAfter);
+    const bool modelPointerReadable =
+        modelAfter && ReadableRange(static_cast<uintptr_t>(modelAfter), 56);
+    const bool modelIdReadable = modelPointerReadable &&
+        ReadU32(static_cast<uintptr_t>(modelAfter) + 0x28, selectedVehicleId);
     uint32_t childWords[3]{};
-    if (childAfter)
-        for (uint32_t i = 0; i < 3; ++i)
-            ReadU32(static_cast<uintptr_t>(childAfter) + i * 4, childWords[i]);
+    const bool childPointerReadable =
+        childAfter && ReadableRange(static_cast<uintptr_t>(childAfter), 12);
+    const bool childTupleReadable = childPointerReadable &&
+        ReadU32(static_cast<uintptr_t>(childAfter) + 0x00, childWords[0]) &&
+        ReadU32(static_cast<uintptr_t>(childAfter) + 0x04, childWords[1]) &&
+        ReadU32(static_cast<uintptr_t>(childAfter) + 0x08, childWords[2]);
+    const bool isAddonNoSpotChild =
+        modelIdReadable &&
+        selectedVehicleId == kAddonTestVehicleId &&
+        childTupleReadable &&
+        childWords[0] == kAddonTestVehicleId &&
+        childWords[1] == 0xFFFFFFFFu &&
+        childWords[2] == kAddonSwapCarStringId;
+
     const uint32_t hit =
         g_easyDriveChildSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit <= 128) {
-        LOGF("[addon][easy-drive-child-select] hit=%u self=%08X input=%s inputPtr=%08X model={%08X->%08X} child={%08X->%08X} childWords={%08X,%08X,%08X} result=%08X caller=%08X",
+        LOGF("[addon][easy-drive-child-select] hit=%u self=%08X input=%s inputPtr=%08X model={%08X->%08X,idReadable:%u,id:%u} child={%08X->%08X,ptrReadable:%u,tupleReadable:%u,words:{%08X,%08X,%08X}} addonChildMatch=%u result=%08X caller=%08X",
              hit, static_cast<uint32_t>(object), safeSelection,
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(selectionName)),
-             modelBefore, modelAfter, childBefore, childAfter,
+             modelBefore, modelAfter, modelIdReadable ? 1u : 0u,
+             selectedVehicleId, childBefore, childAfter,
+             childPointerReadable ? 1u : 0u, childTupleReadable ? 1u : 0u,
              childWords[0], childWords[1], childWords[2],
+             isAddonNoSpotChild ? 1u : 0u,
              static_cast<uint32_t>(result),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
     }
+
+    if (isAddonNoSpotChild) {
+        uint32_t targetBefore = 0, mirrorBefore = 0;
+        ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
+        const bool activationAvailable = g_easyDriveSelectedChildActivate != nullptr;
+        if (activationAvailable) {
+            // Call the original sub_803C60 trampoline once, after sub_803BF0
+            // has populated self+0xD8. Its own native state/player guards remain
+            // authoritative; do not bypass or force them.
+            g_easyDriveSelectedChildActivate(self);
+        }
+        uint32_t targetAfter = 0, mirrorAfter = 0;
+        ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
+        if (hit <= 128) {
+            LOGF("[addon][easy-drive-direct-swap] stage=POST_CHILD_SELECT action=%s self=%08X model=%08X vehicle=%u child=%08X tuple={%08X,%08X,%08X} activationAvailable=%u target={%08X,%08X}->{%08X,%08X} selectResult=%08X",
+                 activationAvailable ? "ACTIVATE_ADDON_CHILD" : "ACTIVATION_HOOK_MISSING",
+                 static_cast<uint32_t>(object), modelAfter, selectedVehicleId,
+                 childAfter, childWords[0], childWords[1], childWords[2],
+                 activationAvailable ? 1u : 0u,
+                 targetBefore, mirrorBefore, targetAfter, mirrorAfter,
+                 static_cast<uint32_t>(result));
+        }
+    }
+
     return result;
 }
 
