@@ -6073,14 +6073,11 @@ void AppendAddonCarSwapCandidate(void* self)
         return;
     }
 
+    // The row is dormant until EasyDrive publishes this selection key.
+    // ArmAddonCarSwapCandidate captures the then-current player transforms
+    // immediately before it writes the ADDON Vehicle ID into +0x64.
     alignas(16) uint32_t transformA[4]{};
     alignas(16) uint32_t transformB[4]{};
-    if (!CaptureAddonPlayerTransforms(object, transformA, transformB)) {
-        if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=player-transform",
-                 hit);
-        return;
-    }
 
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -6130,7 +6127,7 @@ void AppendAddonCarSwapCandidate(void* self)
 
     g_addonCarSwapCandidateIndex.store(candidateIndex, std::memory_order_release);
     if (hit <= 16) {
-        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X noSpotKey=-1 transforms=player",
+        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X noSpotKey=-1 transforms=pending-selection",
              hit, static_cast<uint32_t>(object), candidateIndex,
              candidateCount, candidateCount + 1, nativeCandidateBase,
              static_cast<uint32_t>(row), kAddonTestVehicleId,
