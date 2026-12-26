@@ -2274,6 +2274,7 @@ std::atomic<uint32_t> g_carSwapAlternateTargetHits{0};
 using CarSwapStateMachineTickFn = int (__thiscall*)(void* self);
 CarSwapStateMachineTickFn g_carSwapStateMachineTick = nullptr;
 std::atomic<uint32_t> g_carSwapStateMachineTickHits{0};
+std::atomic<uint32_t> g_carSwapStateMachineTickAddonTraceHits{0};
 using CarSwapJackspotDataTickFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataTickFn g_carSwapJackspotDataTick = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotDataTickHits{0};
@@ -6327,28 +6328,64 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
             ReadU32(row + 0x78, out.selectedAux);
         }
     };
-    Snapshot before{}, after{};
-    readSnapshot(before);
-    uint32_t targetBefore = 0, mirrorBefore = 0;
-    ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
-    const int result = g_carSwapStateMachineTick
-        ? g_carSwapStateMachineTick(self) : 0;
-    readSnapshot(after);
-    uint32_t targetAfter = 0, mirrorAfter = 0;
-    ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
+
     const uint32_t hit =
         g_carSwapStateMachineTickHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint32_t targetBefore = 0, mirrorBefore = 0;
+    ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
+    const bool addonBefore =
+        IsAddonVehicleId(targetBefore) || IsAddonVehicleId(mirrorBefore);
+
+    Snapshot before{};
+    uint32_t addonHit = 0;
+    if (addonBefore) {
+        addonHit = g_carSwapStateMachineTickAddonTraceHits.fetch_add(
+                       1, std::memory_order_relaxed) + 1;
+        readSnapshot(before);
+        // Emit the pre-call state for a bounded number of ADDON ticks. If the
+        // native HSM crashes inside this call, this is the last surviving state.
+        if (addonHit <= 256) {
+            LOGF("[addon][carswap-hsm-tick] phase=before hit=%u addonHit=%u self=%08X caller=%08X phase=%u active=%u candidates=%u slot=%d selected={key:%08X,vehicle:%u,keyB:%08X,word70:%08X,state:%u,aux:%u} target={%08X,%08X}",
+                 hit, addonHit, static_cast<uint32_t>(object),
+                 static_cast<uint32_t>(caller), before.phase,
+                 static_cast<unsigned>(before.active), before.candidateCount,
+                 static_cast<int32_t>(before.selectedSlot),
+                 before.selectedKeyA, before.selectedVehicleId,
+                 before.selectedKeyB, before.selectedWord70,
+                 before.selectedState, before.selectedAux,
+                 targetBefore, mirrorBefore);
+        }
+    }
+
+    const int result = g_carSwapStateMachineTick
+        ? g_carSwapStateMachineTick(self) : 0;
+
+    uint32_t targetAfter = 0, mirrorAfter = 0;
+    ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
+    const bool addonAfter =
+        IsAddonVehicleId(targetAfter) || IsAddonVehicleId(mirrorAfter);
+    if (!addonBefore && !addonAfter)
+        return result;
+
+    Snapshot after{};
+    readSnapshot(after);
+    if (!addonBefore) {
+        addonHit = g_carSwapStateMachineTickAddonTraceHits.fetch_add(
+                       1, std::memory_order_relaxed) + 1;
+    }
+
     const bool changed =
         before.phase != after.phase || before.active != after.active ||
         before.candidateCount != after.candidateCount ||
         before.selectedSlot != after.selectedSlot ||
+        before.selectedKeyA != after.selectedKeyA ||
+        before.selectedVehicleId != after.selectedVehicleId ||
+        before.selectedKeyB != after.selectedKeyB ||
+        before.selectedWord70 != after.selectedWord70 ||
+        before.selectedState != after.selectedState ||
+        before.selectedAux != after.selectedAux ||
         targetBefore != targetAfter || mirrorBefore != mirrorAfter;
-    const bool addonTargetActive =
-        targetBefore == kAddonTestVehicleId ||
-        targetAfter == kAddonTestVehicleId ||
-        mirrorBefore == kAddonTestVehicleId ||
-        mirrorAfter == kAddonTestVehicleId;
-    if (hit <= 12 || changed || (addonTargetActive && hit <= 64)) {
+    if (addonHit <= 256 || changed) {
         uint32_t nativeCandidateBase = 0, activeSpotIndex = 0;
         uint32_t selectedSpatialKey = 0, selectedSecondaryKey = 0;
         uint32_t selectedAuxA = 0, selectedAuxB = 0;
@@ -6359,31 +6396,10 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         ReadU32(object + 0x96B8, selectedSpatialKey);
         ReadU32(object + 0x96BC, selectedSecondaryKey);
 
-        uint32_t selectedTransform[8]{};
-        const int32_t selectedIndex = static_cast<int32_t>(after.selectedSlot);
-        if (selectedIndex >= 0 && after.candidateCount <= 240 &&
-            static_cast<uint32_t>(selectedIndex) < after.candidateCount) {
-            const uintptr_t row = object + 0x50u +
-                static_cast<uintptr_t>(selectedIndex) * 160u;
-            for (uint32_t i = 0; i < 8; ++i)
-                ReadU32(row + 0x40u + i * 4u, selectedTransform[i]);
-        }
-
-        uint32_t row183[3]{}, row184[3]{};
-        if (after.candidateCount <= 240) {
-            const uintptr_t row183Address = object + 0x50u + 183u * 160u;
-            const uintptr_t row184Address = object + 0x50u + 184u * 160u;
-            ReadU32(row183Address + 0x60, row183[0]);
-            ReadU32(row183Address + 0x64, row183[1]);
-            ReadU32(row183Address + 0x68, row183[2]);
-            ReadU32(row184Address + 0x60, row184[0]);
-            ReadU32(row184Address + 0x64, row184[1]);
-            ReadU32(row184Address + 0x68, row184[2]);
-        }
-
-        LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
-             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
-             static_cast<uint32_t>(result), before.phase, after.phase,
+        LOGF("[addon][carswap-hsm-tick] phase=after hit=%u addonHit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
+             hit, addonHit, static_cast<uint32_t>(object),
+             static_cast<uint32_t>(caller), static_cast<uint32_t>(result),
+             before.phase, after.phase,
              static_cast<unsigned>(before.active), static_cast<unsigned>(after.active),
              before.candidateCount, after.candidateCount,
              static_cast<int32_t>(before.selectedSlot),
@@ -6393,12 +6409,9 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
              after.selectedKeyA, after.selectedVehicleId, after.selectedKeyB,
              after.selectedWord70, after.selectedState, after.selectedAux,
              targetBefore, mirrorBefore, targetAfter, mirrorAfter);
-        LOGF("[addon][carswap-state-runtime] nativeBase=%u activeSpot=%d aux={%08X,%08X} selectedKeys={%08X,%08X} selectedTransform={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} row183={%08X,%u,%08X} row184={%08X,%u,%08X}",
+        LOGF("[addon][carswap-hsm-runtime] nativeBase=%u activeSpot=%d aux={%08X,%08X} selectedKeys={%08X,%08X}",
              nativeCandidateBase, static_cast<int32_t>(activeSpotIndex),
-             selectedAuxA, selectedAuxB, selectedSpatialKey, selectedSecondaryKey,
-             selectedTransform[0], selectedTransform[1], selectedTransform[2], selectedTransform[3],
-             selectedTransform[4], selectedTransform[5], selectedTransform[6], selectedTransform[7],
-             row183[0], row183[1], row183[2], row184[0], row184[1], row184[2]);
+             selectedAuxA, selectedAuxB, selectedSpatialKey, selectedSecondaryKey);
     }
     return result;
 }
@@ -14625,6 +14638,37 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             } else {
                 LOGF("[addon] targeted CarSwap Jack Spot async-data signature mismatch at %p",
                      reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotDataTickTarget)));
+            }
+
+            // The previous log confirms Jack Spot lookups/data succeed, then
+            // execution proceeds into ADDON resource loading. Trace only a
+            // bounded window of the CarSwap HSM while an ADDON is selected,
+            // including the state immediately before the native tick.
+            const lm_address_t carSwapStateMachineTickTarget =
+                static_cast<lm_address_t>(module.base + kCarSwapStateMachineTickRva);
+            if (LM_SigScan(kCarSwapStateMachineTickSignature,
+                           carSwapStateMachineTickTarget, 64) ==
+                carSwapStateMachineTickTarget) {
+                lm_address_t trampoline = 0;
+                if (LM_HookCode(
+                        carSwapStateMachineTickTarget,
+                        reinterpret_cast<lm_address_t>(&HookedCarSwapStateMachineTick),
+                        &trampoline)) {
+                    g_carSwapStateMachineTick =
+                        reinterpret_cast<CarSwapStateMachineTickFn>(trampoline);
+                    LOGF("[addon] targeted CarSwap HSM state-transition trace installed target=%p trampoline=%p",
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(
+                             carSwapStateMachineTickTarget)),
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+                } else {
+                    LOGF("[addon] targeted CarSwap HSM state-transition trace installation failed at %p",
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(
+                             carSwapStateMachineTickTarget)));
+                }
+            } else {
+                LOGF("[addon] targeted CarSwap HSM state-transition signature mismatch at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapStateMachineTickTarget)));
             }
         }
 
