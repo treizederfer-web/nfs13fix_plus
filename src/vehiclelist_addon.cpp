@@ -8281,20 +8281,24 @@ int __fastcall HookedVehicleContextBatchUpdate(
 
     for (int slot = 0; slot < 16; ++slot) {
         const uintptr_t slotOffset = static_cast<uintptr_t>(slot) * 7232;
-        uint8_t previousReady = 0;
-        uint8_t ready = 0;
-        if (!ReadU8(object + 12392 + slotOffset, previousReady) ||
-            !ReadU8(object + 12393 + slotOffset, ready))
-            continue;
+        const uintptr_t addonPairAddress =
+            object + 0x428 + static_cast<uintptr_t>(slot) * 8;
+        const bool trackedAddon =
+            g_addonVehiclePairAddresses[slot].load(std::memory_order_relaxed) ==
+            addonPairAddress;
+
+        // Match the native loop's direct flag reads; avoid VirtualQuery work
+        // on all sixteen slots in this per-frame path.
+        const auto* readyFlags =
+            reinterpret_cast<const volatile uint8_t*>(object + 12392 + slotOffset);
+        const uint8_t previousReady = readyFlags[0];
+        const uint8_t ready = readyFlags[1];
 
         if (previousReady != 0 || ready == 0 ||
             !g_vehicleContextSlotReady(self, slot))
             continue;
 
-        const uintptr_t addonPairAddress =
-            object + 0x428 + static_cast<uintptr_t>(slot) * 8;
-        if (g_addonVehiclePairAddresses[slot].load(std::memory_order_relaxed) ==
-            addonPairAddress) {
+        if (trackedAddon) {
             uint32_t requiredResourceObject = 0;
             uint32_t requiredResourceOffset = 0;
             const uintptr_t requiredPairAddress =
