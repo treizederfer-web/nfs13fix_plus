@@ -4765,6 +4765,35 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     uint8_t forceOnlineMode = 0xFF;
     const bool modeReadable = ReadU8(object + 0xE0, forceOnlineMode);
 
+    // sub_80E6F0 publishes the text resolver object here. EasyDrive's two
+    // sort comparators call its vtable slot +4 with the stored string IDs.
+    // This probe only records the object/vtable/method addresses; it never
+    // calls the resolver or changes its state.
+    constexpr uintptr_t kTextResolverGlobalAddress = 0x0117F0F4;
+    uint32_t textResolverObject32 = 0;
+    uint32_t textResolverVtable32 = 0;
+    uint32_t textResolverLookupMethod32 = 0;
+    const bool textResolverGlobalReadable =
+        ReadU32(kTextResolverGlobalAddress, textResolverObject32);
+    bool textResolverObjectReadable = false;
+    bool textResolverVtableReadable = false;
+    if (textResolverGlobalReadable && textResolverObject32 &&
+        static_cast<uintptr_t>(textResolverObject32) <= maxAddress - 4) {
+        const uintptr_t textResolverObject =
+            static_cast<uintptr_t>(textResolverObject32);
+        textResolverObjectReadable =
+            ReadableRange(textResolverObject, sizeof(uint32_t)) &&
+            ReadU32(textResolverObject, textResolverVtable32);
+        if (textResolverObjectReadable && textResolverVtable32 &&
+            static_cast<uintptr_t>(textResolverVtable32) <= maxAddress - 8) {
+            const uintptr_t textResolverVtable =
+                static_cast<uintptr_t>(textResolverVtable32);
+            textResolverVtableReadable =
+                ReadableRange(textResolverVtable + 4, sizeof(uint32_t)) &&
+                ReadU32(textResolverVtable + 4, textResolverLookupMethod32);
+        }
+    }
+
     uint32_t manager32 = 0;
     ReadU32(object + 0xDC, manager32);
 
@@ -4888,7 +4917,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     uint16_t donorChildCount = 0;
     uint16_t donorChildCapacity = 0;
     uint32_t donorChildArray32 = 0;
-    uint32_t donorChildWords[3]{};
+    uint32_t donorChildWords[9]{};
     uint32_t addonManufacturerIndex = UINT32_MAX;
     uint32_t addonManufacturerNameString = 0;
     uint16_t addonManufacturerModelCount = 0;
@@ -4955,8 +4984,16 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                             childArray &&
                             ReadableRange(childArray,
                                 static_cast<size_t>(donorChildCount) * 12)) {
-                            for (uint32_t word = 0; word < 3; ++word)
-                                ReadU32(childArray + word * 4, donorChildWords[word]);
+                            const uint32_t childSampleCount =
+                                donorChildCount < 3 ? donorChildCount : 3;
+                            for (uint32_t child = 0; child < childSampleCount; ++child) {
+                                for (uint32_t word = 0; word < 3; ++word) {
+                                    ReadU32(childArray +
+                                                static_cast<uintptr_t>(child) * 12 +
+                                                word * 4,
+                                            donorChildWords[child * 3 + word]);
+                                }
+                            }
                         }
                     }
                 }
@@ -4965,6 +5002,13 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     }
 
     if (hit <= 64) {
+        LOGF("[addon][easy-drive-text-resolver] hit=%u global=%08X globalReadable=%u object=%08X objectReadable=%u vtable=%08X vtableReadable=%u lookupMethod=%08X",
+             hit, static_cast<uint32_t>(kTextResolverGlobalAddress),
+             textResolverGlobalReadable ? 1u : 0u,
+             textResolverObject32, textResolverObjectReadable ? 1u : 0u,
+             textResolverVtable32, textResolverVtableReadable ? 1u : 0u,
+             textResolverLookupMethod32);
+
         LOGF("[addon][easy-drive-manufacturers] phase=after hit=%u self=%p mode=%u result=%08X outputHeaderReadable=%u outputArrayReadable=%u manufacturerCount=%u capacity=%u manufacturerArray=%08X addonManufacturerIndex=%u addonManufacturerNameString=%u addonManufacturerModels=%08X addonManufacturerModelCount=%u addonCarManufacturerIndex=%u addonCarManufacturerId=%08X addonModelIndex=%u",
              hit, self, static_cast<unsigned>(forceOnlineMode), result,
              outputHeaderReadable ? 1u : 0u, outputArrayReadable ? 1u : 0u,
@@ -4975,7 +5019,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
              addonModelIndex);
 
         if (donorSourceRecord || donorModelIndex != UINT32_MAX) {
-            LOGF("[addon][easy-drive-donor-template] source={index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X} output={manufacturerIndex:%u,modelIndex:%u,makerWords:{%08X,%08X,%08X,%08X,%08X,%08X},modelWords:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X},child:{count:%u,capacity:%u,array:%08X,first:{%08X,%08X,%08X}}}",
+            LOGF("[addon][easy-drive-donor-template] source={index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X} output={manufacturerIndex:%u,modelIndex:%u,makerWords:{%08X,%08X,%08X,%08X,%08X,%08X},modelWords:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X},child:{count:%u,capacity:%u,array:%08X,entries:[{%08X,%08X,%08X},{%08X,%08X,%08X},{%08X,%08X,%08X}]}}",
                  donorSourceIndex, donorSourceRecord,
                  donorSourceFieldsReadable ? 1u : 0u,
                  donorSourceWord03, donorSourceWord08,
@@ -4992,7 +5036,9 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                  donorModelWords[10], donorModelWords[11],
                  donorModelWords[12], donorModelWords[13],
                  donorChildCount, donorChildCapacity, donorChildArray32,
-                 donorChildWords[0], donorChildWords[1], donorChildWords[2]);
+                 donorChildWords[0], donorChildWords[1], donorChildWords[2],
+                 donorChildWords[3], donorChildWords[4], donorChildWords[5],
+                 donorChildWords[6], donorChildWords[7], donorChildWords[8]);
         }
     }
     return result;
