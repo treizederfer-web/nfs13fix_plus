@@ -5411,7 +5411,8 @@ void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror)
 {
     targetKey = 0;
     targetKeyMirror = 0;
-    const uintptr_t imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    static const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
         return;
     ReadU32(imageBase + 0x00CC5BB4u, targetKey);       // IDA dword_10C5BB4
@@ -5480,7 +5481,7 @@ char __fastcall HookedCarSwapIsJackspotFound(void* self, void* edx, int keyPlusO
         LOGF("[addon][carswap-is-swap-spot-found] hit=%u self=%08X keyPlusOne=%08X normalizedKey=%08X result=%u",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
              static_cast<uint32_t>(keyPlusOne),
-             static_cast<uint32_t>(keyPlusOne - 1),
+             static_cast<uint32_t>(keyPlusOne) - 1u,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
