@@ -5545,7 +5545,8 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
              hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
              static_cast<uint32_t>(result), before.phase, after.phase,
-             before.active, after.active, before.candidateCount, after.candidateCount,
+             static_cast<unsigned>(before.active), static_cast<unsigned>(after.active),
+             before.candidateCount, after.candidateCount,
              static_cast<int32_t>(before.selectedSlot),
              static_cast<int32_t>(after.selectedSlot),
              before.selectedKeyA, before.selectedVehicleId, before.selectedKeyB,
@@ -5585,7 +5586,8 @@ char __fastcall HookedCarSwapJackspotDataTick(void* self, void* edx)
         LOGF("[addon][carswap-jackspot-tick] hit=%u self=%08X caller=%08X request={%08X->%08X} output={%08X->%08X} enabled={%u->%u} active={%u->%u} timerBits={%08X->%08X} result=%u",
              hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
              requestBefore, requestAfter, outputBefore, outputAfter,
-             enabledBefore, enabledAfter, activeBefore, activeAfter,
+             static_cast<unsigned>(enabledBefore), static_cast<unsigned>(enabledAfter),
+             static_cast<unsigned>(activeBefore), static_cast<unsigned>(activeAfter),
              timerBefore, timerAfter, static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
