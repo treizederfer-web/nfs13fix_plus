@@ -1379,6 +1379,7 @@ constexpr uintptr_t kVehicleFindIndexByIdRva = 0x0002E110; // runtime VA 0x0042E
 const char kVehicleFindIndexByIdSignature[] =
     "51 8B 81 00 01 00 00 8B 14 C1 53 56 8B B1 04 01 00 00 57 8B B9 08 21 00 00 8D 1C C1 8B 42 28 8B 53 04 03 FE 6B FF 70 03 7C 10 0C";
 constexpr uintptr_t kVehicleFindEntryByIdRva = 0x0002E1B0; // runtime VA 0x0042E1B0
+constexpr uintptr_t kSpatialKeyResolveRva = 0x0013C020; // runtime VA 0x0053C020, read-only spatial-key lookup
 const char kVehicleFindEntryByIdSignature[] =
     "51 8B 81 00 01 00 00 8D 14 C1 8B 81 04 01 00 00 53 8B 5A 04 56 8B 32 57 8B 7E 28 8B B1 08 21 00 00 03 F0 6B C0 70 6B F6 70 03 74 1F 0C C6 44 24";
 
@@ -5558,10 +5559,25 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 imageBase + 0x0043C220); // sub_83C220
             sourceVehicleList = getVehicleList();
         }
-        // Reuse the already signature-validated VehicleList entry trampoline.
-        // This is only used for the one-time descriptor snapshot (hit == 1).
+
+        // Use the direct, already-used VehicleList lookup routine here rather
+        // than the optional detour trampoline. The previous snapshot showed
+        // that g_vehicleFindEntryById was unavailable in this run, leaving
+        // every metadata field zero even though the direct lookup path works.
+        using SpatialKeyResolveFn = void* (__cdecl*)(uint32_t);
         const VehicleFindEntryByIdFn findSourceVehicleEntry =
-            g_vehicleFindEntryById;
+            imageBase && imageBase <= maxAddress - kVehicleFindEntryByIdRva
+                ? reinterpret_cast<VehicleFindEntryByIdFn>(
+                      imageBase + kVehicleFindEntryByIdRva)
+                : nullptr;
+        const SpatialKeyResolveFn resolveSourceSpatialKey =
+            imageBase && imageBase <= maxAddress - kSpatialKeyResolveRva
+                ? reinterpret_cast<SpatialKeyResolveFn>(
+                      imageBase + kSpatialKeyResolveRva)
+                : nullptr;
+        uint32_t spatialProbeAttempted = 0;
+        uint32_t spatialProbeResolved = 0;
+        uint32_t spatialProbeMissing = 0;
 
         if (sourceItemsReadable && sourceCount) {
             for (uint32_t i = 0; i < sourceCount; ++i) {
@@ -5639,6 +5655,17 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                     ++invalidSpatialKeyCount;
 
                 if (dumpSourceRecords) {
+                    uintptr_t spatialRecord = 0;
+                    if (resolveSourceSpatialKey) {
+                        ++spatialProbeAttempted;
+                        spatialRecord = reinterpret_cast<uintptr_t>(
+                            resolveSourceSpatialKey(field10));
+                        if (spatialRecord)
+                            ++spatialProbeResolved;
+                        else
+                            ++spatialProbeMissing;
+                    }
+
                     uint32_t modelString = 0;
                     uint32_t manufacturerId = 0;
                     uint32_t descriptionString = 0;
@@ -5667,9 +5694,12 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                     // child[0] is matched by SelectLocation/JackIt,
                     // child[1] is passed to the spatial resolver by SetWaypointToJackspot,
                     // child[2] remains logged for identifying its display/metadata role.
-                    LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u entry=%08X modelTextId=%u manufacturerId=%08X descriptionTextId=%u vehicleLookupKey=%08X flags=%08X child={selectKey:%08X,spatialKey:%08X,third:%08X} onlineKey={03:%u,08:%u,10:%u,11:%u} onlineOneBased={03:%u,08:%u,10:%u,11:%u}",
+                    LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u entry=%08X modelTextId=%u manufacturerId=%08X descriptionTextId=%u vehicleLookupKey=%08X flags=%08X child={selectKey:%08X,spatialKey:%08X,third:%08X} spatialProbe={available:%u,record:%08X,found:%u} onlineKey={03:%u,08:%u,10:%u,11:%u} onlineOneBased={03:%u,08:%u,10:%u,11:%u}",
                          i, item32, vehicleId, vehicleEntry32, modelString,
                          manufacturerId, descriptionString, lookupKey, vehicleFlags,
+                         resolveSourceSpatialKey ? 1u : 0u,
+                         static_cast<uint32_t>(spatialRecord),
+                         spatialRecord ? 1u : 0u,
                          field08, field10, field03,
                          field03 == kOnlineJackSpotKey ? 1u : 0u,
                          field08 == kOnlineJackSpotKey ? 1u : 0u,
@@ -5683,8 +5713,12 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
             }
 
             if (dumpSourceRecords) {
-                LOGF("[addon][easy-drive-source-record-summary] sourceCount=%u zeroSpatialKeys=%u invalidSpatialKeys=%u onlineKey={field03:%u,field08:%u,field10:%u,field11:%u} onlineOneBased={field03:%u,field08:%u,field10:%u,field11:%u}",
-                     sourceCount, zeroSpatialKeyCount, invalidSpatialKeyCount,
+                LOGF("[addon][easy-drive-source-record-summary] sourceCount=%u vehicleList=%08X entryLookupAvailable=%u spatialResolverAvailable=%u spatialProbe={attempted:%u,resolved:%u,missing:%u} zeroSpatialKeys=%u invalidSpatialKeys=%u onlineKey={field03:%u,field08:%u,field10:%u,field11:%u} onlineOneBased={field03:%u,field08:%u,field10:%u,field11:%u}",
+                     sourceCount, static_cast<uint32_t>(sourceVehicleList),
+                     findSourceVehicleEntry ? 1u : 0u,
+                     resolveSourceSpatialKey ? 1u : 0u,
+                     spatialProbeAttempted, spatialProbeResolved, spatialProbeMissing,
+                     zeroSpatialKeyCount, invalidSpatialKeyCount,
                      onlineKeyField03Count, onlineKeyField08Count,
                      onlineKeyField10Count, onlineKeyField11Count,
                      onlineOneBasedField03Count, onlineOneBasedField08Count,
