@@ -32,8 +32,8 @@ foreach ($kind in @('HI', 'LO')) {
     Write-Host ("{0} -> {1}" -f $source.FullName, $destination)
 }
 
-# Add distinct localized labels for TEST MANUFACTURER and TEST CAR. The patcher
-# writes only below mods; the original UI\LANGUAGE bundles are left untouched.
+# Add localized labels for TEST MANUFACTURER, TEST CAR, and the SWAP CAR child.
+# The patcher writes only below mods; original UI\LANGUAGE bundles stay untouched.
 $LanguagePatcher = Join-Path $PSScriptRoot 'Patch-AddonLanguage.py'
 if (-not (Test-Path -LiteralPath $LanguagePatcher -PathType Leaf)) {
     throw "Patcher de langue introuvable : $LanguagePatcher"
@@ -53,4 +53,5 @@ Write-Host "ADDON test bundle pair and language overrides prepared for ID $Addon
 Write-Host "Vehicle model donor: $DonorId"
 Write-Host "Vehicle label: TEST CAR"
 Write-Host "Manufacturer label: TEST MANUFACTURER"
+Write-Host "EasyDrive child action: SWAP CAR"
 Write-Host 'Original game bundles were not modified.'
