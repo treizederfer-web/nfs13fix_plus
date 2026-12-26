@@ -2277,6 +2277,7 @@ std::atomic<uint32_t> g_carSwapStateMachineTickHits{0};
 using CarSwapJackspotDataTickFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataTickFn g_carSwapJackspotDataTick = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotDataTickHits{0};
+std::atomic<uint32_t> g_carSwapJackspotDataTickAddonTraceHits{0};
 using CarSwapPhaseEventAppendFn = uint64_t* (__thiscall*)(void* self, const uint64_t* eventRecord);
 CarSwapPhaseEventAppendFn g_carSwapPhaseEventAppend = nullptr;
 std::atomic<uint32_t> g_carSwapPhaseEventAppendHits{0};
@@ -2316,6 +2317,7 @@ std::atomic<uint32_t> g_carSwapCandidateBuildHits{0};
 using CarSwapIsJackspotFoundFn = char (__thiscall*)(void* self, int keyPlusOne);
 CarSwapIsJackspotFoundFn g_carSwapIsJackspotFound = nullptr;
 std::atomic<uint32_t> g_carSwapIsJackspotFoundHits{0};
+std::atomic<uint32_t> g_carSwapIsJackspotFoundAddonTraceHits{0};
 std::atomic<uint32_t> g_carSwapIsJackspotFoundLoggedKeys[32]{};
 using CarSwapJackspotDataLookupFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataLookupFn g_carSwapJackspotDataLookup = nullptr;
@@ -2323,6 +2325,7 @@ std::atomic<uint32_t> g_carSwapJackspotDataLookupHits{0};
 using CarSwapJackspotLookupFn = void* (__thiscall*)(void* self, int key);
 CarSwapJackspotLookupFn g_carSwapJackspotLookup = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotLookupHits{0};
+std::atomic<uint32_t> g_carSwapJackspotLookupAddonTraceHits{0};
 using CarSwapCandidateUpdateFn = char (__thiscall*)(void* self, void* gameState);
 CarSwapCandidateUpdateFn g_carSwapCandidateUpdate = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateUpdateHits{0};
@@ -6465,9 +6468,18 @@ char __fastcall HookedCarSwapJackspotDataTick(void* self, void* edx)
         g_carSwapJackspotDataTickHits.fetch_add(1, std::memory_order_relaxed) + 1;
     uint32_t targetBefore = 0, mirrorBefore = 0;
     ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
-    if (hit <= 64) {
-        LOGF("[addon][carswap-jackspot-tick] phase=before hit=%u self=%08X caller=%08X request=%08X output=%08X enabled=%u active=%u timerBits=%08X target={%08X,%08X}",
-             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
+    const bool addonTarget =
+        IsAddonVehicleId(targetBefore) || IsAddonVehicleId(mirrorBefore);
+    const uint32_t addonHit = addonTarget
+        ? g_carSwapJackspotDataTickAddonTraceHits.fetch_add(
+              1, std::memory_order_relaxed) + 1
+        : 0;
+    // This function is called every frame; only a bounded window is traced,
+    // with an independent budget once an ADDON is selected.
+    const bool traceThisCall = hit <= 16 || (addonTarget && addonHit <= 64);
+    if (traceThisCall) {
+        LOGF("[addon][carswap-jackspot-tick] phase=before hit=%u addonHit=%u self=%08X caller=%08X request=%08X output=%08X enabled=%u active=%u timerBits=%08X target={%08X,%08X}",
+             hit, addonHit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
              requestBefore, outputBefore, static_cast<unsigned>(enabledBefore),
              static_cast<unsigned>(activeBefore), timerBefore,
              targetBefore, mirrorBefore);
@@ -6485,11 +6497,11 @@ char __fastcall HookedCarSwapJackspotDataTick(void* self, void* edx)
     const bool changed =
         outputBefore != outputAfter || requestBefore != requestAfter ||
         enabledBefore != enabledAfter || activeBefore != activeAfter;
-    if (hit <= 64 || changed) {
+    if (traceThisCall || changed) {
         uint32_t targetAfter = 0, mirrorAfter = 0;
         ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-        LOGF("[addon][carswap-jackspot-tick] phase=after hit=%u self=%08X request={%08X->%08X} output={%08X->%08X} enabled={%u->%u} active={%u->%u} timerBits={%08X->%08X} result=%u target={%08X,%08X}",
-             hit, static_cast<uint32_t>(object), requestBefore, requestAfter,
+        LOGF("[addon][carswap-jackspot-tick] phase=after hit=%u addonHit=%u self=%08X request={%08X->%08X} output={%08X->%08X} enabled={%u->%u} active={%u->%u} timerBits={%08X->%08X} result=%u target={%08X,%08X}",
+             hit, addonHit, static_cast<uint32_t>(object), requestBefore, requestAfter,
              outputBefore, outputAfter,
              static_cast<unsigned>(enabledBefore), static_cast<unsigned>(enabledAfter),
              static_cast<unsigned>(activeBefore), static_cast<unsigned>(activeAfter),
@@ -7023,9 +7035,20 @@ void* __fastcall HookedCarSwapJackspotLookup(void* self, void* edx, int key)
         g_carSwapJackspotLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
     uint32_t targetKey = 0, targetMirror = 0;
     ReadCarSwapRuntimeGlobals(targetKey, targetMirror);
-    if (hit <= 128) {
-        LOGF("[addon][carswap-jackspot-map] phase=before hit=%u self=%08X key=%08X target={%08X,%08X} caller=%08X",
-             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(key),
+    const bool addonTarget =
+        IsAddonVehicleId(targetKey) || IsAddonVehicleId(targetMirror);
+    const uint32_t addonHit = addonTarget
+        ? g_carSwapJackspotLookupAddonTraceHits.fetch_add(
+              1, std::memory_order_relaxed) + 1
+        : 0;
+    // Keep a small vanilla baseline, but reserve a separate bounded budget for
+    // calls made while an ADDON is the active CarSwap target. The original
+    // global-only cap hid every lookup after the first 128 startup queries.
+    const bool traceThisCall = hit <= 32 || (addonTarget && addonHit <= 128);
+    if (traceThisCall) {
+        LOGF("[addon][carswap-jackspot-map] phase=before hit=%u addonHit=%u addonTarget=%u self=%08X key=%08X target={%08X,%08X} caller=%08X",
+             hit, addonHit, addonTarget ? 1u : 0u,
+             static_cast<uint32_t>(object), static_cast<uint32_t>(key),
              targetKey, targetMirror, static_cast<uint32_t>(caller));
     }
 
@@ -7036,7 +7059,7 @@ void* __fastcall HookedCarSwapJackspotLookup(void* self, void* edx, int key)
         g_carSwapRateJackspotSentinelCalls.fetch_add(1, std::memory_order_relaxed);
     MaybeLogCarSwapCallRate();
 
-    if (hit <= 128) {
+    if (traceThisCall) {
         const uintptr_t record = reinterpret_cast<uintptr_t>(result);
         uint32_t words[4]{};
         const bool recordReadable = record && ReadableRange(record, sizeof(words));
@@ -7046,8 +7069,8 @@ void* __fastcall HookedCarSwapJackspotLookup(void* self, void* edx, int key)
         }
         uint32_t targetAfter = 0, mirrorAfter = 0;
         ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-        LOGF("[addon][carswap-jackspot-map] phase=after hit=%u key=%08X result=%08X readable=%u words={%08X,%08X,%08X,%08X} target={%08X,%08X}",
-             hit, static_cast<uint32_t>(key), static_cast<uint32_t>(record),
+        LOGF("[addon][carswap-jackspot-map] phase=after hit=%u addonHit=%u key=%08X result=%08X readable=%u words={%08X,%08X,%08X,%08X} target={%08X,%08X}",
+             hit, addonHit, static_cast<uint32_t>(key), static_cast<uint32_t>(record),
              recordReadable ? 1u : 0u, words[0], words[1], words[2], words[3],
              targetAfter, mirrorAfter);
     }
@@ -7088,19 +7111,31 @@ char __fastcall HookedCarSwapIsJackspotFound(void* self, void* edx, int keyPlusO
     }
     uint32_t targetBefore = 0, mirrorBefore = 0;
     ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
-    if (logThisKey) {
-        LOGF("[addon][carswap-is-swap-spot-found] phase=before hit=%u self=%08X keyPlusOne=%08X normalizedKey=%08X target={%08X,%08X} caller=%08X",
-             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(keyPlusOne),
-             normalizedKey, targetBefore, mirrorBefore, static_cast<uint32_t>(caller));
+    const bool addonTarget =
+        IsAddonVehicleId(targetBefore) || IsAddonVehicleId(mirrorBefore);
+    const uint32_t addonHit = addonTarget
+        ? g_carSwapIsJackspotFoundAddonTraceHits.fetch_add(
+              1, std::memory_order_relaxed) + 1
+        : 0;
+    // A native lookup may have consumed this key during startup, so the
+    // key-deduplication alone cannot reveal the later ADDON-specific result.
+    const bool traceThisCall =
+        logThisKey || (addonTarget && addonHit <= 128);
+    if (traceThisCall) {
+        LOGF("[addon][carswap-is-swap-spot-found] phase=before hit=%u addonHit=%u self=%08X keyPlusOne=%08X normalizedKey=%08X target={%08X,%08X} caller=%08X",
+             hit, addonHit, static_cast<uint32_t>(object),
+             static_cast<uint32_t>(keyPlusOne), normalizedKey,
+             targetBefore, mirrorBefore, static_cast<uint32_t>(caller));
     }
 
     const char result = g_carSwapIsJackspotFound
         ? g_carSwapIsJackspotFound(self, keyPlusOne) : 0;
-    if (logThisKey) {
+    if (traceThisCall) {
         uint32_t targetAfter = 0, mirrorAfter = 0;
         ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-        LOGF("[addon][carswap-is-swap-spot-found] phase=after hit=%u normalizedKey=%08X result=%u target={%08X,%08X}",
-             hit, normalizedKey, static_cast<unsigned>(static_cast<uint8_t>(result)),
+        LOGF("[addon][carswap-is-swap-spot-found] phase=after hit=%u addonHit=%u normalizedKey=%08X result=%u target={%08X,%08X}",
+             hit, addonHit, normalizedKey,
+             static_cast<unsigned>(static_cast<uint8_t>(result)),
              targetAfter, mirrorAfter);
     }
     return result;
