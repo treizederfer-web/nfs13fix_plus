@@ -35,6 +35,7 @@ constexpr uint32_t kManufacturerRootCategoryMarker = 0x00002AA1;
 constexpr uint32_t kAddonManufacturerNameStringId = 2366055;
 constexpr uint32_t kAddonVehicleNameStringId = 2366056;
 constexpr uint32_t kAddonVehicleDescriptionStringId = 2366057;
+constexpr uint32_t kAddonSwapCarStringId = 2366058; // "SWAP CAR" EasyDrive child label
 
 // Addresses are RVAs relative to the main NFS13.exe image base (normally 0x400000).
 constexpr uintptr_t kHeapRootGlobalRva = 0x00DA272C; // absolute IDA VA 0x011A272C
@@ -489,6 +490,28 @@ void RestoreProtection(uintptr_t address, size_t size, DWORD oldProtection)
 {
     DWORD ignored = 0;
     VirtualProtect(reinterpret_cast<void*>(address), size, oldProtection, &ignored);
+}
+
+bool WriteMemoryChecked(uintptr_t address, const void* bytes, size_t size)
+{
+    if (!bytes || !ReadableRange(address, size))
+        return false;
+    DWORD oldProtection = 0;
+    if (!ProtectWritable(address, size, oldProtection))
+        return false;
+    std::memcpy(reinterpret_cast<void*>(address), bytes, size);
+    RestoreProtection(address, size, oldProtection);
+    return true;
+}
+
+bool WriteU16Checked(uintptr_t address, uint16_t value)
+{
+    return WriteMemoryChecked(address, &value, sizeof(value));
+}
+
+bool WriteU32Checked(uintptr_t address, uint32_t value)
+{
+    return WriteMemoryChecked(address, &value, sizeof(value));
 }
 
 bool GetGameAllocator(uintptr_t imageBase, GameAllocFn& allocator, void*& heapContext)
@@ -1627,6 +1650,23 @@ const char kCarSwapAlternateTargetSignature[] =
 // Read-only CarSwap traces for the native livery/JackIt path.
 constexpr uintptr_t kCarSwapTargetSetRva = 0x0033B7D0; // IDA sub_73B7D0
 const char kCarSwapTargetSetSignature[] = "8B 44 24 04 A3 ? ? ? ? A3";
+
+// Functional, infrequent hooks for a synthetic no-Jack-Spot ADDON candidate.
+constexpr uintptr_t kCarSwapCandidateTableBuildRva = 0x00347AA0; // sub_747AA0
+const char kCarSwapCandidateTableBuildSignature[] =
+    "55 8B EC 83 E4 F0 83 EC 64 53 56 33 F6";
+constexpr uintptr_t kCarSwapTransitionBeginRva = 0x0035D590; // sub_75D590
+const char kCarSwapTransitionBeginSignature[] =
+    "83 EC 10 53 55 56 8B F1 C6 86";
+constexpr uintptr_t kCarSwapCandidateCleanupRva = 0x003596B0; // sub_7596B0
+const char kCarSwapCandidateCleanupSignature[] =
+    "55 8B EC 83 E4 F0 81 EC E4 00 00 00 53 56 57 8B 7D";
+constexpr uintptr_t kCarSwapUsedSpotBeforeRva = 0x002FA600; // sub_6FA600
+const char kCarSwapUsedSpotBeforeSignature[] =
+    "51 8B 44 24 ? 53 8B 58";
+constexpr uintptr_t kEasyDriveSetDestinationRva = 0x00407720; // sub_807720
+const char kEasyDriveSetDestinationSignature[] =
+    "83 EC 14 53 56 8B F1 83 BE ? ? ? ? ? 57 0F 84";
 constexpr uintptr_t kCarSwapCandidateEligibilityRva = 0x00342400; // IDA sub_742400
 const char kCarSwapCandidateEligibilitySignature[] = "51 A1 ? ? ? ? 53 56 8B F1 57";
 // Observe the zero-spatial-key candidate constructor used by the nearby-spot path.
@@ -2102,6 +2142,23 @@ std::atomic<uint32_t> g_carSwapEvent11NotifyHits{0};
 using CarSwapTargetSetFn = int (__cdecl*)(int targetKey);
 CarSwapTargetSetFn g_carSwapTargetSet = nullptr;
 std::atomic<uint32_t> g_carSwapTargetSetHits{0};
+using CarSwapCandidateTableBuildFn = int (__thiscall*)(void* self);
+CarSwapCandidateTableBuildFn g_carSwapCandidateTableBuild = nullptr;
+std::atomic<uint32_t> g_carSwapCandidateTableBuildHits{0};
+using CarSwapTransitionBeginFn = int (__thiscall*)(void* self);
+CarSwapTransitionBeginFn g_carSwapTransitionBegin = nullptr;
+using CarSwapCandidateCleanupFn = void (__thiscall*)(void* self, int candidateIndex);
+CarSwapCandidateCleanupFn g_carSwapCandidateCleanup = nullptr;
+std::atomic<uint32_t> g_carSwapCandidateCleanupHits{0};
+using CarSwapUsedSpotBeforeFn = bool (__thiscall*)(void* self, void* spotRecord);
+CarSwapUsedSpotBeforeFn g_carSwapUsedSpotBefore = nullptr;
+std::atomic<uint32_t> g_carSwapUsedSpotBeforeNullHits{0};
+using EasyDriveSetDestinationFn = void (__thiscall*)(void* self, int argument);
+EasyDriveSetDestinationFn g_easyDriveSetDestination = nullptr;
+std::atomic<uint32_t> g_easyDriveSetDestinationBlockedHits{0};
+std::atomic<uintptr_t> g_addonCarSwapHsmObject{0};
+std::atomic<int32_t> g_addonCarSwapCandidateIndex{-1};
+std::atomic<uint32_t> g_addonCarSwapCandidateBuildHits{0};
 using CarSwapCandidateEligibilityFn = int (__thiscall*)(void* self, int gameState);
 CarSwapCandidateEligibilityFn g_carSwapCandidateEligibility = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateEligibilityHits{0};
@@ -5034,8 +5091,7 @@ char __fastcall HookedVehicleDescriptorCatalogLoad(void* self, void* edx)
 
 // Append one addon VehicleList entry to the Solo EasyDrive catalogue after the
 // native descriptor-driven pass, but before sub_814EB0 performs its text sorts.
-// Empty child arrays are intentional: Solo model selection itself is keyed by
-// the 56-byte model row and does not require descriptor child entries.
+// The Solo hook then attaches the synthetic no-spot SWAP CAR child to this row.
 bool AppendEasyDriveAddonVehicle(void* self, uintptr_t vehicleList,
                                  uintptr_t imageBase, uintptr_t addonEntry,
                                  const uint32_t resourcePair[2],
@@ -5276,9 +5332,183 @@ bool AppendEasyDriveAddonVehicle(void* self, uintptr_t vehicleList,
     return true;
 }
 
-// Read-only probe after the native Solo builder. It verifies that the custom
-// 112-byte VehicleList row is reachable through the same global list accessor
-// used by the game, then compares its resource lookup result with the donor.
+
+bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
+                                     uint32_t hit)
+{
+    if (!self || !imageBase)
+        return false;
+
+    static std::mutex childMutex;
+    std::lock_guard<std::mutex> lock(childMutex);
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint16_t manufacturerCount = 0;
+    uint16_t manufacturerCapacity = 0;
+    uint32_t manufacturerArray32 = 0;
+    if (!ReadU16(object + 0xC0, manufacturerCount) ||
+        !ReadU16(object + 0xC2, manufacturerCapacity) ||
+        !ReadU32(object + 0xC8, manufacturerArray32) ||
+        manufacturerCount > 1024 || manufacturerCapacity > 4096 ||
+        manufacturerCount > manufacturerCapacity || !manufacturerArray32 ||
+        !IsValidReadArray(static_cast<uintptr_t>(manufacturerArray32),
+                          manufacturerCount, 24)) {
+        if (hit <= 16)
+            LOGF("[addon][easy-drive-no-spot-child] result=SKIP reason=manufacturer-array hit=%u",
+                 hit);
+        return false;
+    }
+
+    uintptr_t manufacturerRow = 0;
+    for (uint32_t i = 0; i < manufacturerCount; ++i) {
+        const uintptr_t row =
+            static_cast<uintptr_t>(manufacturerArray32) + i * 24u;
+        uint32_t manufacturerId = 0;
+        if (!ReadU32(row + 0x10, manufacturerId))
+            return false;
+        if (manufacturerId == kAddonTestManufacturerId) {
+            manufacturerRow = row;
+            break;
+        }
+    }
+    if (!manufacturerRow)
+        return false;
+
+    uint16_t modelCount = 0;
+    uint16_t modelCapacity = 0;
+    uint32_t modelArray32 = 0;
+    if (!ReadU16(manufacturerRow + 0x00, modelCount) ||
+        !ReadU16(manufacturerRow + 0x02, modelCapacity) ||
+        !ReadU32(manufacturerRow + 0x08, modelArray32) ||
+        modelCount > 4096 || modelCapacity > 4096 ||
+        modelCount > modelCapacity || !modelArray32 ||
+        !IsValidReadArray(static_cast<uintptr_t>(modelArray32),
+                          modelCount, 56)) {
+        if (hit <= 16)
+            LOGF("[addon][easy-drive-no-spot-child] result=SKIP reason=model-array hit=%u",
+                 hit);
+        return false;
+    }
+
+    uintptr_t modelRow = 0;
+    for (uint32_t i = 0; i < modelCount; ++i) {
+        const uintptr_t row =
+            static_cast<uintptr_t>(modelArray32) + i * 56u;
+        uint32_t vehicleId = 0;
+        if (!ReadU32(row + 0x28, vehicleId))
+            return false;
+        if (vehicleId == kAddonTestVehicleId) {
+            modelRow = row;
+            break;
+        }
+    }
+    if (!modelRow)
+        return false;
+
+    uint16_t childCount = 0;
+    uint16_t childCapacity = 0;
+    uint32_t childArray32 = 0;
+    if (!ReadU16(modelRow + 0x10, childCount) ||
+        !ReadU16(modelRow + 0x12, childCapacity) ||
+        !ReadU32(modelRow + 0x18, childArray32) ||
+        childCount > 1024 || childCapacity > 4096 ||
+        childCount > childCapacity ||
+        (childCount && (!childArray32 ||
+            !IsValidReadArray(static_cast<uintptr_t>(childArray32),
+                              childCount, 12)))) {
+        if (hit <= 16)
+            LOGF("[addon][easy-drive-no-spot-child] result=SKIP reason=child-header hit=%u",
+                 hit);
+        return false;
+    }
+
+    for (uint32_t i = 0; i < childCount; ++i) {
+        const uintptr_t child =
+            static_cast<uintptr_t>(childArray32) + i * 12u;
+        uint32_t selectionKey = 0;
+        if (!ReadU32(child + 0x00, selectionKey))
+            return false;
+        if (selectionKey == kAddonTestVehicleId) {
+            const bool spatialWritten =
+                WriteU32Checked(child + 0x04, 0xFFFFFFFFu);
+            const bool labelWritten =
+                WriteU32Checked(child + 0x08, kAddonSwapCarStringId);
+            if (hit <= 16)
+                LOGF("[addon][easy-drive-no-spot-child] result=UPDATED hit=%u model=%08X child=%08X count=%u spatial=-1 label=%u writes={%u,%u}",
+                     hit, static_cast<uint32_t>(modelRow),
+                     static_cast<uint32_t>(child), childCount,
+                     kAddonSwapCarStringId, spatialWritten ? 1u : 0u,
+                     labelWritten ? 1u : 0u);
+            return spatialWritten && labelWritten;
+        }
+    }
+
+    uint16_t newCapacity = childCapacity;
+    uintptr_t newChildArray = static_cast<uintptr_t>(childArray32);
+    if (childCount == childCapacity) {
+        const uint32_t needed = static_cast<uint32_t>(childCount) + 1;
+        const uint32_t grown = needed + (needed >> 1);
+        const uint64_t bytes64 = static_cast<uint64_t>(grown) * 12u;
+        if (!grown || grown > std::numeric_limits<uint16_t>::max() ||
+            bytes64 > std::numeric_limits<uint32_t>::max())
+            return false;
+
+        // sub_A18F20(oldArray, bytes) is stdcall and supports a null oldArray.
+        using EasyDriveChildArrayResizeFn = void* (__stdcall*)(void*, uint32_t);
+        auto resizeArray = reinterpret_cast<EasyDriveChildArrayResizeFn>(
+            imageBase + 0x00618F20);
+        void* resized = resizeArray(
+            reinterpret_cast<void*>(newChildArray),
+            static_cast<uint32_t>(bytes64));
+        if (!resized ||
+            !ReadableRange(reinterpret_cast<uintptr_t>(resized),
+                           static_cast<size_t>(bytes64))) {
+            if (hit <= 16)
+                LOGF("[addon][easy-drive-no-spot-child] result=SKIP reason=child-reallocation hit=%u",
+                     hit);
+            return false;
+        }
+
+        newChildArray = reinterpret_cast<uintptr_t>(resized);
+        newCapacity = static_cast<uint16_t>(grown);
+    } else if (!newChildArray) {
+        return false;
+    }
+
+    const uintptr_t childRow =
+        newChildArray + static_cast<uintptr_t>(childCount) * 12u;
+    const uint32_t childWords[3] = {
+        kAddonTestVehicleId,
+        0xFFFFFFFFu,
+        kAddonSwapCarStringId
+    };
+    if (!WriteMemoryChecked(childRow, childWords, sizeof(childWords)))
+        return false;
+
+    const uint32_t newChildArray32 = static_cast<uint32_t>(newChildArray);
+    if (newChildArray32 != childArray32 &&
+        !WriteU32Checked(modelRow + 0x18, newChildArray32))
+        return false;
+    if (newCapacity != childCapacity &&
+        !WriteU16Checked(modelRow + 0x12, newCapacity))
+        return false;
+
+    const uint16_t newChildCount = static_cast<uint16_t>(childCount + 1);
+    if (!WriteU16Checked(modelRow + 0x10, newChildCount))
+        return false;
+
+    if (hit <= 16) {
+        LOGF("[addon][easy-drive-no-spot-child] result=ADDED hit=%u model=%08X child=%08X count=%u->%u capacity=%u->%u selection=%u spatial=-1 label=%u",
+             hit, static_cast<uint32_t>(modelRow),
+             static_cast<uint32_t>(childRow), childCount, newChildCount,
+             childCapacity, newCapacity, kAddonTestVehicleId,
+             kAddonSwapCarStringId);
+    }
+    return true;
+}
+
+// Probe after the native Solo builder; append the test model and its no-spot child
+// before the outer EasyDrive builder performs its text sorts.
 int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
 {
     if (!g_easyDriveSoloPopulate)
@@ -5375,6 +5605,8 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
                  easyDriveEntryAdded ? 1u : 0u,
                  addonId, addonManufacturer);
         }
+        if (easyDriveEntryReady)
+            AppendEasyDriveAddonNoSpotChild(self, imageBase, hit);
     }
     if (hit > 64)
         return result;
@@ -5737,12 +5969,302 @@ void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror)
 
 // sub_73B7D0 only stores the incoming target key into two globals. Capture
 // the key and caller; the original function remains responsible for the writes.
+
+bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
+                                  uint32_t transformA[4],
+                                  uint32_t transformB[4])
+{
+    if (!hsmObject || !transformA || !transformB)
+        return false;
+
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return false;
+
+    using EasyDriveManagerGetFn = uintptr_t (__thiscall*)(void* self);
+    using PlayerProfileGetFn = uintptr_t (__thiscall*)(void* self);
+    using PlayerTransformCopyFn = void* (__thiscall*)(void* self, void* out);
+
+    auto getManager = reinterpret_cast<EasyDriveManagerGetFn>(
+        imageBase + 0x00374650); // sub_774650
+    auto getPlayerProfile = reinterpret_cast<PlayerProfileGetFn>(
+        imageBase + 0x002BF330); // sub_6BF330
+    auto copyPositionTransform = reinterpret_cast<PlayerTransformCopyFn>(
+        imageBase + 0x002B9EA0); // sub_6B9EA0
+    auto copyOrientationTransform = reinterpret_cast<PlayerTransformCopyFn>(
+        imageBase + 0x002BA380); // sub_6BA380
+
+    const uintptr_t manager = getManager(reinterpret_cast<void*>(hsmObject));
+    if (!manager)
+        return false;
+    const uintptr_t profile =
+        getPlayerProfile(reinterpret_cast<void*>(manager));
+    uint16_t playerEntityIndexBits = 0xFFFFu;
+    if (!profile || !ReadU16(profile + 0x28, playerEntityIndexBits) ||
+        static_cast<int16_t>(playerEntityIndexBits) < 0)
+        return false;
+
+    alignas(16) uint32_t localA[4]{};
+    alignas(16) uint32_t localB[4]{};
+    if (!copyPositionTransform(reinterpret_cast<void*>(profile), localA) ||
+        !copyOrientationTransform(reinterpret_cast<void*>(profile), localB))
+        return false;
+
+    std::memcpy(transformA, localA, sizeof(localA));
+    std::memcpy(transformB, localB, sizeof(localB));
+    return true;
+}
+
+void AppendAddonCarSwapCandidate(void* self)
+{
+    const uint32_t hit =
+        g_addonCarSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    g_addonCarSwapHsmObject.store(object, std::memory_order_release);
+    g_addonCarSwapCandidateIndex.store(-1, std::memory_order_release);
+
+    if (!self || !g_addonTestRowReady.load(std::memory_order_acquire))
+        return;
+
+    uint32_t candidateCount = 0;
+    uint32_t nativeCandidateBase = 0;
+    if (!ReadU32(object + 38480, candidateCount) ||
+        !ReadU32(object + 38676, nativeCandidateBase) ||
+        nativeCandidateBase >= 239 ||
+        candidateCount != nativeCandidateBase + 1 ||
+        candidateCount >= 240 ||
+        !ReadableRange(object + 80,
+                      static_cast<size_t>(candidateCount + 1) * 160u)) {
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=table-header count=%u nativeBase=%u",
+                 hit, candidateCount, nativeCandidateBase);
+        return;
+    }
+
+    uint32_t spawnParameter = 0;
+    bool donorFound = false;
+    for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
+        const uintptr_t nativeRow =
+            object + 80u + static_cast<uintptr_t>(i) * 160u;
+        uint32_t vehicleId = 0;
+        if (!ReadU32(nativeRow + 0x64, vehicleId))
+            return;
+        if (vehicleId == kDonorVehicleId) {
+            donorFound = ReadU32(nativeRow + 0x70, spawnParameter);
+            break;
+        }
+    }
+    if (!donorFound) {
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=donor-spawn-parameter donor=%u",
+                 hit, kDonorVehicleId);
+        return;
+    }
+
+    alignas(16) uint32_t transformA[4]{};
+    alignas(16) uint32_t transformB[4]{};
+    if (!CaptureAddonPlayerTransforms(object, transformA, transformB)) {
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=player-transform",
+                 hit);
+        return;
+    }
+
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return;
+
+    using AddonCarSwapCandidateBuildFn =
+        int (__thiscall*)(void* row, uint32_t initialVehicleId,
+                          uint32_t spawnParameter, uint32_t selectionKey,
+                          uint32_t noSpotKey, uint32_t reservedKey,
+                          const void* transformA, const void* transformB);
+    auto buildCandidate = reinterpret_cast<AddonCarSwapCandidateBuildFn>(
+        imageBase + 0x0033B440); // sub_73B440
+
+    const int32_t candidateIndex = static_cast<int32_t>(candidateCount);
+    const uintptr_t row = object + 80u +
+        static_cast<uintptr_t>(candidateIndex) * 160u;
+
+    // row+0x60 = EasyDrive selection key; row+0x68 = no-spot key (-1).
+    // The vehicle ID remains zero until EasyDrive actually publishes this key.
+    buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
+                   kAddonTestVehicleId, 0xFFFFFFFFu, 0,
+                   transformA, transformB);
+
+    uint32_t key = 0, vehicleId = 0, noSpotKey = 0, reservedKey = 0;
+    uint32_t spawnAfter = 0, transformMode = 0, state = 0;
+    const bool rowReady =
+        ReadU32(row + 0x60, key) &&
+        ReadU32(row + 0x64, vehicleId) &&
+        ReadU32(row + 0x68, noSpotKey) &&
+        ReadU32(row + 0x6C, reservedKey) &&
+        ReadU32(row + 0x70, spawnAfter) &&
+        ReadU32(row + 0x74, transformMode) &&
+        ReadU32(row + 0x78, state) &&
+        key == kAddonTestVehicleId && vehicleId == 0 &&
+        noSpotKey == 0xFFFFFFFFu && reservedKey == 0 &&
+        spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
+        state == 0;
+    if (!rowReady ||
+        !WriteU32Checked(object + 38480, candidateCount + 1)) {
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation row=%08X fields={key:%u,vehicle:%u,noSpot:%08X,reserved:%08X,spawn:%08X,transform:%08X,state:%u}",
+                 hit, static_cast<uint32_t>(row), key, vehicleId,
+                 noSpotKey, reservedKey, spawnAfter, transformMode, state);
+        return;
+    }
+
+    g_addonCarSwapCandidateIndex.store(candidateIndex, std::memory_order_release);
+    if (hit <= 16) {
+        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X noSpotKey=-1 transforms=player",
+             hit, static_cast<uint32_t>(object), candidateIndex,
+             candidateCount, candidateCount + 1, nativeCandidateBase,
+             static_cast<uint32_t>(row), kAddonTestVehicleId,
+             spawnParameter);
+    }
+}
+
+void ArmAddonCarSwapCandidate(uint32_t targetKey)
+{
+    const uintptr_t hsmObject =
+        g_addonCarSwapHsmObject.load(std::memory_order_acquire);
+    const int32_t candidateIndex =
+        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+    if (!hsmObject || candidateIndex < 0 || candidateIndex >= 240)
+        return;
+
+    const uintptr_t row = hsmObject + 80u +
+        static_cast<uintptr_t>(candidateIndex) * 160u;
+    if (targetKey != kAddonTestVehicleId) {
+        WriteU32Checked(row + 0x64, 0);
+        return;
+    }
+
+    alignas(16) uint32_t transformA[4]{};
+    alignas(16) uint32_t transformB[4]{};
+    if (!CaptureAddonPlayerTransforms(hsmObject, transformA, transformB)) {
+        WriteU32Checked(row + 0x64, 0);
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=player-transform key=%u index=%d",
+             targetKey, candidateIndex);
+        return;
+    }
+
+    const bool positionWritten =
+        WriteMemoryChecked(row + 0x40, transformA, sizeof(transformA));
+    const bool orientationWritten =
+        WriteMemoryChecked(row + 0x50, transformB, sizeof(transformB));
+    const bool vehicleWritten =
+        positionWritten && orientationWritten &&
+        WriteU32Checked(row + 0x64, kAddonTestVehicleId);
+    if (!vehicleWritten) {
+        WriteU32Checked(row + 0x64, 0);
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write index=%d writes={%u,%u}",
+             candidateIndex, positionWritten ? 1u : 0u,
+             orientationWritten ? 1u : 0u);
+        return;
+    }
+
+    LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player",
+         kAddonTestVehicleId, candidateIndex);
+}
+
+int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
+{
+    const int result = g_carSwapCandidateTableBuild
+        ? g_carSwapCandidateTableBuild(self) : 0;
+    AppendAddonCarSwapCandidate(self);
+    return result;
+}
+
+int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
+{
+    const int result = g_carSwapTransitionBegin
+        ? g_carSwapTransitionBegin(self) : 0;
+
+    const uintptr_t hsmObject =
+        g_addonCarSwapHsmObject.load(std::memory_order_acquire);
+    const int32_t candidateIndex =
+        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+    if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
+        candidateIndex >= 0 && candidateIndex < 240) {
+        uint32_t selectedIndex = 0xFFFFFFFFu;
+        if (ReadU32(hsmObject + 38536, selectedIndex) &&
+            selectedIndex == static_cast<uint32_t>(candidateIndex)) {
+            if (WriteU32Checked(hsmObject + 38584, 0xFFFFFFFFu)) {
+                LOGF("[addon][carswap-addon-candidate] action=transition-begin index=%d hsmSpotKey=-1",
+                     candidateIndex);
+            }
+        }
+    }
+    return result;
+}
+
+void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
+                                             int candidateIndex)
+{
+    const uintptr_t hsmObject =
+        g_addonCarSwapHsmObject.load(std::memory_order_acquire);
+    const int32_t syntheticIndex =
+        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+    if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
+        candidateIndex == syntheticIndex && syntheticIndex >= 0) {
+        const uint32_t hit =
+            g_carSwapCandidateCleanupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] action=skip-native-cleanup index=%d",
+                 candidateIndex);
+        return;
+    }
+
+    if (g_carSwapCandidateCleanup)
+        g_carSwapCandidateCleanup(self, candidateIndex);
+}
+
+bool __fastcall HookedCarSwapUsedSpotBefore(void* self, void* edx,
+                                            void* spotRecord)
+{
+    if (!spotRecord) {
+        const uint32_t hit =
+            g_carSwapUsedSpotBeforeNullHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 16)
+            LOGF("[addon][carswap-no-spot] UsedSpotBefore null record -> false hit=%u",
+                 hit);
+        return false;
+    }
+    return g_carSwapUsedSpotBefore
+        ? g_carSwapUsedSpotBefore(self, spotRecord) : false;
+}
+
+void __fastcall HookedEasyDriveSetDestination(void* self, void* edx, int argument)
+{
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t selectedChild = 0;
+    uint32_t spatialKey = 0;
+    if (ReadU32(object + 216, selectedChild) && selectedChild &&
+        ReadU32(static_cast<uintptr_t>(selectedChild) + 0x04, spatialKey) &&
+        spatialKey == 0xFFFFFFFFu) {
+        const uint32_t hit =
+            g_easyDriveSetDestinationBlockedHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 16)
+            LOGF("[addon][easy-drive-no-spot-child] SET DESTINATION blocked hit=%u child=%08X spatialKey=-1",
+                 hit, selectedChild);
+        return;
+    }
+
+    if (g_easyDriveSetDestination)
+        g_easyDriveSetDestination(self, argument);
+}
+
 int __cdecl HookedCarSwapTargetSet(int targetKey)
 {
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     uint32_t beforeKey = 0, beforeMirror = 0;
     ReadCarSwapRuntimeGlobals(beforeKey, beforeMirror);
     const int result = g_carSwapTargetSet ? g_carSwapTargetSet(targetKey) : targetKey;
+    ArmAddonCarSwapCandidate(static_cast<uint32_t>(targetKey));
     uint32_t afterKey = 0, afterMirror = 0;
     ReadCarSwapRuntimeGlobals(afterKey, afterMirror);
     const uint32_t hit =
@@ -13065,29 +13587,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapAlternateTarget)));
         }
 
-        // Passive CarSwap traces: target-key publication, candidate matching,
-        // spatial-spot visibility, and the HSM Jackspots data lookup.
-        const lm_address_t carSwapTargetSetTarget =
-            static_cast<lm_address_t>(module.base + kCarSwapTargetSetRva);
-        if (LM_SigScan(kCarSwapTargetSetSignature, carSwapTargetSetTarget, 64) ==
-            carSwapTargetSetTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(carSwapTargetSetTarget,
-                            reinterpret_cast<lm_address_t>(&HookedCarSwapTargetSet),
-                            &trampoline)) {
-                g_carSwapTargetSet = reinterpret_cast<CarSwapTargetSetFn>(trampoline);
-                LOGF("[addon] CarSwap target-key trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] CarSwap target-key trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)));
-            }
-        } else {
-            LOGF("[addon] CarSwap target-key signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)));
-        }
-
         const lm_address_t carSwapCandidateEligibilityTarget =
             static_cast<lm_address_t>(module.base + kCarSwapCandidateEligibilityRva);
         if (LM_SigScan(kCarSwapCandidateEligibilitySignature,
@@ -13224,6 +13723,146 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotDataLookupTarget)));
         }
 
+        }
+
+
+        // Functional Solo ADDON path. These hooks run only on candidate-table
+        // construction, selection, transition start, cleanup and explicit
+        // Set Destination. No per-tick CarSwap functions are hooked here.
+        const lm_address_t carSwapTargetSetTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapTargetSetRva);
+        if (LM_SigScan(kCarSwapTargetSetSignature,
+                       carSwapTargetSetTarget, 64) == carSwapTargetSetTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapTargetSetTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapTargetSet),
+                            &trampoline)) {
+                g_carSwapTargetSet = reinterpret_cast<CarSwapTargetSetFn>(trampoline);
+                LOGF("[addon] CarSwap ADDON selection hook installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap ADDON selection hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap ADDON selection signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTargetSetTarget)));
+        }
+
+        const lm_address_t carSwapCandidateTableBuildTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapCandidateTableBuildRva);
+        if (LM_SigScan(kCarSwapCandidateTableBuildSignature,
+                       carSwapCandidateTableBuildTarget, 64) ==
+            carSwapCandidateTableBuildTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapCandidateTableBuildTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateTableBuild),
+                            &trampoline)) {
+                g_carSwapCandidateTableBuild =
+                    reinterpret_cast<CarSwapCandidateTableBuildFn>(trampoline);
+                LOGF("[addon] CarSwap ADDON candidate-table hook installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateTableBuildTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap ADDON candidate-table hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateTableBuildTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap ADDON candidate-table signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateTableBuildTarget)));
+        }
+
+        const lm_address_t carSwapTransitionBeginTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapTransitionBeginRva);
+        if (LM_SigScan(kCarSwapTransitionBeginSignature,
+                       carSwapTransitionBeginTarget, 64) ==
+            carSwapTransitionBeginTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapTransitionBeginTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapTransitionBegin),
+                            &trampoline)) {
+                g_carSwapTransitionBegin =
+                    reinterpret_cast<CarSwapTransitionBeginFn>(trampoline);
+                LOGF("[addon] CarSwap ADDON transition hook installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTransitionBeginTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap ADDON transition hook installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTransitionBeginTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap ADDON transition signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapTransitionBeginTarget)));
+        }
+
+        const lm_address_t carSwapCandidateCleanupTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapCandidateCleanupRva);
+        if (LM_SigScan(kCarSwapCandidateCleanupSignature,
+                       carSwapCandidateCleanupTarget, 64) ==
+            carSwapCandidateCleanupTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapCandidateCleanupTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateCleanup),
+                            &trampoline)) {
+                g_carSwapCandidateCleanup =
+                    reinterpret_cast<CarSwapCandidateCleanupFn>(trampoline);
+                LOGF("[addon] CarSwap ADDON cleanup guard installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateCleanupTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap ADDON cleanup guard installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateCleanupTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap ADDON cleanup signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateCleanupTarget)));
+        }
+
+        const lm_address_t carSwapUsedSpotBeforeTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapUsedSpotBeforeRva);
+        if (LM_SigScan(kCarSwapUsedSpotBeforeSignature,
+                       carSwapUsedSpotBeforeTarget, 64) ==
+            carSwapUsedSpotBeforeTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapUsedSpotBeforeTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapUsedSpotBefore),
+                            &trampoline)) {
+                g_carSwapUsedSpotBefore =
+                    reinterpret_cast<CarSwapUsedSpotBeforeFn>(trampoline);
+                LOGF("[addon] CarSwap ADDON no-spot null guard installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapUsedSpotBeforeTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap ADDON no-spot null-guard installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapUsedSpotBeforeTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap ADDON no-spot null-guard signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapUsedSpotBeforeTarget)));
+        }
+
+        const lm_address_t easyDriveSetDestinationTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveSetDestinationRva);
+        if (LM_SigScan(kEasyDriveSetDestinationSignature,
+                       easyDriveSetDestinationTarget, 64) ==
+            easyDriveSetDestinationTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(easyDriveSetDestinationTarget,
+                            reinterpret_cast<lm_address_t>(&HookedEasyDriveSetDestination),
+                            &trampoline)) {
+                g_easyDriveSetDestination =
+                    reinterpret_cast<EasyDriveSetDestinationFn>(trampoline);
+                LOGF("[addon] EasyDrive ADDON Set Destination guard installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveSetDestinationTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] EasyDrive ADDON Set Destination guard installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveSetDestinationTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive ADDON Set Destination guard signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveSetDestinationTarget)));
         }
 
         // CarSwap hot-path rates were captured in the diagnostic log. Do not install
