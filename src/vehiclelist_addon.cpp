@@ -5780,36 +5780,54 @@ char __fastcall HookedEasyDriveEventDispatch(
     // ADDON no-spot tuple, route to the native selected-child activation callback
     // (sub_803C60) instead. That callback publishes child[0] through sub_73B7D0,
     // allowing the existing CarSwap candidate/HSM path to perform the actual swap.
-    if (std::strcmp(safeName, "SelectLocation0") == 0 &&
-        g_easyDriveSelectedChildActivate) {
+    if (std::strcmp(safeName, "SelectLocation0") == 0) {
         const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-        uint32_t modelRow = 0, selectedChild = 0;
-        uint32_t selectedVehicleId = 0, childSelection = 0;
-        uint32_t childSpatialKey = 0, childLabel = 0;
-        const bool selectedRowsReadable =
+        uint32_t modelRow = 0, selectedChild = 0, selectedVehicleId = 0;
+        uint32_t childSelection = 0, childSpatialKey = 0, childLabel = 0;
+        const bool modelPointerReadable =
             ReadU32(object + 0xD4, modelRow) &&
+            modelRow &&
+            ReadableRange(static_cast<uintptr_t>(modelRow), 56);
+        const bool modelIdReadable = modelPointerReadable &&
+            ReadU32(static_cast<uintptr_t>(modelRow) + 0x28, selectedVehicleId);
+        const bool childPointerReadable =
             ReadU32(object + 0xD8, selectedChild) &&
-            modelRow && selectedChild &&
-            ReadableRange(static_cast<uintptr_t>(modelRow), 56) &&
-            ReadableRange(static_cast<uintptr_t>(selectedChild), 12) &&
-            ReadU32(static_cast<uintptr_t>(modelRow) + 0x28, selectedVehicleId) &&
+            selectedChild &&
+            ReadableRange(static_cast<uintptr_t>(selectedChild), 12);
+        const bool childTupleReadable = childPointerReadable &&
             ReadU32(static_cast<uintptr_t>(selectedChild) + 0x00, childSelection) &&
             ReadU32(static_cast<uintptr_t>(selectedChild) + 0x04, childSpatialKey) &&
             ReadU32(static_cast<uintptr_t>(selectedChild) + 0x08, childLabel);
         const bool isAddonNoSpotChild =
-            selectedRowsReadable &&
-            selectedVehicleId == kAddonTestVehicleId &&
+            childTupleReadable &&
             childSelection == kAddonTestVehicleId &&
             childSpatialKey == 0xFFFFFFFFu &&
             childLabel == kAddonSwapCarStringId;
-        if (isAddonNoSpotChild) {
+
+        if (hit <= 128) {
+            LOGF("[addon][easy-drive-direct-swap-check] hit=%u self=%08X activateHook=%08X model={ptr:%08X,ptrReadable:%u,idReadable:%u,id:%u} child={ptr:%08X,ptrReadable:%u,tupleReadable:%u,values:{%08X,%08X,%08X}} addonChildMatch=%u caller=%08X",
+                 hit, static_cast<uint32_t>(object),
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+                     g_easyDriveSelectedChildActivate)),
+                 modelRow, modelPointerReadable ? 1u : 0u,
+                 modelIdReadable ? 1u : 0u, selectedVehicleId,
+                 selectedChild, childPointerReadable ? 1u : 0u,
+                 childTupleReadable ? 1u : 0u, childSelection,
+                 childSpatialKey, childLabel, isAddonNoSpotChild ? 1u : 0u,
+                 static_cast<uint32_t>(caller));
+        }
+
+        // Match only the complete synthetic child tuple. The model pointer is
+        // diagnostic context, not a prerequisite: native EasyDrive can refresh
+        // its selected model row independently while retaining the child tuple.
+        if (isAddonNoSpotChild && g_easyDriveSelectedChildActivate) {
             uint32_t targetBefore = 0, mirrorBefore = 0;
             ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
             g_easyDriveSelectedChildActivate(self);
             uint32_t targetAfter = 0, mirrorAfter = 0;
             ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
             if (hit <= 128) {
-                LOGF("[addon][easy-drive-direct-swap] action=ACTIVATE_ADDON_CHILD hit=%u self=%08X model=%08X selectedVehicle=%u child=%08X tuple={%08X,%08X,%08X} target={%08X,%08X}->{%08X,%08X} caller=%08X",
+                LOGF("[addon][easy-drive-direct-swap] action=ACTIVATE_ADDON_CHILD hit=%u self=%08X model={%08X,id:%u} child=%08X tuple={%08X,%08X,%08X} target={%08X,%08X}->{%08X,%08X} caller=%08X",
                      hit, static_cast<uint32_t>(object), modelRow,
                      selectedVehicleId, selectedChild, childSelection,
                      childSpatialKey, childLabel, targetBefore, mirrorBefore,
