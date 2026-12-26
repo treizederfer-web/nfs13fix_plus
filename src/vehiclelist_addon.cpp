@@ -2413,6 +2413,8 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
         forceAddonActive ? static_cast<uint8_t>(flags | 1u) : flags;
     uint8_t* result =
         g_manufacturerGroupInsert(self, parentKey, childKey, effectiveFlags);
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return result;
 
     const uint32_t hit =
         g_manufacturerGroupInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2456,6 +2458,8 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
 {
     if (!g_manufacturerGroupQuery)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupQuery(self);
 
     // sub_300CA0 evaluates the entire hierarchy from its root node. The
     // root's key is the category marker, not a manufacturer/vehicle ID, so
@@ -2925,6 +2929,8 @@ int __cdecl HookedManufacturerScalarCallback(int value)
 {
     if (!g_manufacturerScalarCallback)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerScalarCallback(value);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
@@ -2950,6 +2956,8 @@ int __fastcall HookedManufacturerScalarSelectBranch(
 {
     if (!g_manufacturerScalarSelectBranch)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerScalarSelectBranch(self, valueId);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int result = g_manufacturerScalarSelectBranch(self, valueId);
@@ -2969,6 +2977,8 @@ char* __fastcall HookedManufacturerScalarFallback(
 {
     if (!g_manufacturerScalarFallback)
         return nullptr;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerScalarFallback(self, valueId);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     char* const result = g_manufacturerScalarFallback(self, valueId);
@@ -2987,6 +2997,8 @@ char __fastcall HookedManufacturerSoloModeGate(void* self, void* edx)
 {
     if (!g_manufacturerSoloModeGate)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerSoloModeGate(self, edx);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const char result = g_manufacturerSoloModeGate(self, edx);
@@ -3153,6 +3165,8 @@ int __fastcall HookedManufacturerScalarLookup(
 {
     if (!g_manufacturerScalarLookup)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerScalarLookup(self, edx, decodedValue);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int result = g_manufacturerScalarLookup(self, edx, decodedValue);
@@ -3173,6 +3187,8 @@ int __cdecl HookedManufacturerPairCallback(int arguments)
 {
     if (!g_manufacturerPairCallback)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerPairCallback(arguments);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
@@ -3465,6 +3481,8 @@ int __fastcall HookedManufacturerGroupMark(
 {
     if (!g_manufacturerGroupMark)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupMark(self, contextKey, markerKey);
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint16_t countBefore = 0;
@@ -3521,6 +3539,8 @@ char __fastcall HookedManufacturerResourceRecordFilter(
 {
     if (!g_manufacturerResourceRecordFilter)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerResourceRecordFilter(self, record);
 
     const char result = g_manufacturerResourceRecordFilter(self, record);
     if (result)
@@ -4290,11 +4310,13 @@ bool BeginManufacturerCatalogGateOverride(
     overrideState.stateAddress = flagAddress;
     overrideState.originalFlag = stateFlag;
     overrideState.active = true;
-    LOGF("[addon][manufacturer-solo-catalog-gate] phase=before kind=%s hit=%u group=%p state=%08X key=%08X dirty=%u e8=%u->1 captured=%08X",
-         kind, hit, self, stateObject, stateKey,
-         static_cast<unsigned>(dirtyFlag),
-         static_cast<unsigned>(stateFlag),
-         static_cast<uint32_t>(capturedState));
+    if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        LOGF("[addon][manufacturer-solo-catalog-gate] phase=before kind=%s hit=%u group=%p state=%08X key=%08X dirty=%u e8=%u->1 captured=%08X",
+             kind, hit, self, stateObject, stateKey,
+             static_cast<unsigned>(dirtyFlag),
+             static_cast<unsigned>(stateFlag),
+             static_cast<uint32_t>(capturedState));
+    }
     return true;
 }
 
@@ -4318,9 +4340,11 @@ void EndManufacturerCatalogGateOverride(
             capturedState != 0 && overrideStateObject == capturedState) {
             // Keep the bit asserted only on the exact Solo state captured from
             // the original 0x5F62F context. A process restart clears this probe.
-            LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=1 finalReadable=1 restored=0 retained=1 state=%08X",
-                 kind, hit, static_cast<unsigned>(currentFlag),
-                 static_cast<uint32_t>(capturedState));
+            if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
+                LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=1 finalReadable=1 restored=0 retained=1 state=%08X",
+                     kind, hit, static_cast<unsigned>(currentFlag),
+                     static_cast<uint32_t>(capturedState));
+            }
             overrideState.active = false;
             return;
         }
@@ -4340,13 +4364,15 @@ void EndManufacturerCatalogGateOverride(
         }
     }
 
-    uint8_t finalFlag = 0;
-    const bool finalReadable =
-        ReadU8(overrideState.stateAddress, finalFlag);
-    LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=%u finalReadable=%u restored=%u",
-         kind, hit, static_cast<unsigned>(currentFlag),
-         static_cast<unsigned>(finalFlag), finalReadable ? 1u : 0u,
-         restored ? 1u : 0u);
+    if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        uint8_t finalFlag = 0;
+        const bool finalReadable =
+            ReadU8(overrideState.stateAddress, finalFlag);
+        LOGF("[addon][manufacturer-solo-catalog-gate] phase=after kind=%s hit=%u e8Current=%u e8Final=%u finalReadable=%u restored=%u",
+             kind, hit, static_cast<unsigned>(currentFlag),
+             static_cast<unsigned>(finalFlag), finalReadable ? 1u : 0u,
+             restored ? 1u : 0u);
+    }
     overrideState.active = false;
 }
 
@@ -4354,6 +4380,14 @@ void __fastcall HookedManufacturerGroupUpdateA(void* self, void* edx)
 {
     if (!g_manufacturerGroupUpdateA)
         return;
+
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        ManufacturerCatalogGateOverride gateOverride{};
+        BeginManufacturerCatalogGateOverride(self, "update-A", 0, gateOverride);
+        g_manufacturerGroupUpdateA(self);
+        EndManufacturerCatalogGateOverride("update-A", 0, gateOverride);
+        return;
+    }
 
     const uint32_t hit =
         g_manufacturerGroupUpdateAHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4378,6 +4412,14 @@ void __fastcall HookedManufacturerGroupUpdateB(void* self, void* edx)
 {
     if (!g_manufacturerGroupUpdateB)
         return;
+
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        ManufacturerCatalogGateOverride gateOverride{};
+        BeginManufacturerCatalogGateOverride(self, "update-B", 0, gateOverride);
+        g_manufacturerGroupUpdateB(self);
+        EndManufacturerCatalogGateOverride("update-B", 0, gateOverride);
+        return;
+    }
 
     const uint32_t hit =
         g_manufacturerGroupUpdateBHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4613,6 +4655,9 @@ int __fastcall HookedManufacturerStateInitializeLightweight(void* self, void* ed
 {
     if (!g_manufacturerStateInitialize)
         return 0;
+    // The light wrapper's resource-map inventory is RE-only.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerStateInitialize(self, key);
 
     const uint32_t hit =
         g_manufacturerStateInitializeHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4751,6 +4796,8 @@ char __fastcall HookedResourceComponentFind(void* self, void* edx,
 {
     if (!g_resourceComponentFind)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_resourceComponentFind(self, componentType);
 
     const char result = g_resourceComponentFind(self, componentType);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -4791,6 +4838,24 @@ int __fastcall HookedManufacturerContextUpdate(void* self, void* edx, uint32_t k
 {
     if (!g_manufacturerContextUpdate)
         return 0;
+
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        if (key == kManufacturerProbeOriginalKey) {
+            const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+            uint8_t initializeFlag = 1;
+            uint32_t stateObject = 0;
+            if (ReadU8(object + 0x2E7F, initializeFlag) &&
+                initializeFlag == 0 &&
+                ReadU32(object + 0x04, stateObject) &&
+                stateObject != 0) {
+                uintptr_t noProbeTarget = 0;
+                g_manufacturerProbeTargetState.compare_exchange_strong(
+                    noProbeTarget, static_cast<uintptr_t>(stateObject),
+                    std::memory_order_relaxed);
+            }
+        }
+        return g_manufacturerContextUpdate(self, key);
+    }
 
     const uint32_t hit =
         g_manufacturerContextUpdateHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4949,6 +5014,8 @@ int __fastcall HookedManufacturerResourceRefresh(void* self, void* edx)
 {
     if (!g_manufacturerResourceRefresh)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerResourceRefresh(self);
 
     const uint32_t hit =
         g_manufacturerResourceRefreshHits.fetch_add(1, std::memory_order_relaxed) + 1;
