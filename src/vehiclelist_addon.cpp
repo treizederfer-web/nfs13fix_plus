@@ -8336,43 +8336,38 @@ __declspec(noinline) int __fastcall HookedVehicleResourcePairScan(
     const bool contextUpdateCaller = callerRva == 0x00193AFA;
     const bool knownCaller = contextUpdateCaller ||
         callerRva == 0x001EFC47;   // sub_1EEC20, IDA 0x1EEC42 + call length
+    const uintptr_t pairAddress = reinterpret_cast<uintptr_t>(pair);
 
     uint32_t addonSlot = 0xFFFFFFFFu;
-    const uintptr_t pairAddress = reinterpret_cast<uintptr_t>(pair);
-    if (contextUpdateCaller && pair) {
-        for (uint32_t i = 0; i < 16; ++i) {
-            if (g_addonTestPairAddresses[i].load(std::memory_order_relaxed) ==
-                pairAddress) {
-                addonSlot = i;
-                break;
-            }
-        }
-    }
-
     uint32_t hit = 0;
     uint32_t addonTraceHit = 0;
-    uint32_t pairObject = 0;
-    uint32_t pairOffset = 0;
-    uint32_t objectField = 0;
-    uint32_t resourcePointer = 0;
-    const bool pairRead = pair &&
-        ReadU32(pairAddress, pairObject) &&
-        ReadU32(pairAddress + sizeof(uint32_t), pairOffset);
-    const bool objectFieldRead = pairRead && pairObject &&
-        ReadU32(static_cast<uintptr_t>(pairObject) + 0x28, objectField);
-    const bool resourcePointerRead = objectFieldRead && objectField &&
-        ReadU32(static_cast<uintptr_t>(objectField) + pairOffset + 0x0C,
-                resourcePointer);
-
     if (knownCaller) {
         hit = g_vehicleResourcePairScanHits.fetch_add(
                   1, std::memory_order_relaxed) + 1;
-        // A matching ADDON pair is worth logging even after the global sample
-        // budget has been consumed by unrelated native vehicle updates.
-        if (addonSlot < 16) {
-            addonTraceHit = g_addonContextPairTraceHits.fetch_add(
-                                1, std::memory_order_relaxed) + 1;
+        if (contextUpdateCaller && pair) {
+            for (uint32_t i = 0; i < 16; ++i) {
+                if (g_addonTestPairAddresses[i].load(std::memory_order_relaxed) ==
+                    pairAddress) {
+                    addonSlot = i;
+                    addonTraceHit = g_addonContextPairTraceHits.fetch_add(
+                                        1, std::memory_order_relaxed) + 1;
+                    break;
+                }
+            }
         }
+
+        uint32_t pairObject = 0;
+        uint32_t pairOffset = 0;
+        uint32_t objectField = 0;
+        uint32_t resourcePointer = 0;
+        const bool pairRead = pair &&
+            ReadU32(pairAddress, pairObject) &&
+            ReadU32(pairAddress + sizeof(uint32_t), pairOffset);
+        const bool objectFieldRead = pairRead && pairObject &&
+            ReadU32(static_cast<uintptr_t>(pairObject) + 0x28, objectField);
+        const bool resourcePointerRead = objectFieldRead && objectField &&
+            ReadU32(static_cast<uintptr_t>(objectField) + pairOffset + 0x0C,
+                    resourcePointer);
 
         // A crash inside the original function will still leave this pre-call
         // record in the log. ReadU32 uses VirtualQuery before touching memory.
@@ -8387,65 +8382,65 @@ __declspec(noinline) int __fastcall HookedVehicleResourcePairScan(
                  static_cast<uint32_t>(caller),
                  static_cast<uint32_t>(callerRva));
         }
-    }
 
-    if (addonSlot < 16 && addonTraceHit <= 64) {
-        uint8_t slotFlagA = 0, slotFlagB = 0;
-        const uintptr_t slotContext = reinterpret_cast<uintptr_t>(self);
-        const bool slotFlagARead = ReadU8(slotContext + 0x18, slotFlagA);
-        const bool slotFlagBRead = ReadU8(slotContext + 0x19, slotFlagB);
+        if (addonSlot < 16 && addonTraceHit <= 64) {
+            uint8_t slotFlagA = 0, slotFlagB = 0;
+            const uintptr_t slotContext = reinterpret_cast<uintptr_t>(self);
+            const bool slotFlagARead = ReadU8(slotContext + 0x18, slotFlagA);
+            const bool slotFlagBRead = ReadU8(slotContext + 0x19, slotFlagB);
 
-        uint32_t pair4A8Object = 0, pair4A8Offset = 0;
-        uint32_t pair528Object = 0, pair528Offset = 0;
-        uint32_t pair5A8Object = 0, pair5A8Offset = 0;
-        uint32_t pair628Object = 0, pair628Offset = 0;
-        const bool pair4A8Read =
-            ReadU32(pairAddress + 0x80, pair4A8Object) &&
-            ReadU32(pairAddress + 0x84, pair4A8Offset);
-        const bool pair528Read =
-            ReadU32(pairAddress + 0x100, pair528Object) &&
-            ReadU32(pairAddress + 0x104, pair528Offset);
-        const bool pair5A8Read =
-            ReadU32(pairAddress + 0x180, pair5A8Object) &&
-            ReadU32(pairAddress + 0x184, pair5A8Offset);
-        const bool pair628Read =
-            ReadU32(pairAddress + 0x200, pair628Object) &&
-            ReadU32(pairAddress + 0x204, pair628Offset);
+            uint32_t pair4A8Object = 0, pair4A8Offset = 0;
+            uint32_t pair528Object = 0, pair528Offset = 0;
+            uint32_t pair5A8Object = 0, pair5A8Offset = 0;
+            uint32_t pair628Object = 0, pair628Offset = 0;
+            const bool pair4A8Read =
+                ReadU32(pairAddress + 0x80, pair4A8Object) &&
+                ReadU32(pairAddress + 0x84, pair4A8Offset);
+            const bool pair528Read =
+                ReadU32(pairAddress + 0x100, pair528Object) &&
+                ReadU32(pairAddress + 0x104, pair528Offset);
+            const bool pair5A8Read =
+                ReadU32(pairAddress + 0x180, pair5A8Object) &&
+                ReadU32(pairAddress + 0x184, pair5A8Offset);
+            const bool pair628Read =
+                ReadU32(pairAddress + 0x200, pair628Object) &&
+                ReadU32(pairAddress + 0x204, pair628Offset);
 
-        uint32_t pair4A8Field28 = 0;
-        const bool pair4A8Field28Read = pair4A8Read && pair4A8Object &&
-            ReadU32(static_cast<uintptr_t>(pair4A8Object) + 0x28,
-                    pair4A8Field28);
-        uint32_t pair4A8Data40 = 0, pair4A8Data44 = 0;
-        bool pair4A8DataRead = false;
-        if (pair4A8Field28Read && pair4A8Offset) {
-            const uintptr_t dataAddress =
-                static_cast<uintptr_t>(pair4A8Offset) + pair4A8Field28;
-            if (dataAddress <= std::numeric_limits<uintptr_t>::max() - 0x44) {
-                pair4A8DataRead =
-                    ReadU32(dataAddress + 0x40, pair4A8Data40) &&
-                    ReadU32(dataAddress + 0x44, pair4A8Data44);
+            uint32_t pair4A8Field28 = 0;
+            const bool pair4A8Field28Read = pair4A8Read && pair4A8Object &&
+                ReadU32(static_cast<uintptr_t>(pair4A8Object) + 0x28,
+                        pair4A8Field28);
+            uint32_t pair4A8Data40 = 0, pair4A8Data44 = 0;
+            bool pair4A8DataRead = false;
+            if (pair4A8Field28Read && pair4A8Offset) {
+                const uintptr_t dataAddress =
+                    static_cast<uintptr_t>(pair4A8Offset) + pair4A8Field28;
+                if (dataAddress <= std::numeric_limits<uintptr_t>::max() - 0x44) {
+                    pair4A8DataRead =
+                        ReadU32(dataAddress + 0x40, pair4A8Data40) &&
+                        ReadU32(dataAddress + 0x44, pair4A8Data44);
+                }
             }
+
+            const uintptr_t rootAddress =
+                pairAddress - 0x428 - static_cast<uintptr_t>(addonSlot) * 8;
+            const uintptr_t expectedSlotContext = rootAddress +
+                static_cast<uintptr_t>(addonSlot) * 7232 + 12368;
+            const bool slotContextMatch = expectedSlotContext == slotContext;
+
+            LOGF("[addon][vehicle-context-resource-pairs] phase=before hit=%u addonHit=%u slot=%u self=%08X contextMatch=%u flags={%02X,%02X} flagReads={%u,%u} pair428={%08X,%08X,read:%u} pair4A8={%08X,%08X,read:%u} pair4A8Field28={%08X,read:%u} pair4A8Data={%08X,%08X,read:%u} pair528={%08X,%08X,read:%u} pair5A8={%08X,%08X,read:%u} pair628={%08X,%08X,read:%u}",
+                 hit, addonTraceHit, addonSlot, static_cast<uint32_t>(slotContext),
+                 static_cast<unsigned>(slotContextMatch),
+                 static_cast<unsigned>(slotFlagA), static_cast<unsigned>(slotFlagB),
+                 static_cast<unsigned>(slotFlagARead), static_cast<unsigned>(slotFlagBRead),
+                 pairObject, pairOffset, static_cast<unsigned>(pairRead),
+                 pair4A8Object, pair4A8Offset, static_cast<unsigned>(pair4A8Read),
+                 pair4A8Field28, static_cast<unsigned>(pair4A8Field28Read),
+                 pair4A8Data40, pair4A8Data44, static_cast<unsigned>(pair4A8DataRead),
+                 pair528Object, pair528Offset, static_cast<unsigned>(pair528Read),
+                 pair5A8Object, pair5A8Offset, static_cast<unsigned>(pair5A8Read),
+                 pair628Object, pair628Offset, static_cast<unsigned>(pair628Read));
         }
-
-        const uintptr_t rootAddress =
-            pairAddress - 0x428 - static_cast<uintptr_t>(addonSlot) * 8;
-        const uintptr_t expectedSlotContext = rootAddress +
-            static_cast<uintptr_t>(addonSlot) * 7232 + 12368;
-        const bool slotContextMatch = expectedSlotContext == slotContext;
-
-        LOGF("[addon][vehicle-context-resource-pairs] phase=before hit=%u addonHit=%u slot=%u self=%08X contextMatch=%u flags={%02X,%02X} flagReads={%u,%u} pair428={%08X,%08X,read:%u} pair4A8={%08X,%08X,read:%u} pair4A8Field28={%08X,read:%u} pair4A8Data={%08X,%08X,read:%u} pair528={%08X,%08X,read:%u} pair5A8={%08X,%08X,read:%u} pair628={%08X,%08X,read:%u}",
-             hit, addonTraceHit, addonSlot, static_cast<uint32_t>(slotContext),
-             static_cast<unsigned>(slotContextMatch),
-             static_cast<unsigned>(slotFlagA), static_cast<unsigned>(slotFlagB),
-             static_cast<unsigned>(slotFlagARead), static_cast<unsigned>(slotFlagBRead),
-             pairObject, pairOffset, static_cast<unsigned>(pairRead),
-             pair4A8Object, pair4A8Offset, static_cast<unsigned>(pair4A8Read),
-             pair4A8Field28, static_cast<unsigned>(pair4A8Field28Read),
-             pair4A8Data40, pair4A8Data44, static_cast<unsigned>(pair4A8DataRead),
-             pair528Object, pair528Offset, static_cast<unsigned>(pair528Read),
-             pair5A8Object, pair5A8Offset, static_cast<unsigned>(pair5A8Read),
-             pair628Object, pair628Offset, static_cast<unsigned>(pair628Read));
     }
 
     const int result = g_vehicleResourcePairScan(self, pair);
