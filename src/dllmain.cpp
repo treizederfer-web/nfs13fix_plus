@@ -24,8 +24,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d RolloutTrace=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace, cfg.rolloutTrace);
         if (cfg.modLoader) {
             modloader::Init();
             const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
