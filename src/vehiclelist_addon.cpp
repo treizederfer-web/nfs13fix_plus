@@ -6000,9 +6000,12 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
         return false;
     const uintptr_t profile =
         getPlayerProfile(reinterpret_cast<void*>(manager));
-    uint16_t playerEntityIndexBits = 0xFFFFu;
-    if (!profile || !ReadU16(profile + 0x28, playerEntityIndexBits) ||
-        static_cast<int16_t>(playerEntityIndexBits) < 0)
+    uint32_t playerEntityIndex = 0xFFFFFFFFu;
+    if (!profile || !ReadableRange(profile, 0xA4) ||
+        !ReadU32(profile + 0xA0, playerEntityIndex) ||
+        playerEntityIndex == 0xFFFFFFFFu ||
+        playerEntityIndex == 0x0000FFFFu ||
+        playerEntityIndex > 0x7FFFu)
         return false;
 
     alignas(16) uint32_t localA[4]{};
