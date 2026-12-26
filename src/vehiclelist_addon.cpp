@@ -5556,7 +5556,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         }
         // Reuse the already signature-validated VehicleList entry trampoline.
         // This is only used for the one-time descriptor snapshot (hit == 1).
-        const VehicleEntryFindByIdFn findSourceVehicleEntry =
+        const VehicleFindEntryByIdFn findSourceVehicleEntry =
             g_vehicleFindEntryById;
 
         if (sourceItemsReadable && sourceCount) {
@@ -5646,15 +5646,16 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                               reinterpret_cast<void*>(sourceVehicleList), vehicleId)
                         : nullptr;
                     if (vehicleEntry) {
-                        vehicleEntry32 = static_cast<uint32_t>(
-                            reinterpret_cast<uintptr_t>(vehicleEntry));
                         const uintptr_t entry =
                             reinterpret_cast<uintptr_t>(vehicleEntry);
-                        ReadU32(entry + 0x0C, descriptionString);
-                        ReadU32(entry + 0x10, modelString);
-                        ReadU32(entry + 0x14, manufacturerId);
-                        ReadU32(entry + 0x2C, lookupKey);
-                        ReadU32(entry + 0x64, vehicleFlags);
+                        if (ReadableRange(entry, 0x68)) {
+                            vehicleEntry32 = static_cast<uint32_t>(entry);
+                            ReadU32(entry + 0x0C, descriptionString);
+                            ReadU32(entry + 0x10, modelString);
+                            ReadU32(entry + 0x14, manufacturerId);
+                            ReadU32(entry + 0x2C, lookupKey);
+                            ReadU32(entry + 0x64, vehicleFlags);
+                        }
                     }
 
                     // sub_8130E0 copies each source into a 12-byte EasyDrive
