@@ -4807,12 +4807,16 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     uint32_t donorSourceCount = 0;
     uint32_t addonSourceIndex = UINT32_MAX;
     uint32_t donorSourceIndex = UINT32_MAX;
-    uint32_t donorSourceRecord = 0;
-    uint32_t donorSourceWord03 = 0;
-    uint32_t donorSourceWord08 = 0;
-    uint32_t donorSourceWord10 = 0;
-    uint32_t donorSourceWord11 = 0;
-    bool donorSourceFieldsReadable = false;
+    constexpr uint32_t kDonorSourceSampleCapacity = 3;
+    uint32_t donorSourceIndices[kDonorSourceSampleCapacity]{
+        UINT32_MAX, UINT32_MAX, UINT32_MAX
+    };
+    uint32_t donorSourceRecords[kDonorSourceSampleCapacity]{};
+    uint32_t donorSourceWord03[kDonorSourceSampleCapacity]{};
+    uint32_t donorSourceWord08[kDonorSourceSampleCapacity]{};
+    uint32_t donorSourceWord10[kDonorSourceSampleCapacity]{};
+    uint32_t donorSourceWord11[kDonorSourceSampleCapacity]{};
+    bool donorSourceFieldsReadable[kDonorSourceSampleCapacity]{};
     uint32_t firstSourceVehicle = 0;
     uint32_t lastSourceVehicle = 0;
     bool sourceHeaderReadable = false;
@@ -4865,19 +4869,31 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                         addonSourceIndex = i;
                 }
                 if (vehicleId == kDonorVehicleId) {
+                    const uint32_t donorSample = donorSourceCount;
                     ++donorSourceCount;
-                    if (donorSourceIndex == UINT32_MAX) {
+                    if (donorSourceIndex == UINT32_MAX)
                         donorSourceIndex = i;
-                        donorSourceRecord = item32;
+
+                    // A model row aggregates one 12-byte child for every source
+                    // record with this vehicle ID. Capture the first three source
+                    // records independently so the child array can be matched
+                    // against the inputs instead of assuming they are one record.
+                    if (donorSample < kDonorSourceSampleCapacity) {
+                        donorSourceIndices[donorSample] = i;
+                        donorSourceRecords[donorSample] = item32;
                         if (static_cast<uintptr_t>(item32) <= maxAddress - 0x30 &&
                             ReadableRange(static_cast<uintptr_t>(item32), 0x30)) {
                             const uintptr_t donorRecord =
                                 static_cast<uintptr_t>(item32);
-                            donorSourceFieldsReadable =
-                                ReadU32(donorRecord + 0x0C, donorSourceWord03) &&
-                                ReadU32(donorRecord + 0x20, donorSourceWord08) &&
-                                ReadU32(donorRecord + 0x28, donorSourceWord10) &&
-                                ReadU32(donorRecord + 0x2C, donorSourceWord11);
+                            donorSourceFieldsReadable[donorSample] =
+                                ReadU32(donorRecord + 0x0C,
+                                        donorSourceWord03[donorSample]) &&
+                                ReadU32(donorRecord + 0x20,
+                                        donorSourceWord08[donorSample]) &&
+                                ReadU32(donorRecord + 0x28,
+                                        donorSourceWord10[donorSample]) &&
+                                ReadU32(donorRecord + 0x2C,
+                                        donorSourceWord11[donorSample]);
                         }
                     }
                 }
@@ -5018,12 +5034,21 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
              addonCarManufacturerIndex, addonCarManufacturerId,
              addonModelIndex);
 
-        if (donorSourceRecord || donorModelIndex != UINT32_MAX) {
-            LOGF("[addon][easy-drive-donor-template] source={index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X} output={manufacturerIndex:%u,modelIndex:%u,makerWords:{%08X,%08X,%08X,%08X,%08X,%08X},modelWords:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X},child:{count:%u,capacity:%u,array:%08X,entries:[{%08X,%08X,%08X},{%08X,%08X,%08X},{%08X,%08X,%08X}]}}",
-                 donorSourceIndex, donorSourceRecord,
-                 donorSourceFieldsReadable ? 1u : 0u,
-                 donorSourceWord03, donorSourceWord08,
-                 donorSourceWord10, donorSourceWord11,
+        if (donorSourceCount || donorModelIndex != UINT32_MAX) {
+            LOGF("[addon][easy-drive-donor-template] sourceCount=%u sourceSamples:[{index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X},{index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X},{index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X}] output={manufacturerIndex:%u,modelIndex:%u,makerWords:{%08X,%08X,%08X,%08X,%08X,%08X},modelWords:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X},child:{count:%u,capacity:%u,array:%08X,entries:[{%08X,%08X,%08X},{%08X,%08X,%08X},{%08X,%08X,%08X}]}}",
+                 donorSourceCount,
+                 donorSourceIndices[0], donorSourceRecords[0],
+                 donorSourceFieldsReadable[0] ? 1u : 0u,
+                 donorSourceWord03[0], donorSourceWord08[0],
+                 donorSourceWord10[0], donorSourceWord11[0],
+                 donorSourceIndices[1], donorSourceRecords[1],
+                 donorSourceFieldsReadable[1] ? 1u : 0u,
+                 donorSourceWord03[1], donorSourceWord08[1],
+                 donorSourceWord10[1], donorSourceWord11[1],
+                 donorSourceIndices[2], donorSourceRecords[2],
+                 donorSourceFieldsReadable[2] ? 1u : 0u,
+                 donorSourceWord03[2], donorSourceWord08[2],
+                 donorSourceWord10[2], donorSourceWord11[2],
                  donorManufacturerIndex, donorModelIndex,
                  donorMakerWords[0], donorMakerWords[1],
                  donorMakerWords[2], donorMakerWords[3],
