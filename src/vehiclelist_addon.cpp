@@ -1587,7 +1587,12 @@ const char kEasyDriveManufacturerListBuildSignature[] =
 // +0x14E40. sub_6FC970 requests resource key 0x0E92CB/type 17 and writes the
 // returned descriptor pair to +0x41B0/+0x41B4. This probe compares its live
 // object with the descriptor manager later consumed by the Solo EasyDrive builder.
-constexpr uintptr_t kVehicleDescriptorCatalogLoadRva = 0x002FC970; // sub_6FC970
+// Trace the Solo descriptor-to-EasyDrive boundary after native population.
+constexpr uintptr_t kEasyDriveSoloPopulateRva = 0x004130E0; // IDA sub_8130E0
+const char kEasyDriveSoloPopulateSignature[] =
+    "83 EC 3C 55 56 8B E9 57 8B BD DC 00 00 00 81 C7 70 ED 02 00";
+
+
 const char kVehicleDescriptorCatalogLoadSignature[] =
     "83 EC 28 55 8B E9 8B 85 B8 41 00 00 56 57 89 6C 24 10 83 F8 03";
 
@@ -2010,6 +2015,10 @@ std::atomic<uint32_t> g_easyDriveManufacturerListBuildHits{0};
 using VehicleDescriptorCatalogLoadFn = char (__thiscall*)(void* self);
 VehicleDescriptorCatalogLoadFn g_vehicleDescriptorCatalogLoad = nullptr;
 std::atomic<uint32_t> g_vehicleDescriptorCatalogLoadHits{0};
+
+using EasyDriveSoloPopulateFn = int (__thiscall*)(void* self);
+EasyDriveSoloPopulateFn g_easyDriveSoloPopulate = nullptr;
+std::atomic<uint32_t> g_easyDriveSoloPopulateHits{0};
 
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
@@ -4900,6 +4909,133 @@ char __fastcall HookedVehicleDescriptorCatalogLoad(void* self, void* edx)
              after.lastRecord, after.lastVehicleId,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
+    return result;
+}
+
+// Read-only probe after the native Solo builder. It verifies that the custom
+// 112-byte VehicleList row is reachable through the same global list accessor
+// used by the game, then compares its resource lookup result with the donor.
+int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
+{
+    if (!g_easyDriveSoloPopulate)
+        return 0;
+
+    const int result = g_easyDriveSoloPopulate(self);
+    const uint32_t hit =
+        g_easyDriveSoloPopulateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit > 64)
+        return result;
+
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return result;
+
+    // sub_83C220 returns the global VehicleList object (VehicleManager + 0x754).
+    // Do not derive it from self+0xDC: that is EasyDrive's separate context manager.
+    using VehicleListAccessorFn = uintptr_t (__cdecl*)();
+    using VehicleEntryFindFn = void* (__thiscall*)(void*, uint32_t);
+    using VehicleResourcePairResolveFn =
+        uint32_t* (__thiscall*)(void*, uint32_t*, uint32_t);
+
+    auto getVehicleList = reinterpret_cast<VehicleListAccessorFn>(
+        imageBase + 0x0043C220);
+    auto findVehicleEntry = reinterpret_cast<VehicleEntryFindFn>(
+        imageBase + kVehicleFindEntryByIdRva);
+    auto resolveResourcePair = reinterpret_cast<VehicleResourcePairResolveFn>(
+        imageBase + 0x00243B40); // sub_643B40
+
+    const uintptr_t vehicleList = getVehicleList();
+    void* addonEntry = vehicleList
+        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList),
+                           kAddonTestVehicleId)
+        : nullptr;
+    void* donorEntry = vehicleList
+        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList),
+                           kDonorVehicleId)
+        : nullptr;
+
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+    uint32_t addonId = 0;
+    uint32_t addonManufacturer = 0;
+    uint32_t addonDescriptionString = 0;
+    uint32_t addonModelString = 0;
+    uint32_t addonLookupKey = 0;
+    uint32_t addonFlags = 0;
+    uint32_t donorLookupKey = 0;
+    if (addonEntry) {
+        const uintptr_t entry = reinterpret_cast<uintptr_t>(addonEntry);
+        if (entry <= maxAddress - 0x68) {
+            ReadU32(entry + 0x00, addonId);
+            ReadU32(entry + 0x0C, addonDescriptionString);
+            ReadU32(entry + 0x10, addonModelString);
+            ReadU32(entry + 0x14, addonManufacturer);
+            ReadU32(entry + 0x2C, addonLookupKey);
+            ReadU32(entry + 0x64, addonFlags);
+        }
+    }
+    if (donorEntry) {
+        const uintptr_t entry = reinterpret_cast<uintptr_t>(donorEntry);
+        if (entry <= maxAddress - 0x30)
+            ReadU32(entry + 0x2C, donorLookupKey);
+    }
+
+    uint32_t manager32 = 0;
+    ReadU32(reinterpret_cast<uintptr_t>(self) + 0xDC, manager32);
+    uintptr_t resourceContext = 0;
+    uint32_t resourceDescriptor = 0;
+    uint32_t resourceOffset = 0;
+    uint32_t addonPair[2]{};
+    uint32_t donorPair[2]{};
+    if (manager32 &&
+        static_cast<uintptr_t>(manager32) <= maxAddress - 0x2AB74) {
+        resourceContext = static_cast<uintptr_t>(manager32) + 0x2AB00;
+        ReadU32(resourceContext + 0x6C, resourceDescriptor);
+        ReadU32(resourceContext + 0x70, resourceOffset);
+        if (ReadableRange(resourceContext, 0x74) && addonEntry && addonLookupKey)
+            resolveResourcePair(reinterpret_cast<void*>(resourceContext),
+                                addonPair, addonLookupKey);
+        if (ReadableRange(resourceContext, 0x74) && donorEntry && donorLookupKey)
+            resolveResourcePair(reinterpret_cast<void*>(resourceContext),
+                                donorPair, donorLookupKey);
+    }
+
+    const auto readPairRecordCount = [&](const uint32_t pair[2],
+                                         uint16_t& count) -> bool {
+        uint32_t resourceBase = 0;
+        if (!pair[0] ||
+            static_cast<uintptr_t>(pair[0]) > maxAddress - 0x28 ||
+            !ReadU32(static_cast<uintptr_t>(pair[0]) + 0x28, resourceBase) ||
+            !resourceBase ||
+            static_cast<uintptr_t>(resourceBase) > maxAddress - 0x2A ||
+            static_cast<uintptr_t>(pair[1]) >
+                maxAddress - static_cast<uintptr_t>(resourceBase) - 0x2A)
+            return false;
+        return ReadU16(static_cast<uintptr_t>(resourceBase) + pair[1] + 0x28,
+                       count);
+    };
+
+    uint16_t addonPairRecordCount = 0;
+    uint16_t donorPairRecordCount = 0;
+    const bool addonPairCountReadable =
+        readPairRecordCount(addonPair, addonPairRecordCount);
+    const bool donorPairCountReadable =
+        readPairRecordCount(donorPair, donorPairRecordCount);
+
+    LOGF("[addon][easy-drive-addon-entry] hit=%u self=%p manager=%08X vehicleList=%08X addonEntry=%08X addonFound=%u addonId=%u manufacturer=%08X descriptionString=%u modelString=%u lookupKey=%08X flags=%08X donorEntry=%08X donorLookupKey=%08X resourceContext=%08X resourceDescriptor=%08X resourceOffset=%08X addonPair={%08X,%08X,count:%u,countReadable:%u} donorPair={%08X,%08X,count:%u,countReadable:%u} pairSameAsDonor=%u result=%d",
+         hit, self, manager32, static_cast<uint32_t>(vehicleList),
+         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(addonEntry)),
+         addonEntry ? 1u : 0u, addonId, addonManufacturer,
+         addonDescriptionString, addonModelString, addonLookupKey, addonFlags,
+         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(donorEntry)),
+         donorLookupKey, static_cast<uint32_t>(resourceContext),
+         resourceDescriptor, resourceOffset,
+         addonPair[0], addonPair[1], static_cast<unsigned>(addonPairRecordCount),
+         addonPairCountReadable ? 1u : 0u,
+         donorPair[0], donorPair[1], static_cast<unsigned>(donorPairRecordCount),
+         donorPairCountReadable ? 1u : 0u,
+         (addonPair[0] == donorPair[0] && addonPair[1] == donorPair[1]) ? 1u : 0u,
+         result);
     return result;
 }
 
@@ -11642,6 +11778,35 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] vehicle-descriptor catalog signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      vehicleDescriptorCatalogLoadTarget)));
+        }
+
+        const lm_address_t coreEasyDriveSoloPopulateTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveSoloPopulateRva);
+        if (LM_SigScan(kEasyDriveSoloPopulateSignature,
+                       coreEasyDriveSoloPopulateTarget, 64) ==
+            coreEasyDriveSoloPopulateTarget) {
+            lm_address_t coreEasyDriveSoloPopulateTrampoline = 0;
+            if (LM_HookCode(
+                    coreEasyDriveSoloPopulateTarget,
+                    reinterpret_cast<lm_address_t>(&HookedEasyDriveSoloPopulate),
+                    &coreEasyDriveSoloPopulateTrampoline)) {
+                g_easyDriveSoloPopulate =
+                    reinterpret_cast<EasyDriveSoloPopulateFn>(
+                        coreEasyDriveSoloPopulateTrampoline);
+                LOGF("[addon] EasyDrive Solo descriptor-population trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveSoloPopulateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveSoloPopulateTrampoline)));
+            } else {
+                LOGF("[addon] EasyDrive Solo descriptor-population trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         coreEasyDriveSoloPopulateTarget)));
+            }
+        } else {
+            LOGF("[addon] EasyDrive Solo descriptor-population signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     coreEasyDriveSoloPopulateTarget)));
         }
 
         const lm_address_t coreEasyDriveManufacturerListBuildTarget =
