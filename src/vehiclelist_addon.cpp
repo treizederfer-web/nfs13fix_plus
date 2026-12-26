@@ -4768,10 +4768,10 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     uint32_t manager32 = 0;
     ReadU32(object + 0xDC, manager32);
 
-    uint32_t resourceManager32 = 0;
-    uint32_t descriptorObject32 = 0;
+    uintptr_t resourceManager = 0;
+    uintptr_t descriptorObject = 0;
+    uintptr_t descriptorHeader = 0;
     uint32_t descriptorOffset = 0;
-    uint32_t descriptorHeader32 = 0;
     uint32_t itemArray32 = 0;
     uint16_t sourceCount = 0;
     uint32_t addonSourceCount = 0;
@@ -4789,34 +4789,25 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     if (modeReadable && forceOnlineMode == 0 && manager32 &&
         static_cast<uintptr_t>(manager32) <= maxAddress - 0x14E40) {
         const uintptr_t manager = static_cast<uintptr_t>(manager32);
-        if (ReadPointer(manager + 0x14E40,
-                        reinterpret_cast<uintptr_t&>(resourceManager32)) &&
-            static_cast<uintptr_t>(resourceManager32) <= maxAddress - 0x41B8) {
-            const uintptr_t resourceManager = static_cast<uintptr_t>(resourceManager32);
-            uintptr_t descriptorObject = 0;
-            if (ReadPointer(resourceManager + 0x41B0, descriptorObject) &&
-                ReadU32(resourceManager + 0x41B4, descriptorOffset) &&
-                descriptorObject <= maxAddress - 0x2C) {
-                uintptr_t descriptorHeader = 0;
-                if (ReadPointer(descriptorObject + 0x28, descriptorHeader) &&
-                    descriptorHeader <= maxAddress - 0x18 &&
-                    static_cast<uintptr_t>(descriptorOffset) <=
-                        maxAddress - descriptorHeader - 0x18) {
-                    const uintptr_t entryHeader =
-                        descriptorHeader + static_cast<uintptr_t>(descriptorOffset);
-                    sourceHeaderReadable =
-                        ReadU16(entryHeader + 0x14, sourceCount) &&
-                        ReadPointer(entryHeader + 0x10,
-                                    reinterpret_cast<uintptr_t&>(itemArray32));
-                    descriptorObject32 = static_cast<uint32_t>(descriptorObject);
-                    descriptorHeader32 = static_cast<uint32_t>(descriptorHeader);
-                }
-            }
+        if (ReadPointer(manager + 0x14E40, resourceManager) &&
+            resourceManager <= maxAddress - 0x41B8 &&
+            ReadPointer(resourceManager + 0x41B0, descriptorObject) &&
+            ReadU32(resourceManager + 0x41B4, descriptorOffset) &&
+            descriptorObject <= maxAddress - 0x2C &&
+            ReadPointer(descriptorObject + 0x28, descriptorHeader) &&
+            descriptorHeader <= maxAddress - 0x18 &&
+            static_cast<uintptr_t>(descriptorOffset) <=
+                maxAddress - descriptorHeader - 0x18) {
+            const uintptr_t entryHeader =
+                descriptorHeader + static_cast<uintptr_t>(descriptorOffset);
+            sourceHeaderReadable =
+                ReadU16(entryHeader + 0x14, sourceCount) &&
+                ReadU32(entryHeader + 0x10, itemArray32);
         }
     }
 
+    const uintptr_t itemArray = static_cast<uintptr_t>(itemArray32);
     if (sourceHeaderReadable && sourceCount <= 256) {
-        const uintptr_t itemArray = static_cast<uintptr_t>(itemArray32);
         sourceItemsReadable = sourceCount == 0 ||
             (itemArray && ReadableRange(itemArray,
                 static_cast<size_t>(sourceCount) * sizeof(uint32_t)));
@@ -4851,22 +4842,25 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         LOGF("[addon][easy-drive-manufacturers] phase=before hit=%u self=%p modeReadable=%u forceOnlineMode=%u manager=%08X resourceManager=%08X descriptor=%08X header=%08X offset=%08X sourceReadable=%u sourceCount=%u itemArray=%08X firstVehicle=%u lastVehicle=%u addonCount=%u addonIndex=%u donorCount=%u donorIndex=%u",
              hit, self, modeReadable ? 1u : 0u,
              static_cast<unsigned>(forceOnlineMode), manager32,
-             resourceManager32, descriptorObject32, descriptorHeader32,
-             descriptorOffset, sourceItemsReadable ? 1u : 0u, sourceCount,
-             itemArray32, firstSourceVehicle, lastSourceVehicle,
-             addonSourceCount, addonSourceIndex, donorSourceCount,
-             donorSourceIndex);
+             static_cast<uint32_t>(resourceManager),
+             static_cast<uint32_t>(descriptorObject),
+             static_cast<uint32_t>(descriptorHeader), descriptorOffset,
+             sourceItemsReadable ? 1u : 0u, sourceCount, itemArray32,
+             firstSourceVehicle, lastSourceVehicle, addonSourceCount,
+             addonSourceIndex, donorSourceCount, donorSourceIndex);
     }
 
     const unsigned int result = g_easyDriveManufacturerListBuild(self);
 
     uint16_t manufacturerCount = 0;
     uint16_t manufacturerCapacity = 0;
-    uintptr_t manufacturerArray = 0;
+    uint32_t manufacturerArray32 = 0;
     const bool outputHeaderReadable =
         ReadU16(object + 0xC0, manufacturerCount) &&
         ReadU16(object + 0xC2, manufacturerCapacity) &&
-        ReadPointer(object + 0xC8, manufacturerArray);
+        ReadU32(object + 0xC8, manufacturerArray32);
+    const uintptr_t manufacturerArray =
+        static_cast<uintptr_t>(manufacturerArray32);
 
     bool outputArrayReadable = false;
     uint32_t addonManufacturerIndex = UINT32_MAX;
@@ -4881,28 +4875,29 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     // The test vehicle ID is stored at model-row +0x28 in both native builders.
     if (outputHeaderReadable && manufacturerCount <= 128 &&
         (manufacturerCount == 0 ||
-         ReadableRange(manufacturerArray,
-             static_cast<size_t>(manufacturerCount) * 24))) {
+         (manufacturerArray && ReadableRange(manufacturerArray,
+             static_cast<size_t>(manufacturerCount) * 24)))) {
         outputArrayReadable = true;
         for (uint32_t i = 0; i < manufacturerCount; ++i) {
             const uintptr_t makerRow = manufacturerArray +
                                        static_cast<uintptr_t>(i) * 24;
             uint32_t manufacturerId = 0;
-            uint32_t nameStringId = 0;
             uint16_t modelCount = 0;
-            uintptr_t modelArray = 0;
-            if (!ReadU32(makerRow + 0x10, manufacturerId))
+            uint32_t modelArray32 = 0;
+            if (!ReadU32(makerRow + 0x10, manufacturerId) ||
+                !ReadU16(makerRow, modelCount) ||
+                !ReadU32(makerRow + 0x08, modelArray32))
                 continue;
+
             if (manufacturerId == kAddonTestManufacturerId) {
                 addonManufacturerIndex = i;
                 ReadU32(makerRow + 0x14, addonManufacturerNameString);
-                ReadU16(makerRow, addonManufacturerModelCount);
-                ReadPointer(makerRow + 0x08,
-                            reinterpret_cast<uintptr_t&>(addonManufacturerModels));
+                addonManufacturerModelCount = modelCount;
+                addonManufacturerModels = modelArray32;
             }
-            if (!ReadU16(makerRow, modelCount) ||
-                !ReadPointer(makerRow + 0x08, modelArray) ||
-                !modelCount || modelCount > 256 ||
+
+            const uintptr_t modelArray = static_cast<uintptr_t>(modelArray32);
+            if (!modelCount || modelCount > 256 || !modelArray ||
                 !ReadableRange(modelArray,
                     static_cast<size_t>(modelCount) * 56))
                 continue;
@@ -4925,9 +4920,8 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         LOGF("[addon][easy-drive-manufacturers] phase=after hit=%u self=%p mode=%u result=%08X outputHeaderReadable=%u outputArrayReadable=%u manufacturerCount=%u capacity=%u manufacturerArray=%08X addonManufacturerIndex=%u addonManufacturerNameString=%u addonManufacturerModels=%08X addonManufacturerModelCount=%u addonCarManufacturerIndex=%u addonCarManufacturerId=%08X addonModelIndex=%u",
              hit, self, static_cast<unsigned>(forceOnlineMode), result,
              outputHeaderReadable ? 1u : 0u, outputArrayReadable ? 1u : 0u,
-             manufacturerCount, manufacturerCapacity,
-             static_cast<uint32_t>(manufacturerArray), addonManufacturerIndex,
-             addonManufacturerNameString,
+             manufacturerCount, manufacturerCapacity, manufacturerArray32,
+             addonManufacturerIndex, addonManufacturerNameString,
              addonManufacturerModels, addonManufacturerModelCount,
              addonCarManufacturerIndex, addonCarManufacturerId,
              addonModelIndex);
