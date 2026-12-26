@@ -1609,7 +1609,7 @@ const char kCarSwapEventDispatchSignature[] =
     "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 83 C4 04 3B 05 ? ? ? ? 75 ?";
 constexpr uintptr_t kCarSwapStateMachineTickRva = 0x00361D70; // IDA sub_761D70
 const char kCarSwapStateMachineTickSignature[] =
-    "55 8B EC 83 E4 F0 81 EC B4 00 00 00 53 56 8B F1 80 BE 28 97 00 00 00 57 0F 84 ? ? ? ?";
+    "55 8B EC 83 E4 F0 81 EC B4 00 00 00 53 56 8B F1 80 BE ? ? ? ? ? 57 0F 84";
 constexpr uintptr_t kCarSwapJackspotDataTickRva = 0x00335D50; // IDA sub_735D50
 const char kCarSwapJackspotDataTickSignature[] =
     "56 8B F1 8B 0D ? ? ? ? E8 ? ? ? ? 80 7E 15 00 F3 0F 10 40 14";
