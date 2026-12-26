@@ -5443,6 +5443,8 @@ static void CopyCarSwapEventName(const char* source, char* destination, size_t c
     }
 }
 
+void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror);
+
 char __fastcall HookedCarSwapEventDispatch(
     void* self, void* edx, const char* eventName, int payload)
 {
