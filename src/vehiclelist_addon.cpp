@@ -4182,6 +4182,9 @@ int __fastcall HookedManufacturerGroupBuild(void* self, void* edx)
 {
     if (!g_manufacturerGroupBuild)
         return 0;
+    // Output-list snapshots are diagnostic only; the native builder is the functional path.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupBuild(self);
 
     const uint32_t hit =
         g_manufacturerGroupBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4400,6 +4403,8 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
 {
     if (!g_manufacturerGroupGateContains)
         return false;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupGateContains(self, key);
 
     // sub_2FA7E0 treats self as a sorted array container:
     // count = *(WORD *)(self+4), capacity = *(WORD *)(self+6),
@@ -4531,6 +4536,8 @@ int __fastcall HookedManufacturerGroupDirtyConditional(void* self, void* edx,
 {
     if (!g_manufacturerGroupDirtyConditional)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupDirtyConditional(self, state);
 
     const int result = g_manufacturerGroupDirtyConditional(self, state);
     const uint32_t hit =
@@ -4555,6 +4562,10 @@ void __fastcall HookedManufacturerGroupDirtySet(void* self, void* edx)
 {
     if (!g_manufacturerGroupDirtySet)
         return;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        g_manufacturerGroupDirtySet(self);
+        return;
+    }
 
     g_manufacturerGroupDirtySet(self);
     const uint32_t hit =
@@ -4576,6 +4587,10 @@ void __fastcall HookedManufacturerGroupStateEnable(void* self, void* edx)
 {
     if (!g_manufacturerGroupStateEnable)
         return;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        g_manufacturerGroupStateEnable(self);
+        return;
+    }
 
     g_manufacturerGroupStateEnable(self);
     const uint32_t hit =
@@ -4655,6 +4670,8 @@ int __fastcall HookedManufacturerStateInitialize(void* self, void* edx, uint32_t
 {
     if (!g_manufacturerStateInitialize)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerStateInitialize(self, key);
 
     const uint32_t hit =
         g_manufacturerStateInitializeHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -7221,6 +7238,10 @@ int __fastcall HookedManufacturerResourceSelect(void* self, void* edx,
 {
     if (!g_manufacturerResourceSelect)
         return 0;
+    // The EasyDrive resource-table scan below walks up to 1024 descriptors and
+    // their component chains. It is observational only; never run it by default.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerResourceSelect(self, key, mode);
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -7367,6 +7388,9 @@ uint64_t __cdecl HookedVehicleMenuRefreshBinding(void* properties)
 {
     if (!g_vehicleMenuRefreshBinding)
         return 0;
+    // The Scaleform property-table walk is diagnostic only. Do not run it in normal play.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_vehicleMenuRefreshBinding(properties);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     uint32_t propertyKey = 0;
@@ -11829,6 +11853,9 @@ char __fastcall HookedEasyDriveContextRefresh(void* self, void* edx)
 {
     if (!g_easyDriveContextRefresh)
         return 0;
+    // Per-refresh snapshots/hash-set work is for RE only, not normal EasyDrive navigation.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveContextRefresh(self);
 
     struct StateSnapshot {
         uint32_t pointer = 0;
