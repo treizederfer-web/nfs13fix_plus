@@ -4912,6 +4912,250 @@ char __fastcall HookedVehicleDescriptorCatalogLoad(void* self, void* edx)
     return result;
 }
 
+// Append one addon VehicleList entry to the Solo EasyDrive catalogue after the
+// native descriptor-driven pass, but before sub_814EB0 performs its text sorts.
+// Empty child arrays are intentional: Solo model selection itself is keyed by
+// the 56-byte model row and does not require descriptor child entries.
+bool AppendEasyDriveAddonVehicle(void* self, uintptr_t vehicleList,
+                                 uintptr_t imageBase, uintptr_t addonEntry,
+                                 const uint32_t resourcePair[2],
+                                 uint32_t hit, bool& appended)
+{
+    appended = false;
+    if (!self || !vehicleList || !imageBase || !addonEntry || !resourcePair ||
+        !resourcePair[0] ||
+        !ReadableRange(addonEntry, kEntrySize))
+        return false;
+
+    static std::mutex injectMutex;
+    std::lock_guard<std::mutex> lock(injectMutex);
+
+    const auto fail = [hit](const char* reason) -> bool {
+        if (hit <= 64)
+            LOGF("[addon][easy-drive-inject] hit=%u result=SKIP reason=%s",
+                 hit, reason);
+        return false;
+    };
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t vehicleId = 0;
+    uint32_t modelNameString = 0;
+    uint32_t manufacturerId = 0;
+    if (!ReadU32(addonEntry + 0x00, vehicleId) ||
+        !ReadU32(addonEntry + 0x10, modelNameString) ||
+        !ReadU32(addonEntry + 0x14, manufacturerId) ||
+        !vehicleId || !modelNameString || !manufacturerId)
+        return fail("vehicle-record");
+
+    if (!ReadableRange(vehicleList, 0x2104))
+        return fail("manufacturer-list-owner");
+
+    using ManufacturerFindByIdFn = void* (__thiscall*)(void*, uint32_t);
+    using EasyDriveArrayResizeFn =
+        void* (__thiscall*)(void*, void*, uint32_t);
+    const uintptr_t findAddress = imageBase + kManufacturerFindByIdRva;
+    const uintptr_t resizeAddress = imageBase + 0x00618F20; // sub_A18F20
+    if (!ReadableRange(findAddress, 8) || !ReadableRange(resizeAddress, 0x14))
+        return fail("game-helper-address");
+
+    auto findManufacturer = reinterpret_cast<ManufacturerFindByIdFn>(findAddress);
+    auto resizeArray = reinterpret_cast<EasyDriveArrayResizeFn>(resizeAddress);
+    const uintptr_t manufacturerList = vehicleList + 0x2100;
+    void* manufacturerRecord =
+        findManufacturer(reinterpret_cast<void*>(manufacturerList), manufacturerId);
+    uint32_t manufacturerNameString = 0;
+    if (!manufacturerRecord ||
+        !ReadU32(reinterpret_cast<uintptr_t>(manufacturerRecord) + 0x04,
+                 manufacturerNameString) ||
+        !manufacturerNameString)
+        return fail("manufacturer-text-record");
+
+    uint16_t manufacturerCount = 0;
+    uint16_t manufacturerCapacity = 0;
+    uint32_t manufacturerArray32 = 0;
+    uint32_t allocatorContext32 = 0;
+    if (!ReadU16(object + 0xC0, manufacturerCount) ||
+        !ReadU16(object + 0xC2, manufacturerCapacity) ||
+        !ReadU32(object + 0xC8, manufacturerArray32) ||
+        !ReadU32(object + 0xCC, allocatorContext32) ||
+        manufacturerCount > 1024 || manufacturerCapacity > 4096 ||
+        manufacturerCount > manufacturerCapacity ||
+        !allocatorContext32 ||
+        !ReadableRange(static_cast<uintptr_t>(allocatorContext32), 4))
+        return fail("catalog-header");
+
+    uintptr_t manufacturerArray = static_cast<uintptr_t>(manufacturerArray32);
+    if ((manufacturerCapacity && !manufacturerArray) ||
+        (manufacturerArray && !ReadableRange(
+            manufacturerArray,
+            static_cast<size_t>(manufacturerCapacity) * 24)))
+        return fail("manufacturer-array");
+
+    int32_t manufacturerIndex = -1;
+    for (uint32_t i = 0; i < manufacturerCount; ++i) {
+        const uintptr_t row = manufacturerArray + static_cast<uintptr_t>(i) * 24;
+        uint32_t candidateId = 0;
+        if (!ReadU32(row + 0x10, candidateId))
+            return fail("manufacturer-row");
+        if (candidateId == manufacturerId) {
+            manufacturerIndex = static_cast<int32_t>(i);
+            break;
+        }
+    }
+
+    const bool newManufacturer = manufacturerIndex < 0;
+    if (newManufacturer && manufacturerCount == manufacturerCapacity) {
+        const uint32_t needed = static_cast<uint32_t>(manufacturerCount) + 1;
+        const uint32_t newCapacity = needed + (needed >> 1);
+        const uint64_t bytes64 = static_cast<uint64_t>(newCapacity) * 24;
+        if (!newCapacity || newCapacity > UINT16_MAX ||
+            bytes64 > UINT32_MAX)
+            return fail("manufacturer-capacity-overflow");
+
+        void* resized = resizeArray(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(allocatorContext32)),
+            reinterpret_cast<void*>(manufacturerArray),
+            static_cast<uint32_t>(bytes64));
+        if (!resized ||
+            !ReadableRange(reinterpret_cast<uintptr_t>(resized),
+                           static_cast<size_t>(bytes64)))
+            return fail("manufacturer-reallocation");
+
+        manufacturerArray = reinterpret_cast<uintptr_t>(resized);
+        manufacturerArray32 = static_cast<uint32_t>(manufacturerArray);
+        manufacturerCapacity = static_cast<uint16_t>(newCapacity);
+        std::memcpy(reinterpret_cast<void*>(object + 0xC8),
+                    &manufacturerArray32, sizeof(manufacturerArray32));
+        std::memcpy(reinterpret_cast<void*>(object + 0xC2),
+                    &manufacturerCapacity, sizeof(manufacturerCapacity));
+    }
+
+    uintptr_t manufacturerRow = 0;
+    uint16_t modelCount = 0;
+    uint16_t modelCapacity = 0;
+    uint32_t modelArray32 = 0;
+    uint32_t modelAllocatorContext32 = allocatorContext32;
+    if (newManufacturer) {
+        if (manufacturerCount >= manufacturerCapacity || !manufacturerArray)
+            return fail("manufacturer-slot");
+        manufacturerRow = manufacturerArray +
+                          static_cast<uintptr_t>(manufacturerCount) * 24;
+        if (!ReadableRange(manufacturerRow, 24))
+            return fail("manufacturer-slot-unreadable");
+    } else {
+        manufacturerRow = manufacturerArray +
+                          static_cast<uintptr_t>(manufacturerIndex) * 24;
+        if (!ReadU16(manufacturerRow + 0x00, modelCount) ||
+            !ReadU16(manufacturerRow + 0x02, modelCapacity) ||
+            !ReadU32(manufacturerRow + 0x08, modelArray32) ||
+            !ReadU32(manufacturerRow + 0x0C, modelAllocatorContext32) ||
+            modelCount > 4096 || modelCapacity > 4096 ||
+            modelCount > modelCapacity ||
+            !modelAllocatorContext32 ||
+            !ReadableRange(static_cast<uintptr_t>(modelAllocatorContext32), 4))
+            return fail("model-header");
+
+        const uintptr_t currentModels = static_cast<uintptr_t>(modelArray32);
+        if ((modelCapacity && !currentModels) ||
+            (currentModels && !ReadableRange(
+                currentModels,
+                static_cast<size_t>(modelCapacity) * 56)))
+            return fail("model-array");
+
+        for (uint32_t i = 0; i < modelCount; ++i) {
+            uint32_t candidateVehicleId = 0;
+            if (!ReadU32(currentModels + static_cast<uintptr_t>(i) * 56 + 0x28,
+                         candidateVehicleId))
+                return fail("model-row");
+            if (candidateVehicleId == vehicleId)
+                return true; // Already present; do not add a duplicate.
+        }
+    }
+
+    if (modelCount == UINT16_MAX)
+        return fail("model-count-overflow");
+
+    if (modelCount == modelCapacity) {
+        const uint32_t needed = static_cast<uint32_t>(modelCount) + 1;
+        const uint32_t newCapacity = needed + (needed >> 1);
+        const uint64_t bytes64 = static_cast<uint64_t>(newCapacity) * 56;
+        if (!newCapacity || newCapacity > UINT16_MAX ||
+            bytes64 > UINT32_MAX)
+            return fail("model-capacity-overflow");
+
+        void* resized = resizeArray(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(modelAllocatorContext32)),
+            reinterpret_cast<void*>(static_cast<uintptr_t>(modelArray32)),
+            static_cast<uint32_t>(bytes64));
+        if (!resized ||
+            !ReadableRange(reinterpret_cast<uintptr_t>(resized),
+                           static_cast<size_t>(bytes64)))
+            return fail("model-reallocation");
+
+        modelArray32 = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(resized));
+        modelCapacity = static_cast<uint16_t>(newCapacity);
+    } else if (!modelArray32) {
+        return fail("model-array-null");
+    }
+
+    const uintptr_t modelArray = static_cast<uintptr_t>(modelArray32);
+    const uintptr_t modelRow = modelArray +
+                               static_cast<uintptr_t>(modelCount) * 56;
+    if (!ReadableRange(modelRow, 56))
+        return fail("model-slot-unreadable");
+
+    uint8_t modelBytes[56]{};
+    const uint16_t newModelCount = static_cast<uint16_t>(modelCount + 1);
+    const uint32_t modelContext32 = modelAllocatorContext32;
+    std::memcpy(modelBytes + 0x0C, &modelContext32, sizeof(modelContext32));
+    std::memcpy(modelBytes + 0x1C, &modelContext32, sizeof(modelContext32));
+    std::memcpy(modelBytes + 0x20, resourcePair, 2 * sizeof(uint32_t));
+    std::memcpy(modelBytes + 0x28, &vehicleId, sizeof(vehicleId));
+    std::memcpy(modelBytes + 0x2C, &modelNameString, sizeof(modelNameString));
+    modelBytes[0x34] = 0xFF;
+    std::memcpy(reinterpret_cast<void*>(modelRow), modelBytes, sizeof(modelBytes));
+
+    if (newManufacturer) {
+        uint8_t manufacturerBytes[24]{};
+        std::memcpy(manufacturerBytes + 0x00, &newModelCount, sizeof(newModelCount));
+        std::memcpy(manufacturerBytes + 0x02, &modelCapacity, sizeof(modelCapacity));
+        std::memcpy(manufacturerBytes + 0x08, &modelArray32, sizeof(modelArray32));
+        std::memcpy(manufacturerBytes + 0x0C, &modelContext32, sizeof(modelContext32));
+        std::memcpy(manufacturerBytes + 0x10, &manufacturerId, sizeof(manufacturerId));
+        std::memcpy(manufacturerBytes + 0x14, &manufacturerNameString, sizeof(manufacturerNameString));
+        std::memcpy(reinterpret_cast<void*>(manufacturerRow),
+                    manufacturerBytes, sizeof(manufacturerBytes));
+
+        const uint16_t newManufacturerCount =
+            static_cast<uint16_t>(manufacturerCount + 1);
+        std::memcpy(reinterpret_cast<void*>(object + 0xC0),
+                    &newManufacturerCount, sizeof(newManufacturerCount));
+    } else {
+        std::memcpy(reinterpret_cast<void*>(manufacturerRow + 0x00),
+                    &newModelCount, sizeof(newModelCount));
+        std::memcpy(reinterpret_cast<void*>(manufacturerRow + 0x02),
+                    &modelCapacity, sizeof(modelCapacity));
+        std::memcpy(reinterpret_cast<void*>(manufacturerRow + 0x08),
+                    &modelArray32, sizeof(modelArray32));
+    }
+
+    appended = true;
+    if (hit <= 64) {
+        LOGF("[addon][easy-drive-inject] hit=%u result=ADDED vehicle=%u manufacturer=%08X manufacturerIndex=%u modelIndex=%u makerCount=%u makerCapacity=%u modelCount=%u modelCapacity=%u modelArray=%08X pair={%08X,%08X}",
+             hit, vehicleId, manufacturerId,
+             newManufacturer ? static_cast<unsigned>(manufacturerCount) :
+                 static_cast<unsigned>(manufacturerIndex),
+             static_cast<unsigned>(modelCount),
+             static_cast<unsigned>(newManufacturer ? manufacturerCount + 1 : manufacturerCount),
+             static_cast<unsigned>(manufacturerCapacity),
+             static_cast<unsigned>(newModelCount),
+             static_cast<unsigned>(modelCapacity), modelArray32,
+             resourcePair[0], resourcePair[1]);
+    }
+    return true;
+}
+
 // Read-only probe after the native Solo builder. It verifies that the custom
 // 112-byte VehicleList row is reachable through the same global list accessor
 // used by the game, then compares its resource lookup result with the donor.
@@ -4923,9 +5167,6 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
     const int result = g_easyDriveSoloPopulate(self);
     const uint32_t hit =
         g_easyDriveSoloPopulateHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit > 64)
-        return result;
-
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
@@ -4999,6 +5240,24 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
             resolveResourcePair(reinterpret_cast<void*>(resourceContext),
                                 donorPair, donorLookupKey);
     }
+
+    bool easyDriveEntryReady = false;
+    bool easyDriveEntryAdded = false;
+    if (g_addonTestRowReady.load(std::memory_order_acquire) &&
+        addonEntry && addonPair[0]) {
+        easyDriveEntryReady = AppendEasyDriveAddonVehicle(
+            self, vehicleList, imageBase,
+            reinterpret_cast<uintptr_t>(addonEntry), addonPair,
+            hit, easyDriveEntryAdded);
+        if (hit <= 64) {
+            LOGF("[addon][easy-drive-inject] hit=%u ready=%u added=%u addonId=%u maker=%08X",
+                 hit, easyDriveEntryReady ? 1u : 0u,
+                 easyDriveEntryAdded ? 1u : 0u,
+                 addonId, addonManufacturer);
+        }
+    }
+    if (hit > 64)
+        return result;
 
     const auto readPairRecordCount = [&](const uint32_t pair[2],
                                          uint16_t& count) -> bool {
