@@ -5529,13 +5529,60 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         sourceItemsReadable = sourceCount == 0 ||
             (itemArray && ReadableRange(itemArray,
                 static_cast<size_t>(sourceCount) * sizeof(uint32_t)));
+        // Runtime checks in the Jack Spot state machine identify 0x00127EAE
+        // as a special JackIt key and 0x00127EAF as its one-based companion.
+        // Log the complete descriptor set to verify which vehicles carry them.
+        constexpr uint32_t kEasyDriveDirectSwapKey = 0x00127EAE;
+        constexpr uint32_t kEasyDriveDirectSwapKeyOneBased = 0x00127EAF;
+        uint32_t directSwapKeyField03Count = 0;
+        uint32_t directSwapKeyField08Count = 0;
+        uint32_t directSwapKeyField10Count = 0;
+        uint32_t directSwapKeyField11Count = 0;
+        uint32_t directSwapCompanionField03Count = 0;
+        uint32_t directSwapCompanionField08Count = 0;
+        uint32_t directSwapCompanionField10Count = 0;
+        uint32_t directSwapCompanionField11Count = 0;
+
+        uintptr_t sourceVehicleList = 0;
+        const uintptr_t imageBase =
+            reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        if (imageBase && imageBase <= maxAddress - 0x43C224) {
+            using VehicleListAccessorFn = uintptr_t (__cdecl*)();
+            auto getVehicleList = reinterpret_cast<VehicleListAccessorFn>(
+                imageBase + 0x0043C220); // sub_83C220
+            sourceVehicleList = getVehicleList();
+        }
+        using VehicleEntryFindFn = void* (__thiscall*)(void*, uint32_t);
+        const uintptr_t findVehicleEntryAddress =
+            imageBase ? imageBase + kVehicleFindEntryByIdRva : 0;
+        auto findSourceVehicleEntry =
+            findVehicleEntryAddress && ReadableRange(findVehicleEntryAddress, 8)
+                ? reinterpret_cast<VehicleEntryFindFn>(findVehicleEntryAddress)
+                : nullptr;
+
         if (sourceItemsReadable && sourceCount) {
             for (uint32_t i = 0; i < sourceCount; ++i) {
                 uint32_t item32 = 0;
                 uint32_t vehicleId = 0;
                 if (!ReadU32(itemArray + static_cast<uintptr_t>(i) * 4, item32) ||
-                    !item32 || static_cast<uintptr_t>(item32) > maxAddress - 0x28 ||
-                    !ReadU32(static_cast<uintptr_t>(item32) + 0x24, vehicleId))
+                    !item32 || static_cast<uintptr_t>(item32) > maxAddress - 0x30)
+                    continue;
+
+                const uintptr_t sourceRecord = static_cast<uintptr_t>(item32);
+                if (!ReadableRange(sourceRecord, 0x30))
+                    continue;
+
+                uint32_t field03 = 0;
+                uint32_t field08 = 0;
+                uint32_t field10 = 0;
+                uint32_t field11 = 0;
+                const bool sourceFieldsReadable =
+                    ReadU32(sourceRecord + 0x0C, field03) &&
+                    ReadU32(sourceRecord + 0x20, field08) &&
+                    ReadU32(sourceRecord + 0x24, vehicleId) &&
+                    ReadU32(sourceRecord + 0x28, field10) &&
+                    ReadU32(sourceRecord + 0x2C, field11);
+                if (!sourceFieldsReadable)
                     continue;
 
                 if (i == 0)
@@ -5554,28 +5601,94 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                         donorSourceIndex = i;
 
                     // A model row aggregates one 12-byte child for every source
-                    // record with this vehicle ID. Capture the first three source
-                    // records independently so the child array can be matched
-                    // against the inputs instead of assuming they are one record.
+                    // record with this vehicle ID. Keep the donor samples so
+                    // the child array can be matched against the source records.
                     if (donorSample < kDonorSourceSampleCapacity) {
                         donorSourceIndices[donorSample] = i;
                         donorSourceRecords[donorSample] = item32;
-                        if (static_cast<uintptr_t>(item32) <= maxAddress - 0x30 &&
-                            ReadableRange(static_cast<uintptr_t>(item32), 0x30)) {
-                            const uintptr_t donorRecord =
-                                static_cast<uintptr_t>(item32);
-                            donorSourceFieldsReadable[donorSample] =
-                                ReadU32(donorRecord + 0x0C,
-                                        donorSourceWord03[donorSample]) &&
-                                ReadU32(donorRecord + 0x20,
-                                        donorSourceWord08[donorSample]) &&
-                                ReadU32(donorRecord + 0x28,
-                                        donorSourceWord10[donorSample]) &&
-                                ReadU32(donorRecord + 0x2C,
-                                        donorSourceWord11[donorSample]);
-                        }
+                        donorSourceFieldsReadable[donorSample] = true;
+                        donorSourceWord03[donorSample] = field03;
+                        donorSourceWord08[donorSample] = field08;
+                        donorSourceWord10[donorSample] = field10;
+                        donorSourceWord11[donorSample] = field11;
                     }
                 }
+
+                if (field03 == kEasyDriveDirectSwapKey)
+                    ++directSwapKeyField03Count;
+                if (field08 == kEasyDriveDirectSwapKey)
+                    ++directSwapKeyField08Count;
+                if (field10 == kEasyDriveDirectSwapKey)
+                    ++directSwapKeyField10Count;
+                if (field11 == kEasyDriveDirectSwapKey)
+                    ++directSwapKeyField11Count;
+                if (field03 == kEasyDriveDirectSwapKeyOneBased)
+                    ++directSwapCompanionField03Count;
+                if (field08 == kEasyDriveDirectSwapKeyOneBased)
+                    ++directSwapCompanionField08Count;
+                if (field10 == kEasyDriveDirectSwapKeyOneBased)
+                    ++directSwapCompanionField10Count;
+                if (field11 == kEasyDriveDirectSwapKeyOneBased)
+                    ++directSwapCompanionField11Count;
+
+                if (hit == 1) {
+                    LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u fields={03:%08X,08:%08X,10:%08X,11:%08X} directKey={03:%u,08:%u,10:%u,11:%u} companionKey={03:%u,08:%u,10:%u,11:%u}",
+                         i, item32, vehicleId, field03, field08, field10, field11,
+                         field03 == kEasyDriveDirectSwapKey ? 1u : 0u,
+                         field08 == kEasyDriveDirectSwapKey ? 1u : 0u,
+                         field10 == kEasyDriveDirectSwapKey ? 1u : 0u,
+                         field11 == kEasyDriveDirectSwapKey ? 1u : 0u,
+                         field03 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
+                         field08 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
+                         field10 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
+                         field11 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u);
+                }
+
+                const bool hasDirectSwapMarker =
+                    field03 == kEasyDriveDirectSwapKey ||
+                    field08 == kEasyDriveDirectSwapKey ||
+                    field10 == kEasyDriveDirectSwapKey ||
+                    field11 == kEasyDriveDirectSwapKey ||
+                    field03 == kEasyDriveDirectSwapKeyOneBased ||
+                    field08 == kEasyDriveDirectSwapKeyOneBased ||
+                    field10 == kEasyDriveDirectSwapKeyOneBased ||
+                    field11 == kEasyDriveDirectSwapKeyOneBased;
+                if (hit == 1 && hasDirectSwapMarker) {
+                    uint32_t modelString = 0;
+                    uint32_t manufacturerId = 0;
+                    uint32_t descriptionString = 0;
+                    uint32_t lookupKey = 0;
+                    uint32_t vehicleFlags = 0;
+                    uint32_t vehicleEntry32 = 0;
+                    void* vehicleEntry = sourceVehicleList && findSourceVehicleEntry
+                        ? findSourceVehicleEntry(
+                              reinterpret_cast<void*>(sourceVehicleList), vehicleId)
+                        : nullptr;
+                    if (vehicleEntry) {
+                        vehicleEntry32 = static_cast<uint32_t>(
+                            reinterpret_cast<uintptr_t>(vehicleEntry));
+                        const uintptr_t entry =
+                            reinterpret_cast<uintptr_t>(vehicleEntry);
+                        ReadU32(entry + 0x0C, descriptionString);
+                        ReadU32(entry + 0x10, modelString);
+                        ReadU32(entry + 0x14, manufacturerId);
+                        ReadU32(entry + 0x2C, lookupKey);
+                        ReadU32(entry + 0x64, vehicleFlags);
+                    }
+                    LOGF("[addon][easy-drive-source-special] index=%u vehicleId=%u entry=%08X modelString=%u manufacturerId=%08X descriptionString=%u lookupKey=%08X flags=%08X fields={03:%08X,08:%08X,10:%08X,11:%08X}",
+                         i, vehicleId, vehicleEntry32, modelString, manufacturerId,
+                         descriptionString, lookupKey, vehicleFlags,
+                         field03, field08, field10, field11);
+                }
+            }
+
+            if (hit == 1) {
+                LOGF("[addon][easy-drive-source-special-summary] sourceCount=%u directKey={field03:%u,field08:%u,field10:%u,field11:%u} companionKey={field03:%u,field08:%u,field10:%u,field11:%u}",
+                     sourceCount,
+                     directSwapKeyField03Count, directSwapKeyField08Count,
+                     directSwapKeyField10Count, directSwapKeyField11Count,
+                     directSwapCompanionField03Count, directSwapCompanionField08Count,
+                     directSwapCompanionField10Count, directSwapCompanionField11Count);
             }
         }
     }
