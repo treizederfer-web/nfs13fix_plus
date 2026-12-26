@@ -5998,7 +5998,12 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         before.candidateCount != after.candidateCount ||
         before.selectedSlot != after.selectedSlot ||
         targetBefore != targetAfter || mirrorBefore != mirrorAfter;
-    if (hit <= 12 || changed) {
+    const bool addonTargetActive =
+        targetBefore == kAddonTestVehicleId ||
+        targetAfter == kAddonTestVehicleId ||
+        mirrorBefore == kAddonTestVehicleId ||
+        mirrorAfter == kAddonTestVehicleId;
+    if (hit <= 12 || changed || (addonTargetActive && hit <= 64)) {
         uint32_t nativeCandidateBase = 0, activeSpotIndex = 0;
         uint32_t selectedSpatialKey = 0, selectedSecondaryKey = 0;
         uint32_t selectedAuxA = 0, selectedAuxB = 0;
@@ -6202,6 +6207,8 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
     return true;
 }
 
+void ArmAddonCarSwapCandidate(uint32_t targetKey);
+
 void AppendAddonCarSwapCandidate(void* self)
 {
     const uint32_t hit =
@@ -6309,6 +6316,26 @@ void AppendAddonCarSwapCandidate(void* self)
              candidateCount, candidateCount + 1, nativeCandidateBase,
              static_cast<uint32_t>(row), kAddonTestVehicleId,
              spawnParameter);
+    }
+
+    // The native HSM can rebuild its candidate table after EasyDrive publishes
+    // the target. That rebuild replaces row 184, so the earlier target-set hook
+    // may have armed a row that no longer exists. Re-arm the newly appended row
+    // when the ADDON target is already active.
+    uint32_t targetKey = 0, targetKeyMirror = 0;
+    ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
+    if (targetKey == kAddonTestVehicleId &&
+        targetKeyMirror == kAddonTestVehicleId) {
+        ArmAddonCarSwapCandidate(targetKey);
+
+        uint32_t armedVehicleId = 0;
+        uint32_t transformPosition0 = 0, transformOrientation0 = 0;
+        ReadU32(row + 0x64, armedVehicleId);
+        ReadU32(row + 0x40, transformPosition0);
+        ReadU32(row + 0x50, transformOrientation0);
+        LOGF("[addon][carswap-addon-candidate] action=rearm-after-build index=%d target={%08X,%08X} row={vehicle:%u,position0:%08X,orientation0:%08X}",
+             candidateIndex, targetKey, targetKeyMirror, armedVehicleId,
+             transformPosition0, transformOrientation0);
     }
 }
 
