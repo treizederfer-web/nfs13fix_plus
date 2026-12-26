@@ -2150,6 +2150,8 @@ CarSwapTransitionBeginFn g_carSwapTransitionBegin = nullptr;
 using CarSwapCandidateCleanupFn = void (__thiscall*)(void* self, int candidateIndex);
 CarSwapCandidateCleanupFn g_carSwapCandidateCleanup = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateCleanupHits{0};
+using CarSwapActiveRowCleanupFn = int (__thiscall*)(void* candidateRow, void* gameState);
+CarSwapActiveRowCleanupFn g_carSwapActiveRowCleanup = nullptr;
 using CarSwapUsedSpotBeforeFn = bool (__thiscall*)(void* self, void* spotRecord);
 CarSwapUsedSpotBeforeFn g_carSwapUsedSpotBefore = nullptr;
 std::atomic<uint32_t> g_carSwapUsedSpotBeforeNullHits{0};
@@ -6224,9 +6226,44 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
         candidateIndex == syntheticIndex && syntheticIndex >= 0) {
         const uint32_t hit =
             g_carSwapCandidateCleanupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] action=skip-native-cleanup index=%d",
-                 candidateIndex);
+        const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+        const uintptr_t row = object + 80u +
+            static_cast<uintptr_t>(syntheticIndex) * 160u;
+        uint32_t rowState = 0;
+
+        // Native sub_7596B0 first runs sub_758B00 when row+0x78 == 3.
+        // Preserve that active-state release for our row, but skip the rest
+        // of sub_7596B0 because it indexes the native Jack Spot descriptor
+        // catalogue using candidateIndex.
+        if (ReadU32(row + 0x78, rowState) && rowState == 3) {
+            uint32_t context32 = 0, stateOwner32 = 0, gameState32 = 0;
+            const bool gameStateReady =
+                ReadU32(object + 0x18, context32) && context32 &&
+                ReadU32(static_cast<uintptr_t>(context32) + 0x28, stateOwner32) &&
+                stateOwner32 &&
+                ReadU32(static_cast<uintptr_t>(stateOwner32) + 0x04, gameState32) &&
+                gameState32;
+            const uintptr_t imageBase =
+                reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            if (gameStateReady && imageBase &&
+                ReadableRange(imageBase + 0x00358B00, 0x20)) {
+                using ActiveRowCleanupFn =
+                    int (__thiscall*)(void* candidateRow, void* gameState);
+                auto cleanupActiveRow = reinterpret_cast<ActiveRowCleanupFn>(
+                    imageBase + 0x00358B00); // sub_758B00
+                cleanupActiveRow(reinterpret_cast<void*>(row),
+                                 reinterpret_cast<void*>(static_cast<uintptr_t>(gameState32)));
+                if (hit <= 16)
+                    LOGF("[addon][carswap-addon-candidate] action=release-active-row index=%d state=3 row=%08X",
+                         candidateIndex, static_cast<uint32_t>(row));
+            } else if (hit <= 16) {
+                LOGF("[addon][carswap-addon-candidate] action=release-active-row result=SKIP index=%d reason=game-state",
+                     candidateIndex);
+            }
+        } else if (hit <= 16) {
+            LOGF("[addon][carswap-addon-candidate] action=skip-native-descriptor-cleanup index=%d state=%u",
+                 candidateIndex, rowState);
+        }
         return;
     }
 
