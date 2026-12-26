@@ -1892,6 +1892,15 @@ constexpr uintptr_t kVehicleContextUpdateRva = 0x00193AC0; // sub_192AC0
 const char kVehicleContextUpdateSignature[] =
     "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
 
+// sub_595150 performs the per-slot context update and immediately calls
+// sub_588780. Guard the whole pair when an ADDON slot lacks its +0x4A8 resource.
+constexpr uintptr_t kVehicleContextBatchUpdateRva = 0x00195150; // sub_595150
+const char kVehicleContextBatchUpdateSignature[] =
+    "53 55 56 57 8B F9 E8 ?? ?? ?? ?? 8B 6C 24 18 33 F6 8D 9F 69 30 00 00 80 7B FF 00 75 ??";
+constexpr uintptr_t kVehicleContextGlobalUpdateRva = 0x0013ACF0; // sub_53ACF0
+constexpr uintptr_t kVehicleContextSlotReadyRva = 0x001319B0; // sub_5319B0
+constexpr uintptr_t kVehicleContextCommitRva = 0x00188780; // sub_588780
+
 // Passive probe for sub_136DC0, the per-object vehicle-resource request scheduler.
 // IDA EA 0x136DC0 + .text RVA 0x1000 = PE RVA 0x00137DC0.
 constexpr uintptr_t kVehicleLoadSchedulerRva = 0x00137DC0;
@@ -7998,6 +8007,16 @@ using VehicleContextUpdateFn = int (__thiscall*)(void* self, int slot);
 VehicleContextUpdateFn g_vehicleContextUpdate = nullptr;
 std::atomic<uint32_t> g_vehicleContextUpdateHits{0};
 
+using VehicleContextGlobalUpdateFn = int (__thiscall*)(void* self);
+using VehicleContextSlotReadyFn = bool (__thiscall*)(void* self, int slot);
+using VehicleContextCommitFn =
+    int (__thiscall*)(void* self, int slot, int arg0, __m128* arg4);
+VehicleContextGlobalUpdateFn g_vehicleContextGlobalUpdate = nullptr;
+VehicleContextSlotReadyFn g_vehicleContextSlotReady = nullptr;
+VehicleContextUpdateFn g_vehicleContextUpdateEntry = nullptr;
+VehicleContextCommitFn g_vehicleContextCommit = nullptr;
+std::atomic<uint32_t> g_vehicleContextNullResourceSkips[16]{};
+
 using VehicleLoadSchedulerFn = char (__fastcall*)(void* self, void* edx);
 VehicleLoadSchedulerFn g_vehicleLoadScheduler = nullptr;
 std::atomic<uint32_t> g_vehicleLoadSchedulerHits{0};
@@ -8008,7 +8027,7 @@ VehicleResourceManagerFinalizeFn g_vehicleResourceManagerFinalize = nullptr;
 std::atomic<uint32_t> g_vehicleResourceManagerFinalizeHits{0};
 std::atomic<uintptr_t> g_addonTestResourceManager{0};
 std::atomic<uintptr_t> g_addonTestPairAddress{0};
-std::atomic<uintptr_t> g_addonTestPairAddresses[16]{};
+std::atomic<uintptr_t> g_addonVehiclePairAddresses[16]{};
 std::atomic<uint32_t> g_addonContextPairTraceHits{0};
 
 using VehicleResourceLookupFn =
@@ -8186,15 +8205,16 @@ int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
     if (slot >= 0 && slot < 16) {
         const uintptr_t slotPairAddress =
             object + 0x428 + static_cast<uintptr_t>(slot) * 8;
-        if (vehicleId == static_cast<int32_t>(kAddonTestVehicleId) &&
-            resourceManager) {
-            g_addonTestResourceManager.store(
-                reinterpret_cast<uintptr_t>(resourceManager), std::memory_order_relaxed);
-            g_addonTestPairAddress.store(slotPairAddress, std::memory_order_relaxed);
-            g_addonTestPairAddresses[slot].store(
+        if (IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) && resourceManager) {
+            g_addonVehiclePairAddresses[slot].store(
                 slotPairAddress, std::memory_order_relaxed);
-        } else if (vehicleId != static_cast<int32_t>(kAddonTestVehicleId)) {
-            g_addonTestPairAddresses[slot].store(0, std::memory_order_relaxed);
+            if (vehicleId == static_cast<int32_t>(kAddonTestVehicleId)) {
+                g_addonTestResourceManager.store(
+                    reinterpret_cast<uintptr_t>(resourceManager), std::memory_order_relaxed);
+                g_addonTestPairAddress.store(slotPairAddress, std::memory_order_relaxed);
+            }
+        } else if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId))) {
+            g_addonVehiclePairAddresses[slot].store(0, std::memory_order_relaxed);
         }
     }
     const uint32_t hit = trace
@@ -8245,6 +8265,68 @@ int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
              static_cast<unsigned>(pairReadAfter),
              static_cast<uint32_t>(caller));
     }
+    return result;
+}
+
+int __fastcall HookedVehicleContextBatchUpdate(
+    void* self, void*, int arg0, __m128* arg4)
+{
+    if (!g_vehicleContextGlobalUpdate || !g_vehicleContextSlotReady ||
+        !g_vehicleContextUpdateEntry || !g_vehicleContextCommit)
+        return 0;
+
+    // Preserve sub_595150's native pre-loop update.
+    int result = g_vehicleContextGlobalUpdate(self);
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+
+    for (int slot = 0; slot < 16; ++slot) {
+        const uintptr_t slotOffset = static_cast<uintptr_t>(slot) * 7232;
+        uint8_t previousReady = 0;
+        uint8_t ready = 0;
+        if (!ReadU8(object + 12392 + slotOffset, previousReady) ||
+            !ReadU8(object + 12393 + slotOffset, ready))
+            continue;
+
+        if (previousReady != 0 || ready == 0 ||
+            !g_vehicleContextSlotReady(self, slot))
+            continue;
+
+        const uintptr_t addonPairAddress =
+            object + 0x428 + static_cast<uintptr_t>(slot) * 8;
+        if (g_addonVehiclePairAddresses[slot].load(std::memory_order_relaxed) ==
+            addonPairAddress) {
+            uint32_t requiredResourceObject = 0;
+            uint32_t requiredResourceOffset = 0;
+            const uintptr_t requiredPairAddress =
+                object + 0x4A8 + static_cast<uintptr_t>(slot) * 8;
+            const bool requiredPairRead =
+                ReadU32(requiredPairAddress, requiredResourceObject) &&
+                ReadU32(requiredPairAddress + 4, requiredResourceOffset);
+
+            // sub_593AC0 dereferences (this + slot*8 + 0x4A8) + 0x28
+            // without a null check. ADDON LO contexts can be scheduled before
+            // this shared resource pair exists. Defer both native context
+            // operations for that ADDON slot; retry on the next batch update.
+            if (!requiredPairRead || !requiredResourceObject) {
+                const uint32_t hit =
+                    g_vehicleContextNullResourceSkips[slot].fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                if (hit <= 8) {
+                    LOGF("[addon][vehicle-context-null-resource-guard] slot=%d hit=%u addonPair=%08X requiredPair={%08X,%08X} pairRead=%u flags={%u,%u} action=DEFER_CONTEXT_UPDATE",
+                         slot, hit, static_cast<uint32_t>(addonPairAddress),
+                         requiredResourceObject, requiredResourceOffset,
+                         static_cast<unsigned>(requiredPairRead),
+                         static_cast<unsigned>(previousReady),
+                         static_cast<unsigned>(ready));
+                }
+                continue;
+            }
+        }
+
+        g_vehicleContextUpdateEntry(self, slot);
+        result = g_vehicleContextCommit(self, slot, arg0, arg4);
+    }
+
     return result;
 }
 
@@ -8346,7 +8428,7 @@ __declspec(noinline) int __fastcall HookedVehicleResourcePairScan(
                   1, std::memory_order_relaxed) + 1;
         if (contextUpdateCaller && pair) {
             for (uint32_t i = 0; i < 16; ++i) {
-                if (g_addonTestPairAddresses[i].load(std::memory_order_relaxed) ==
+                if (g_addonVehiclePairAddresses[i].load(std::memory_order_relaxed) ==
                     pairAddress) {
                     addonSlot = i;
                     addonTraceHit = g_addonContextPairTraceHits.fetch_add(
@@ -12928,6 +13010,52 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
     }
 }
 
+void InstallVehicleContextBatchGuardHook(const lm_module_t& module)
+{
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleContextBatchUpdateRva);
+    if (LM_SigScan(kVehicleContextBatchUpdateSignature, target, 64) != target) {
+        LOGF("[addon] vehicle-context batch guard signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    g_vehicleContextGlobalUpdate =
+        reinterpret_cast<VehicleContextGlobalUpdateFn>(
+            module.base + kVehicleContextGlobalUpdateRva);
+    g_vehicleContextSlotReady =
+        reinterpret_cast<VehicleContextSlotReadyFn>(
+            module.base + kVehicleContextSlotReadyRva);
+    // Call through the entry address so an optional VehicleContextTrace hook
+    // remains in the call path when that diagnostic option is enabled.
+    g_vehicleContextUpdateEntry =
+        reinterpret_cast<VehicleContextUpdateFn>(
+            module.base + kVehicleContextUpdateRva);
+    g_vehicleContextCommit =
+        reinterpret_cast<VehicleContextCommitFn>(
+            module.base + kVehicleContextCommitRva);
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleContextBatchUpdate),
+                    &trampoline)) {
+        LOGF("[addon] vehicle-context batch null-resource guard installed target=%p trampoline=%p helpers={%p,%p,%p,%p}",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)),
+             reinterpret_cast<void*>(module.base + kVehicleContextGlobalUpdateRva),
+             reinterpret_cast<void*>(module.base + kVehicleContextSlotReadyRva),
+             reinterpret_cast<void*>(module.base + kVehicleContextUpdateRva),
+             reinterpret_cast<void*>(module.base + kVehicleContextCommitRva));
+    } else {
+        LOGF("[addon] vehicle-context batch null-resource guard installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        g_vehicleContextGlobalUpdate = nullptr;
+        g_vehicleContextSlotReady = nullptr;
+        g_vehicleContextUpdateEntry = nullptr;
+        g_vehicleContextCommit = nullptr;
+    }
+}
+
 void InstallVehicleContextTraceHooks(const lm_module_t& module)
 {
     const lm_address_t vehicleResourceRequestTarget =
@@ -15167,6 +15295,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
+        InstallVehicleContextBatchGuardHook(module);
         InstallVehicleResourcePairLifecycleTraceHooks(module);
         InstallVehicleResourceTargetTraceHooks(module);
         InstallVehicleResourcePairScanTraceHook(module);
