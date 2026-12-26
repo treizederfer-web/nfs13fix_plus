@@ -1603,7 +1603,7 @@ constexpr uintptr_t kEasyDriveResourceRecordFindRva = 0x00283F20; // sub_683F20
 const char kEasyDriveResourceRecordFindSignature[] = "83 EC 08 53 55 56 8B F1 8B 4E ? 57";
 
 // Observe the HSM event dispatcher and the alternate target-publication path.
-constexpr uintptr_t kCarSwapEventDispatchRva = 0x004198E0; // IDA sub_8188E0
+constexpr uintptr_t kCarSwapEventDispatchRva = 0x004188E0; // IDA sub_8188E0
 const char kCarSwapEventDispatchSignature[] =
     "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 83 C4 04 3B 05 ? ? ? ? 75 ?";
 constexpr uintptr_t kCarSwapAlternateTargetRva = 0x004017F0; // IDA sub_8017F0
