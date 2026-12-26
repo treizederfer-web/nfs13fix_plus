@@ -4778,6 +4778,12 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
     uint32_t donorSourceCount = 0;
     uint32_t addonSourceIndex = UINT32_MAX;
     uint32_t donorSourceIndex = UINT32_MAX;
+    uint32_t donorSourceRecord = 0;
+    uint32_t donorSourceWord03 = 0;
+    uint32_t donorSourceWord08 = 0;
+    uint32_t donorSourceWord10 = 0;
+    uint32_t donorSourceWord11 = 0;
+    bool donorSourceFieldsReadable = false;
     uint32_t firstSourceVehicle = 0;
     uint32_t lastSourceVehicle = 0;
     bool sourceHeaderReadable = false;
@@ -4831,8 +4837,20 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 }
                 if (vehicleId == kDonorVehicleId) {
                     ++donorSourceCount;
-                    if (donorSourceIndex == UINT32_MAX)
+                    if (donorSourceIndex == UINT32_MAX) {
                         donorSourceIndex = i;
+                        donorSourceRecord = item32;
+                        if (static_cast<uintptr_t>(item32) <= maxAddress - 0x30 &&
+                            ReadableRange(static_cast<uintptr_t>(item32), 0x30)) {
+                            const uintptr_t donorRecord =
+                                static_cast<uintptr_t>(item32);
+                            donorSourceFieldsReadable =
+                                ReadU32(donorRecord + 0x0C, donorSourceWord03) &&
+                                ReadU32(donorRecord + 0x20, donorSourceWord08) &&
+                                ReadU32(donorRecord + 0x28, donorSourceWord10) &&
+                                ReadU32(donorRecord + 0x2C, donorSourceWord11);
+                        }
+                    }
                 }
             }
         }
@@ -4863,6 +4881,14 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         static_cast<uintptr_t>(manufacturerArray32);
 
     bool outputArrayReadable = false;
+    uint32_t donorManufacturerIndex = UINT32_MAX;
+    uint32_t donorModelIndex = UINT32_MAX;
+    uint32_t donorMakerWords[6]{};
+    uint32_t donorModelWords[14]{};
+    uint16_t donorChildCount = 0;
+    uint16_t donorChildCapacity = 0;
+    uint32_t donorChildArray32 = 0;
+    uint32_t donorChildWords[3]{};
     uint32_t addonManufacturerIndex = UINT32_MAX;
     uint32_t addonManufacturerNameString = 0;
     uint16_t addonManufacturerModelCount = 0;
@@ -4906,11 +4932,33 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 uint32_t modelVehicleId = 0;
                 const uintptr_t modelRow = modelArray +
                                            static_cast<uintptr_t>(j) * 56;
-                if (ReadU32(modelRow + 0x28, modelVehicleId) &&
-                    modelVehicleId == kAddonTestVehicleId) {
-                    addonModelIndex = j;
-                    addonCarManufacturerIndex = i;
-                    addonCarManufacturerId = manufacturerId;
+                if (ReadU32(modelRow + 0x28, modelVehicleId)) {
+                    if (modelVehicleId == kAddonTestVehicleId) {
+                        addonModelIndex = j;
+                        addonCarManufacturerIndex = i;
+                        addonCarManufacturerId = manufacturerId;
+                    }
+                    if (modelVehicleId == kDonorVehicleId &&
+                        donorModelIndex == UINT32_MAX) {
+                        donorManufacturerIndex = i;
+                        donorModelIndex = j;
+                        for (uint32_t word = 0; word < 6; ++word)
+                            ReadU32(makerRow + word * 4, donorMakerWords[word]);
+                        for (uint32_t word = 0; word < 14; ++word)
+                            ReadU32(modelRow + word * 4, donorModelWords[word]);
+                        ReadU16(modelRow + 0x10, donorChildCount);
+                        ReadU16(modelRow + 0x12, donorChildCapacity);
+                        ReadU32(modelRow + 0x18, donorChildArray32);
+                        const uintptr_t childArray =
+                            static_cast<uintptr_t>(donorChildArray32);
+                        if (donorChildCount && donorChildCount <= 256 &&
+                            childArray &&
+                            ReadableRange(childArray,
+                                static_cast<size_t>(donorChildCount) * 12)) {
+                            for (uint32_t word = 0; word < 3; ++word)
+                                ReadU32(childArray + word * 4, donorChildWords[word]);
+                        }
+                    }
                 }
             }
         }
@@ -4925,6 +4973,27 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
              addonManufacturerModels, addonManufacturerModelCount,
              addonCarManufacturerIndex, addonCarManufacturerId,
              addonModelIndex);
+
+        if (donorSourceRecord || donorModelIndex != UINT32_MAX) {
+            LOGF("[addon][easy-drive-donor-template] source={index:%u,record:%08X,fieldsReadable:%u,word03:%08X,word08:%08X,word10:%08X,word11:%08X} output={manufacturerIndex:%u,modelIndex:%u,makerWords:{%08X,%08X,%08X,%08X,%08X,%08X},modelWords:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X},child:{count:%u,capacity:%u,array:%08X,first:{%08X,%08X,%08X}}}",
+                 donorSourceIndex, donorSourceRecord,
+                 donorSourceFieldsReadable ? 1u : 0u,
+                 donorSourceWord03, donorSourceWord08,
+                 donorSourceWord10, donorSourceWord11,
+                 donorManufacturerIndex, donorModelIndex,
+                 donorMakerWords[0], donorMakerWords[1],
+                 donorMakerWords[2], donorMakerWords[3],
+                 donorMakerWords[4], donorMakerWords[5],
+                 donorModelWords[0], donorModelWords[1],
+                 donorModelWords[2], donorModelWords[3],
+                 donorModelWords[4], donorModelWords[5],
+                 donorModelWords[6], donorModelWords[7],
+                 donorModelWords[8], donorModelWords[9],
+                 donorModelWords[10], donorModelWords[11],
+                 donorModelWords[12], donorModelWords[13],
+                 donorChildCount, donorChildCapacity, donorChildArray32,
+                 donorChildWords[0], donorChildWords[1], donorChildWords[2]);
+        }
     }
     return result;
 }
