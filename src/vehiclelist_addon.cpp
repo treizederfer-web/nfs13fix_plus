@@ -1628,6 +1628,10 @@ constexpr uintptr_t kCarSwapTargetSetRva = 0x0033B7D0; // IDA sub_73B7D0
 const char kCarSwapTargetSetSignature[] = "8B 44 24 04 A3 ? ? ? ? A3";
 constexpr uintptr_t kCarSwapCandidateEligibilityRva = 0x00342400; // IDA sub_742400
 const char kCarSwapCandidateEligibilitySignature[] = "51 A1 ? ? ? ? 53 56 8B F1 57";
+// Observe the zero-spatial-key candidate constructor used by the nearby-spot path.
+constexpr uintptr_t kCarSwapCandidateBuildRva = 0x0033B440; // IDA sub_73B440
+const char kCarSwapCandidateBuildSignature[] =
+    "56 8B F1 E8 ? ? ? ? 8B 44 24 08 8B 4C 24 0C 8B 54 24 10 89 46 64 8B 44 24 14 89 4E 70";
 constexpr uintptr_t kCarSwapIsJackspotFoundRva = 0x0033B810; // IDA sub_73B810
 const char kCarSwapIsJackspotFoundSignature[] =
     "56 8B F1 8B 46 ? 8B 48 ? 8B 51 ? 8B 8A ? ? ? ? 57 8B 7C 24";
@@ -2092,6 +2096,12 @@ std::atomic<uint32_t> g_carSwapTargetSetHits{0};
 using CarSwapCandidateEligibilityFn = int (__thiscall*)(void* self, int gameState);
 CarSwapCandidateEligibilityFn g_carSwapCandidateEligibility = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateEligibilityHits{0};
+using CarSwapCandidateBuildFn =
+    int (__thiscall*)(void* self, uint32_t a2, uint32_t a3, uint32_t a4,
+                      uint32_t a5, uint32_t a6, const void* transformA,
+                      const void* transformB);
+CarSwapCandidateBuildFn g_carSwapCandidateBuild = nullptr;
+std::atomic<uint32_t> g_carSwapCandidateBuildHits{0};
 using CarSwapIsJackspotFoundFn = char (__thiscall*)(void* self, int keyPlusOne);
 CarSwapIsJackspotFoundFn g_carSwapIsJackspotFound = nullptr;
 std::atomic<uint32_t> g_carSwapIsJackspotFoundHits{0};
@@ -5555,6 +5565,38 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
         before.selectedSlot != after.selectedSlot ||
         targetBefore != targetAfter || mirrorBefore != mirrorAfter;
     if (hit <= 12 || changed) {
+        uint32_t nativeCandidateBase = 0, activeSpotIndex = 0;
+        uint32_t selectedSpatialKey = 0, selectedSecondaryKey = 0;
+        uint32_t selectedAuxA = 0, selectedAuxB = 0;
+        ReadU32(object + 0x9714, nativeCandidateBase);
+        ReadU32(object + 0x9718, activeSpotIndex);
+        ReadU32(object + 0x96B0, selectedAuxA);
+        ReadU32(object + 0x96B4, selectedAuxB);
+        ReadU32(object + 0x96B8, selectedSpatialKey);
+        ReadU32(object + 0x96BC, selectedSecondaryKey);
+
+        uint32_t selectedTransform[8]{};
+        const int32_t selectedIndex = static_cast<int32_t>(after.selectedSlot);
+        if (selectedIndex >= 0 && after.candidateCount <= 240 &&
+            static_cast<uint32_t>(selectedIndex) < after.candidateCount) {
+            const uintptr_t row = object + 0x50u +
+                static_cast<uintptr_t>(selectedIndex) * 160u;
+            for (uint32_t i = 0; i < 8; ++i)
+                ReadU32(row + 0x40u + i * 4u, selectedTransform[i]);
+        }
+
+        uint32_t row183[3]{}, row184[3]{};
+        if (after.candidateCount <= 240) {
+            const uintptr_t row183Address = object + 0x50u + 183u * 160u;
+            const uintptr_t row184Address = object + 0x50u + 184u * 160u;
+            ReadU32(row183Address + 0x60, row183[0]);
+            ReadU32(row183Address + 0x64, row183[1]);
+            ReadU32(row183Address + 0x68, row183[2]);
+            ReadU32(row184Address + 0x60, row184[0]);
+            ReadU32(row184Address + 0x64, row184[1]);
+            ReadU32(row184Address + 0x68, row184[2]);
+        }
+
         LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,word70:%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
              hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
              static_cast<uint32_t>(result), before.phase, after.phase,
@@ -5567,6 +5609,12 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
              after.selectedKeyA, after.selectedVehicleId, after.selectedKeyB,
              after.selectedWord70, after.selectedState, after.selectedAux,
              targetBefore, mirrorBefore, targetAfter, mirrorAfter);
+        LOGF("[addon][carswap-state-runtime] nativeBase=%u activeSpot=%d aux={%08X,%08X} selectedKeys={%08X,%08X} selectedTransform={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} row183={%08X,%u,%08X} row184={%08X,%u,%08X}",
+             nativeCandidateBase, static_cast<int32_t>(activeSpotIndex),
+             selectedAuxA, selectedAuxB, selectedSpatialKey, selectedSecondaryKey,
+             selectedTransform[0], selectedTransform[1], selectedTransform[2], selectedTransform[3],
+             selectedTransform[4], selectedTransform[5], selectedTransform[6], selectedTransform[7],
+             row183[0], row183[1], row183[2], row184[0], row184[1], row184[2]);
     }
     return result;
 }
@@ -5715,6 +5763,37 @@ int __fastcall HookedCarSwapCandidateEligibility(void* self, void* edx, int game
                  static_cast<uint32_t>(caller), targetKey, targetMirror,
                  keyA, candidateVehicleId, keyB, result, eligibleByte);
         }
+    }
+    return result;
+}
+
+// sub_73B440 initializes a 160-byte candidate row. Its nearby-spot caller
+// deliberately supplies a zero spatial key and embeds both transforms.
+int __fastcall HookedCarSwapCandidateBuild(
+    void* self, void* edx, uint32_t a2, uint32_t a3, uint32_t a4,
+    uint32_t a5, uint32_t a6, const void* transformA, const void* transformB)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_carSwapCandidateBuild
+        ? g_carSwapCandidateBuild(self, a2, a3, a4, a5, a6, transformA, transformB) : 0;
+    const uint32_t hit =
+        g_carSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 32) {
+        const uintptr_t row = reinterpret_cast<uintptr_t>(self);
+        uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, field70 = 0;
+        uint32_t transform[8]{};
+        ReadU32(row + 0x60, keyA);
+        ReadU32(row + 0x64, vehicleId);
+        ReadU32(row + 0x68, keyB);
+        ReadU32(row + 0x6C, field6C);
+        ReadU32(row + 0x70, field70);
+        for (uint32_t i = 0; i < 8; ++i)
+            ReadU32(row + 0x40u + i * 4u, transform[i]);
+        LOGF("[addon][carswap-candidate-build] hit=%u row=%08X caller=%08X args={%08X,%08X,%08X,%08X,%08X} keys={%08X,%u,%08X,%08X,%08X} transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} result=%d",
+             hit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
+             a2, a3, a4, a5, a6, keyA, vehicleId, keyB, field6C, field70,
+             transform[0], transform[1], transform[2], transform[3],
+             transform[4], transform[5], transform[6], transform[7], result);
     }
     return result;
 }
@@ -12949,6 +13028,27 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] CarSwap candidate signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateEligibilityTarget)));
+        }
+
+        const lm_address_t carSwapCandidateBuildTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapCandidateBuildRva);
+        if (LM_SigScan(kCarSwapCandidateBuildSignature,
+                       carSwapCandidateBuildTarget, 64) == carSwapCandidateBuildTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapCandidateBuildTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateBuild),
+                            &trampoline)) {
+                g_carSwapCandidateBuild = reinterpret_cast<CarSwapCandidateBuildFn>(trampoline);
+                LOGF("[addon] CarSwap candidate-row build trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap candidate-row build trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap candidate-row build signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)));
         }
 
         const lm_address_t carSwapIsJackspotFoundTarget =
