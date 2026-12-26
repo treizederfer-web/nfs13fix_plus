@@ -2150,8 +2150,6 @@ CarSwapTransitionBeginFn g_carSwapTransitionBegin = nullptr;
 using CarSwapCandidateCleanupFn = void (__thiscall*)(void* self, int candidateIndex);
 CarSwapCandidateCleanupFn g_carSwapCandidateCleanup = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateCleanupHits{0};
-using CarSwapActiveRowCleanupFn = int (__thiscall*)(void* candidateRow, void* gameState);
-CarSwapActiveRowCleanupFn g_carSwapActiveRowCleanup = nullptr;
 using CarSwapUsedSpotBeforeFn = bool (__thiscall*)(void* self, void* spotRecord);
 CarSwapUsedSpotBeforeFn g_carSwapUsedSpotBefore = nullptr;
 std::atomic<uint32_t> g_carSwapUsedSpotBeforeNullHits{0};
