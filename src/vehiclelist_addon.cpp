@@ -13226,47 +13226,8 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 
         }
 
-        // Minimal call-rate counters for the two CarSwap hot paths. These wrappers
-        // perform no object reads and emit at most one summary line per second.
-        const lm_address_t carSwapJackspotLookupTarget =
-            static_cast<lm_address_t>(module.base + kCarSwapJackspotLookupRva);
-        if (LM_SigScan(kCarSwapJackspotLookupSignature,
-                       carSwapJackspotLookupTarget, 64) == carSwapJackspotLookupTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(carSwapJackspotLookupTarget,
-                            reinterpret_cast<lm_address_t>(&HookedCarSwapJackspotLookup),
-                            &trampoline)) {
-                g_carSwapJackspotLookup = reinterpret_cast<CarSwapJackspotLookupFn>(trampoline);
-                LOGF("[addon] CarSwap Jackspots-map low-cost counter installed target=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)));
-            } else {
-                LOGF("[addon] CarSwap Jackspots-map counter installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)));
-            }
-        } else {
-            LOGF("[addon] CarSwap Jackspots-map counter signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapJackspotLookupTarget)));
-        }
-
-        const lm_address_t carSwapCandidateUpdateTarget =
-            static_cast<lm_address_t>(module.base + kCarSwapCandidateUpdateRva);
-        if (LM_SigScan(kCarSwapCandidateUpdateSignature,
-                       carSwapCandidateUpdateTarget, 64) == carSwapCandidateUpdateTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(carSwapCandidateUpdateTarget,
-                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateUpdate),
-                            &trampoline)) {
-                g_carSwapCandidateUpdate = reinterpret_cast<CarSwapCandidateUpdateFn>(trampoline);
-                LOGF("[addon] CarSwap candidate-update low-cost counter installed target=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)));
-            } else {
-                LOGF("[addon] CarSwap candidate-update counter installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)));
-            }
-        } else {
-            LOGF("[addon] CarSwap candidate-update counter signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateUpdateTarget)));
-        }
+        // CarSwap hot-path rates were captured in the diagnostic log. Do not install
+        // wrappers on these per-candidate/per-tick functions in normal builds.
 
         const lm_address_t easyDriveModelStateInitTarget =
             static_cast<lm_address_t>(module.base + kEasyDriveModelStateInitRva);
