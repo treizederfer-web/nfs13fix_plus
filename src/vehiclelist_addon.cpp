@@ -2251,6 +2251,8 @@ void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manu
 {
     if (!g_manufacturerFindById)
         return nullptr;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerFindById(self, manufacturerId);
 
     void* result = g_manufacturerFindById(self, manufacturerId);
     if (manufacturerId == kAddonTestManufacturerId) {
@@ -2273,6 +2275,8 @@ int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
 {
     if (!g_manufacturerFindIndexById)
         return -1;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerFindIndexById(self, manufacturerId);
 
     const int32_t result = g_manufacturerFindIndexById(self, manufacturerId);
     if (manufacturerId == kAddonTestManufacturerId) {
@@ -2533,6 +2537,97 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
 {
     if (!g_manufacturerGroupRecursiveQuery)
         return 0;
+
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
+        // The native hierarchy query recursively visits every category, maker,
+        // and vehicle node. In normal play, keep non-category nodes on a true
+        // fast path: their pointers are already valid native tree nodes.
+        const uintptr_t node = reinterpret_cast<uintptr_t>(self);
+        const uint32_t nodeKey =
+            *reinterpret_cast<const volatile uint32_t*>(node);
+        if (nodeKey != kManufacturerRootCategoryMarker)
+            return g_manufacturerGroupRecursiveQuery(self, context);
+
+        // Only the aggregate category needs the ADDON exception. Preserve the
+        // original maker -> vehicle existence check without the diagnostic
+        // depth tracking, recursive snapshots, or per-node logging.
+        uint16_t childCount = 0;
+        uint32_t childArray = 0;
+        ReadU16(node + 0x04, childCount);
+        ReadU32(node + 0x0C, childArray);
+        char result = g_manufacturerGroupRecursiveQuery(self, context);
+        if (result || !childArray || childCount > 64)
+            return result;
+
+        bool addonBranchPresent = false;
+        for (uint16_t i = 0; i < childCount; ++i) {
+            uint32_t childNode = 0;
+            uint32_t childKey = 0;
+            if (!ReadU32(static_cast<uintptr_t>(childArray) +
+                             static_cast<uintptr_t>(i) * sizeof(uint32_t),
+                         childNode) ||
+                !childNode ||
+                !ReadU32(static_cast<uintptr_t>(childNode), childKey) ||
+                childKey != kAddonTestManufacturerId)
+                continue;
+
+            uint16_t makerChildCount = 0;
+            uint32_t makerChildArray = 0;
+            if (!ReadU16(static_cast<uintptr_t>(childNode) + 0x04,
+                         makerChildCount) ||
+                !ReadU32(static_cast<uintptr_t>(childNode) + 0x0C,
+                         makerChildArray) ||
+                !makerChildArray || makerChildCount > 16)
+                continue;
+
+            for (uint16_t j = 0; j < makerChildCount; ++j) {
+                uint32_t vehicleNode = 0;
+                uint32_t vehicleKey = 0;
+                if (ReadU32(static_cast<uintptr_t>(makerChildArray) +
+                                static_cast<uintptr_t>(j) * sizeof(uint32_t),
+                            vehicleNode) &&
+                    vehicleNode &&
+                    ReadU32(static_cast<uintptr_t>(vehicleNode), vehicleKey) &&
+                    vehicleKey == kAddonTestVehicleId) {
+                    addonBranchPresent = true;
+                    break;
+                }
+            }
+            if (addonBranchPresent)
+                break;
+        }
+
+        if (addonBranchPresent) {
+            result = 1;
+            // Keep the category active-key cache in sync with the overridden
+            // aggregate result, as in the diagnostic implementation.
+            const uintptr_t contextAddress =
+                reinterpret_cast<uintptr_t>(context);
+            uint16_t activeCount = 0;
+            uint32_t activeEntries = 0;
+            if (ReadU16(contextAddress + 0x04, activeCount) &&
+                ReadU32(contextAddress + 0x0C, activeEntries) &&
+                activeEntries && activeCount <= 4096) {
+                for (uint16_t i = 0; i < activeCount; ++i) {
+                    const uintptr_t entry =
+                        static_cast<uintptr_t>(activeEntries) +
+                        static_cast<uintptr_t>(i) * 8;
+                    uint32_t entryKey = 0;
+                    if (!ReadU32(entry, entryKey))
+                        break;
+                    if (entryKey == nodeKey) {
+                        const uint8_t activeFlag = 1;
+                        SIZE_T written = 0;
+                        WriteProcessMemory(GetCurrentProcess(),
+                            reinterpret_cast<void*>(entry + 4), &activeFlag,
+                            sizeof(activeFlag), &written);
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -2879,6 +2974,8 @@ int __fastcall HookedManufacturerGroupSelect(
 {
     if (!g_manufacturerGroupSelect)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerGroupSelect(self, context, callback, key);
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint32_t rootBefore = 0;
@@ -7516,6 +7613,8 @@ int __fastcall HookedChangeCarAction(void* self, void* edx)
 {
     if (!g_changeCarAction)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_changeCarAction(self);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
@@ -7546,6 +7645,8 @@ uint8_t __fastcall HookedChangeCarSelection(void* self, void* edx)
 {
     if (!g_changeCarSelection)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_changeCarSelection(self);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
@@ -7733,6 +7834,8 @@ uint32_t* __fastcall HookedChangeCarCandidateValue(
 {
     if (!g_changeCarCandidateValue)
         return outValue;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_changeCarCandidateValue(self, outValue);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     // sub_3272B0 is a thiscall method: ECX carries its context object while
