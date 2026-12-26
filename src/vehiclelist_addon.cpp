@@ -5529,19 +5529,21 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         sourceItemsReadable = sourceCount == 0 ||
             (itemArray && ReadableRange(itemArray,
                 static_cast<size_t>(sourceCount) * sizeof(uint32_t)));
-        // Runtime checks in the Jack Spot state machine identify 0x00127EAE
-        // as a special JackIt key and 0x00127EAF as its one-based companion.
-        // Log the complete descriptor set to verify which vehicles carry them.
-        constexpr uint32_t kEasyDriveDirectSwapKey = 0x00127EAE;
-        constexpr uint32_t kEasyDriveDirectSwapKeyOneBased = 0x00127EAF;
-        uint32_t directSwapKeyField03Count = 0;
-        uint32_t directSwapKeyField08Count = 0;
-        uint32_t directSwapKeyField10Count = 0;
-        uint32_t directSwapKeyField11Count = 0;
-        uint32_t directSwapCompanionField03Count = 0;
-        uint32_t directSwapCompanionField08Count = 0;
-        uint32_t directSwapCompanionField10Count = 0;
-        uint32_t directSwapCompanionField11Count = 0;
+        // sub_742400 and sub_73B810 use these values for a special ONLINE
+        // Jack Spot exception. This is not a generic Solo direct-swap sentinel.
+        // Keep them as comparison probes only while scanning all 183 records.
+        constexpr uint32_t kOnlineJackSpotKey = 0x00127EAE;
+        constexpr uint32_t kOnlineJackSpotKeyOneBased = 0x00127EAF;
+        uint32_t onlineKeyField03Count = 0;
+        uint32_t onlineKeyField08Count = 0;
+        uint32_t onlineKeyField10Count = 0;
+        uint32_t onlineKeyField11Count = 0;
+        uint32_t onlineOneBasedField03Count = 0;
+        uint32_t onlineOneBasedField08Count = 0;
+        uint32_t onlineOneBasedField10Count = 0;
+        uint32_t onlineOneBasedField11Count = 0;
+        uint32_t zeroSpatialKeyCount = 0;
+        uint32_t invalidSpatialKeyCount = 0;
 
         uintptr_t sourceVehicleList = 0;
         const uintptr_t imageBase =
@@ -5552,13 +5554,10 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 imageBase + 0x0043C220); // sub_83C220
             sourceVehicleList = getVehicleList();
         }
-        using VehicleEntryFindFn = void* (__thiscall*)(void*, uint32_t);
-        const uintptr_t findVehicleEntryAddress =
-            imageBase ? imageBase + kVehicleFindEntryByIdRva : 0;
-        auto findSourceVehicleEntry =
-            findVehicleEntryAddress && ReadableRange(findVehicleEntryAddress, 8)
-                ? reinterpret_cast<VehicleEntryFindFn>(findVehicleEntryAddress)
-                : nullptr;
+        // Reuse the already signature-validated VehicleList entry trampoline.
+        // This is only used for the one-time descriptor snapshot (hit == 1).
+        const VehicleEntryFindByIdFn findSourceVehicleEntry =
+            g_vehicleFindEntryById;
 
         if (sourceItemsReadable && sourceCount) {
             for (uint32_t i = 0; i < sourceCount; ++i) {
@@ -5614,46 +5613,28 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                     }
                 }
 
-                if (field03 == kEasyDriveDirectSwapKey)
-                    ++directSwapKeyField03Count;
-                if (field08 == kEasyDriveDirectSwapKey)
-                    ++directSwapKeyField08Count;
-                if (field10 == kEasyDriveDirectSwapKey)
-                    ++directSwapKeyField10Count;
-                if (field11 == kEasyDriveDirectSwapKey)
-                    ++directSwapKeyField11Count;
-                if (field03 == kEasyDriveDirectSwapKeyOneBased)
-                    ++directSwapCompanionField03Count;
-                if (field08 == kEasyDriveDirectSwapKeyOneBased)
-                    ++directSwapCompanionField08Count;
-                if (field10 == kEasyDriveDirectSwapKeyOneBased)
-                    ++directSwapCompanionField10Count;
-                if (field11 == kEasyDriveDirectSwapKeyOneBased)
-                    ++directSwapCompanionField11Count;
+                if (field03 == kOnlineJackSpotKey)
+                    ++onlineKeyField03Count;
+                if (field08 == kOnlineJackSpotKey)
+                    ++onlineKeyField08Count;
+                if (field10 == kOnlineJackSpotKey)
+                    ++onlineKeyField10Count;
+                if (field11 == kOnlineJackSpotKey)
+                    ++onlineKeyField11Count;
+                if (field03 == kOnlineJackSpotKeyOneBased)
+                    ++onlineOneBasedField03Count;
+                if (field08 == kOnlineJackSpotKeyOneBased)
+                    ++onlineOneBasedField08Count;
+                if (field10 == kOnlineJackSpotKeyOneBased)
+                    ++onlineOneBasedField10Count;
+                if (field11 == kOnlineJackSpotKeyOneBased)
+                    ++onlineOneBasedField11Count;
+                if (field10 == 0)
+                    ++zeroSpatialKeyCount;
+                if (field10 == 0xFFFFFFFFu)
+                    ++invalidSpatialKeyCount;
 
                 if (hit == 1) {
-                    LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u fields={03:%08X,08:%08X,10:%08X,11:%08X} directKey={03:%u,08:%u,10:%u,11:%u} companionKey={03:%u,08:%u,10:%u,11:%u}",
-                         i, item32, vehicleId, field03, field08, field10, field11,
-                         field03 == kEasyDriveDirectSwapKey ? 1u : 0u,
-                         field08 == kEasyDriveDirectSwapKey ? 1u : 0u,
-                         field10 == kEasyDriveDirectSwapKey ? 1u : 0u,
-                         field11 == kEasyDriveDirectSwapKey ? 1u : 0u,
-                         field03 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
-                         field08 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
-                         field10 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u,
-                         field11 == kEasyDriveDirectSwapKeyOneBased ? 1u : 0u);
-                }
-
-                const bool hasDirectSwapMarker =
-                    field03 == kEasyDriveDirectSwapKey ||
-                    field08 == kEasyDriveDirectSwapKey ||
-                    field10 == kEasyDriveDirectSwapKey ||
-                    field11 == kEasyDriveDirectSwapKey ||
-                    field03 == kEasyDriveDirectSwapKeyOneBased ||
-                    field08 == kEasyDriveDirectSwapKeyOneBased ||
-                    field10 == kEasyDriveDirectSwapKeyOneBased ||
-                    field11 == kEasyDriveDirectSwapKeyOneBased;
-                if (hit == 1 && hasDirectSwapMarker) {
                     uint32_t modelString = 0;
                     uint32_t manufacturerId = 0;
                     uint32_t descriptionString = 0;
@@ -5675,20 +5656,34 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                         ReadU32(entry + 0x2C, lookupKey);
                         ReadU32(entry + 0x64, vehicleFlags);
                     }
-                    LOGF("[addon][easy-drive-source-special] index=%u vehicleId=%u entry=%08X modelString=%u manufacturerId=%08X descriptionString=%u lookupKey=%08X flags=%08X fields={03:%08X,08:%08X,10:%08X,11:%08X}",
-                         i, vehicleId, vehicleEntry32, modelString, manufacturerId,
-                         descriptionString, lookupKey, vehicleFlags,
-                         field03, field08, field10, field11);
+
+                    // sub_8130E0 copies each source into a 12-byte EasyDrive
+                    // child as {record[8], record[10], record[3]}:
+                    // child[0] is matched by SelectLocation/JackIt,
+                    // child[1] is passed to the spatial resolver by SetWaypointToJackspot,
+                    // child[2] remains logged for identifying its display/metadata role.
+                    LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u entry=%08X modelTextId=%u manufacturerId=%08X descriptionTextId=%u vehicleLookupKey=%08X flags=%08X child={selectKey:%08X,spatialKey:%08X,third:%08X} onlineKey={03:%u,08:%u,10:%u,11:%u} onlineOneBased={03:%u,08:%u,10:%u,11:%u}",
+                         i, item32, vehicleId, vehicleEntry32, modelString,
+                         manufacturerId, descriptionString, lookupKey, vehicleFlags,
+                         field08, field10, field03,
+                         field03 == kOnlineJackSpotKey ? 1u : 0u,
+                         field08 == kOnlineJackSpotKey ? 1u : 0u,
+                         field10 == kOnlineJackSpotKey ? 1u : 0u,
+                         field11 == kOnlineJackSpotKey ? 1u : 0u,
+                         field03 == kOnlineJackSpotKeyOneBased ? 1u : 0u,
+                         field08 == kOnlineJackSpotKeyOneBased ? 1u : 0u,
+                         field10 == kOnlineJackSpotKeyOneBased ? 1u : 0u,
+                         field11 == kOnlineJackSpotKeyOneBased ? 1u : 0u);
                 }
             }
 
             if (hit == 1) {
-                LOGF("[addon][easy-drive-source-special-summary] sourceCount=%u directKey={field03:%u,field08:%u,field10:%u,field11:%u} companionKey={field03:%u,field08:%u,field10:%u,field11:%u}",
-                     sourceCount,
-                     directSwapKeyField03Count, directSwapKeyField08Count,
-                     directSwapKeyField10Count, directSwapKeyField11Count,
-                     directSwapCompanionField03Count, directSwapCompanionField08Count,
-                     directSwapCompanionField10Count, directSwapCompanionField11Count);
+                LOGF("[addon][easy-drive-source-record-summary] sourceCount=%u zeroSpatialKeys=%u invalidSpatialKeys=%u onlineKey={field03:%u,field08:%u,field10:%u,field11:%u} onlineOneBased={field03:%u,field08:%u,field10:%u,field11:%u}",
+                     sourceCount, zeroSpatialKeyCount, invalidSpatialKeyCount,
+                     onlineKeyField03Count, onlineKeyField08Count,
+                     onlineKeyField10Count, onlineKeyField11Count,
+                     onlineOneBasedField03Count, onlineOneBasedField08Count,
+                     onlineOneBasedField10Count, onlineOneBasedField11Count);
             }
         }
     }
