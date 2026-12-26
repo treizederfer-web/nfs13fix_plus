@@ -2021,6 +2021,7 @@ std::atomic<uint32_t> g_manufacturerResourceRefreshHits{0};
 using EasyDriveManufacturerListBuildFn = unsigned int (__thiscall*)(void* self);
 EasyDriveManufacturerListBuildFn g_easyDriveManufacturerListBuild = nullptr;
 std::atomic<uint32_t> g_easyDriveManufacturerListBuildHits{0};
+std::atomic<bool> g_easyDriveSourceRecordDumped{false};
 
 using VehicleDescriptorCatalogLoadFn = char (__thiscall*)(void* self);
 VehicleDescriptorCatalogLoadFn g_vehicleDescriptorCatalogLoad = nullptr;
@@ -5529,6 +5530,9 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
         sourceItemsReadable = sourceCount == 0 ||
             (itemArray && ReadableRange(itemArray,
                 static_cast<size_t>(sourceCount) * sizeof(uint32_t)));
+        const bool dumpSourceRecords =
+            sourceItemsReadable && sourceCount != 0 &&
+            !g_easyDriveSourceRecordDumped.exchange(true, std::memory_order_relaxed);
         // sub_742400 and sub_73B810 use these values for a special ONLINE
         // Jack Spot exception. This is not a generic Solo direct-swap sentinel.
         // Keep them as comparison probes only while scanning all 183 records.
@@ -5634,7 +5638,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 if (field10 == 0xFFFFFFFFu)
                     ++invalidSpatialKeyCount;
 
-                if (hit == 1) {
+                if (dumpSourceRecords) {
                     uint32_t modelString = 0;
                     uint32_t manufacturerId = 0;
                     uint32_t descriptionString = 0;
@@ -5678,7 +5682,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 }
             }
 
-            if (hit == 1) {
+            if (dumpSourceRecords) {
                 LOGF("[addon][easy-drive-source-record-summary] sourceCount=%u zeroSpatialKeys=%u invalidSpatialKeys=%u onlineKey={field03:%u,field08:%u,field10:%u,field11:%u} onlineOneBased={field03:%u,field08:%u,field10:%u,field11:%u}",
                      sourceCount, zeroSpatialKeyCount, invalidSpatialKeyCount,
                      onlineKeyField03Count, onlineKeyField08Count,
