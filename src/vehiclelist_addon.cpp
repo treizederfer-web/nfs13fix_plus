@@ -1602,10 +1602,17 @@ const char kEasyDriveModelStateResolveSignature[] = "53 55 56 8B F1 57 8D BE ? ?
 constexpr uintptr_t kEasyDriveResourceRecordFindRva = 0x00283F20; // sub_683F20
 const char kEasyDriveResourceRecordFindSignature[] = "83 EC 08 53 55 56 8B F1 8B 4E ? 57";
 
-// Observe the HSM event dispatcher and the alternate target-publication path.
+// Observe the HSM event dispatcher, its state-machine update, and the
+// asynchronous Jackspots lookup component.
 constexpr uintptr_t kCarSwapEventDispatchRva = 0x004188E0; // IDA sub_8188E0
 const char kCarSwapEventDispatchSignature[] =
     "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 83 C4 04 3B 05 ? ? ? ? 75 ?";
+constexpr uintptr_t kCarSwapStateMachineTickRva = 0x00361D70; // IDA sub_761D70
+const char kCarSwapStateMachineTickSignature[] =
+    "55 8B EC 83 E4 F0 81 EC B4 00 00 00 53 56 8B F1 80 BE 28 97 00 00 00 57 0F 84 ? ? ? ?";
+constexpr uintptr_t kCarSwapJackspotDataTickRva = 0x00335D50; // IDA sub_735D50
+const char kCarSwapJackspotDataTickSignature[] =
+    "56 8B F1 8B 0D ? ? ? ? E8 ? ? ? ? 80 7E 15 00 F3 0F 10 40 14";
 constexpr uintptr_t kCarSwapAlternateTargetRva = 0x004017F0; // IDA sub_8017F0
 const char kCarSwapAlternateTargetSignature[] =
     "8B 81 ? ? ? ? 8B 40 ? 8B 89 ? ? ? ? 8B 89";
@@ -2061,6 +2068,12 @@ std::atomic<uint32_t> g_carSwapEventDispatchHits{0};
 using CarSwapAlternateTargetFn = int (__thiscall*)(void* self);
 CarSwapAlternateTargetFn g_carSwapAlternateTarget = nullptr;
 std::atomic<uint32_t> g_carSwapAlternateTargetHits{0};
+using CarSwapStateMachineTickFn = int (__thiscall*)(void* self);
+CarSwapStateMachineTickFn g_carSwapStateMachineTick = nullptr;
+std::atomic<uint32_t> g_carSwapStateMachineTickHits{0};
+using CarSwapJackspotDataTickFn = char (__thiscall*)(void* self);
+CarSwapJackspotDataTickFn g_carSwapJackspotDataTick = nullptr;
+std::atomic<uint32_t> g_carSwapJackspotDataTickHits{0};
 using CarSwapTargetSetFn = int (__cdecl*)(int targetKey);
 CarSwapTargetSetFn g_carSwapTargetSet = nullptr;
 std::atomic<uint32_t> g_carSwapTargetSetHits{0};
@@ -5486,6 +5499,97 @@ int __fastcall HookedCarSwapAlternateTarget(void* self, void* edx)
     return result;
 }
 
+int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
+{
+    struct Snapshot {
+        uint32_t phase = 0, active = 0, candidateCount = 0, selectedSlot = 0;
+        uint32_t selectedKeyA = 0, selectedVehicleId = 0, selectedKeyB = 0;
+        uint32_t selectedState = 0, selectedAux = 0;
+    };
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    auto readSnapshot = [&](Snapshot& out) {
+        ReadU32(object + 38656, out.phase);
+        ReadU32(object + 38696, out.active);
+        ReadU32(object + 38480, out.candidateCount);
+        ReadU32(object + 38536, out.selectedSlot);
+        const int32_t slot = static_cast<int32_t>(out.selectedSlot);
+        if (slot >= 0 && out.candidateCount <= 256 &&
+            static_cast<uint32_t>(slot) < out.candidateCount) {
+            const uintptr_t row = object + 80u + static_cast<uintptr_t>(slot) * 160u;
+            ReadU32(row + 0x60, out.selectedKeyA);
+            ReadU32(row + 0x64, out.selectedVehicleId);
+            ReadU32(row + 0x68, out.selectedKeyB);
+            ReadU32(row + 0x74, out.selectedState);
+            ReadU32(row + 0x78, out.selectedAux);
+        }
+    };
+    Snapshot before{}, after{};
+    readSnapshot(before);
+    uint32_t targetBefore = 0, mirrorBefore = 0;
+    ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
+    const int result = g_carSwapStateMachineTick
+        ? g_carSwapStateMachineTick(self) : 0;
+    readSnapshot(after);
+    uint32_t targetAfter = 0, mirrorAfter = 0;
+    ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
+    const uint32_t hit =
+        g_carSwapStateMachineTickHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool changed =
+        before.phase != after.phase || before.active != after.active ||
+        before.candidateCount != after.candidateCount ||
+        before.selectedSlot != after.selectedSlot ||
+        targetBefore != targetAfter || mirrorBefore != mirrorAfter;
+    if (hit <= 12 || changed) {
+        LOGF("[addon][carswap-state-tick] hit=%u self=%08X caller=%08X result=%08X phase={%u->%u} active={%u->%u} candidates={%u->%u} slot={%d->%d} selectedBefore={%08X,%u,%08X,state:%u,aux:%u} selectedAfter={%08X,%u,%08X,state:%u,aux:%u} target={%08X,%08X}->{%08X,%08X}",
+             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
+             static_cast<uint32_t>(result), before.phase, after.phase,
+             before.active, after.active, before.candidateCount, after.candidateCount,
+             static_cast<int32_t>(before.selectedSlot),
+             static_cast<int32_t>(after.selectedSlot),
+             before.selectedKeyA, before.selectedVehicleId, before.selectedKeyB,
+             before.selectedState, before.selectedAux,
+             after.selectedKeyA, after.selectedVehicleId, after.selectedKeyB,
+             after.selectedState, after.selectedAux,
+             targetBefore, mirrorBefore, targetAfter, mirrorAfter);
+    }
+    return result;
+}
+
+char __fastcall HookedCarSwapJackspotDataTick(void* self, void* edx)
+{
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    uint32_t outputBefore = 0, requestBefore = 0, enabledBefore = 0, activeBefore = 0;
+    uint32_t timerBefore = 0;
+    ReadU32(object + 12, outputBefore);
+    ReadU32(object + 16, requestBefore);
+    ReadU8(object + 20, reinterpret_cast<uint8_t&>(enabledBefore));
+    ReadU8(object + 21, reinterpret_cast<uint8_t&>(activeBefore));
+    ReadU32(object + 24, timerBefore);
+    const char result = g_carSwapJackspotDataTick
+        ? g_carSwapJackspotDataTick(self) : 0;
+    uint32_t outputAfter = 0, requestAfter = 0, enabledAfter = 0, activeAfter = 0;
+    uint32_t timerAfter = 0;
+    ReadU32(object + 12, outputAfter);
+    ReadU32(object + 16, requestAfter);
+    ReadU8(object + 20, reinterpret_cast<uint8_t&>(enabledAfter));
+    ReadU8(object + 21, reinterpret_cast<uint8_t&>(activeAfter));
+    ReadU32(object + 24, timerAfter);
+    const uint32_t hit =
+        g_carSwapJackspotDataTickHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 8 || outputBefore != outputAfter ||
+        requestBefore != requestAfter || enabledBefore != enabledAfter ||
+        activeBefore != activeAfter) {
+        LOGF("[addon][carswap-jackspot-tick] hit=%u self=%08X caller=%08X request={%08X->%08X} output={%08X->%08X} enabled={%u->%u} active={%u->%u} timerBits={%08X->%08X} result=%u",
+             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(caller),
+             requestBefore, requestAfter, outputBefore, outputAfter,
+             enabledBefore, enabledAfter, activeBefore, activeAfter,
+             timerBefore, timerAfter, static_cast<unsigned>(static_cast<uint8_t>(result)));
+    }
+    return result;
+}
+
 void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror)
 {
     targetKey = 0;
@@ -5531,6 +5635,7 @@ int __fastcall HookedCarSwapCandidateEligibility(void* self, void* edx, int game
     ReadU32(object + 0x60, keyA);
     ReadU32(object + 0x64, candidateVehicleId);
     ReadU32(object + 0x68, keyB);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int result = g_carSwapCandidateEligibility
         ? g_carSwapCandidateEligibility(self, gameState) : 0;
     if (targetKey && (keyA == targetKey || keyB == targetKey)) {
@@ -5539,10 +5644,10 @@ int __fastcall HookedCarSwapCandidateEligibility(void* self, void* edx, int game
         const uint32_t hit =
             g_carSwapCandidateEligibilityHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (hit <= 256) {
-            LOGF("[addon][carswap-candidate] hit=%u self=%08X gameState=%08X target={key:%08X,mirror:%08X} candidate={key60:%08X,vehicleId:%u,key68:%08X} result=%d eligibleByte98=%02X",
+            LOGF("[addon][carswap-candidate] hit=%u self=%08X gameState=%08X caller=%08X target={key:%08X,mirror:%08X} candidate={key60:%08X,vehicleId:%u,key68:%08X} result=%d eligibleByte98=%02X",
                  hit, static_cast<uint32_t>(object), static_cast<uint32_t>(gameState),
-                 targetKey, targetMirror, keyA, candidateVehicleId, keyB,
-                 result, eligibleByte);
+                 static_cast<uint32_t>(caller), targetKey, targetMirror,
+                 keyA, candidateVehicleId, keyB, result, eligibleByte);
         }
     }
     return result;
@@ -12601,6 +12706,61 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else {
             LOGF("[addon] CarSwap event-dispatch signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapEventDispatchTarget)));
+        }
+
+        // Trace the main CarSwap state machine update. It is a vtable-dispatched
+        // method, so it has no direct code xrefs in IDA.
+        const lm_address_t carSwapStateMachineTickTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapStateMachineTickRva);
+        if (LM_SigScan(kCarSwapStateMachineTickSignature,
+                       carSwapStateMachineTickTarget, 64) ==
+            carSwapStateMachineTickTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapStateMachineTickTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapStateMachineTick),
+                            &trampoline)) {
+                g_carSwapStateMachineTick =
+                    reinterpret_cast<CarSwapStateMachineTickFn>(trampoline);
+                LOGF("[addon] CarSwap state-machine tick trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapStateMachineTickTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap state-machine tick trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapStateMachineTickTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap state-machine tick signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     carSwapStateMachineTickTarget)));
+        }
+
+        // Capture async GetJackspotData request/result transitions, not every tick.
+        const lm_address_t carSwapJackspotDataTickTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapJackspotDataTickRva);
+        if (LM_SigScan(kCarSwapJackspotDataTickSignature,
+                       carSwapJackspotDataTickTarget, 64) ==
+            carSwapJackspotDataTickTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapJackspotDataTickTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapJackspotDataTick),
+                            &trampoline)) {
+                g_carSwapJackspotDataTick =
+                    reinterpret_cast<CarSwapJackspotDataTickFn>(trampoline);
+                LOGF("[addon] CarSwap Jackspot-data tick trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapJackspotDataTickTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap Jackspot-data tick trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         carSwapJackspotDataTickTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap Jackspot-data tick signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     carSwapJackspotDataTickTarget)));
         }
 
         // sub_8017F0 is the alternate known path that also publishes a CarSwap key.
