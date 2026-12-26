@@ -1602,6 +1602,14 @@ const char kEasyDriveModelStateResolveSignature[] = "53 55 56 8B F1 57 8D BE ? ?
 constexpr uintptr_t kEasyDriveResourceRecordFindRva = 0x00283F20; // sub_683F20
 const char kEasyDriveResourceRecordFindSignature[] = "83 EC 08 53 55 56 8B F1 8B 4E ? 57";
 
+// Observe the HSM event dispatcher and the alternate target-publication path.
+constexpr uintptr_t kCarSwapEventDispatchRva = 0x004198E0; // IDA sub_8188E0
+const char kCarSwapEventDispatchSignature[] =
+    "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 83 C4 04 3B 05 ? ? ? ? 75 ?";
+constexpr uintptr_t kCarSwapAlternateTargetRva = 0x004017F0; // IDA sub_8017F0
+const char kCarSwapAlternateTargetSignature[] =
+    "8B 81 ? ? ? ? 8B 40 ? 8B 89 ? ? ? ? 8B 89";
+
 // Read-only CarSwap traces for the native livery/JackIt path.
 constexpr uintptr_t kCarSwapTargetSetRva = 0x0033B7D0; // IDA sub_73B7D0
 const char kCarSwapTargetSetSignature[] = "8B 44 24 04 A3 ? ? ? ? A3";
@@ -2047,6 +2055,12 @@ std::atomic<uint32_t> g_easyDriveSoloPopulateHits{0};
 using EasyDriveModelSelectFn = char (__thiscall*)(void* self, int selection);
 EasyDriveModelSelectFn g_easyDriveModelSelect = nullptr;
 std::atomic<uint32_t> g_easyDriveModelSelectHits{0};
+using CarSwapEventDispatchFn = char (__thiscall*)(void* self, const char* eventName, int payload);
+CarSwapEventDispatchFn g_carSwapEventDispatch = nullptr;
+std::atomic<uint32_t> g_carSwapEventDispatchHits{0};
+using CarSwapAlternateTargetFn = int (__thiscall*)(void* self);
+CarSwapAlternateTargetFn g_carSwapAlternateTarget = nullptr;
+std::atomic<uint32_t> g_carSwapAlternateTargetHits{0};
 using CarSwapTargetSetFn = int (__cdecl*)(int targetKey);
 CarSwapTargetSetFn g_carSwapTargetSet = nullptr;
 std::atomic<uint32_t> g_carSwapTargetSetHits{0};
@@ -2056,6 +2070,7 @@ std::atomic<uint32_t> g_carSwapCandidateEligibilityHits{0};
 using CarSwapIsJackspotFoundFn = char (__thiscall*)(void* self, int keyPlusOne);
 CarSwapIsJackspotFoundFn g_carSwapIsJackspotFound = nullptr;
 std::atomic<uint32_t> g_carSwapIsJackspotFoundHits{0};
+std::atomic<uint32_t> g_carSwapIsJackspotFoundLoggedKeys[32]{};
 using CarSwapJackspotDataLookupFn = char (__thiscall*)(void* self);
 CarSwapJackspotDataLookupFn g_carSwapJackspotDataLookup = nullptr;
 std::atomic<uint32_t> g_carSwapJackspotDataLookupHits{0};
@@ -5407,6 +5422,68 @@ char __fastcall HookedEasyDriveModelSelect(void* self, void* edx, int selection)
     return result;
 }
 
+static void CopyCarSwapEventName(const char* source, char* destination, size_t capacity)
+{
+    if (!destination || capacity == 0)
+        return;
+    destination[0] = '\\0';
+    if (!source)
+        return;
+
+    const uintptr_t address = reinterpret_cast<uintptr_t>(source);
+    for (size_t i = 0; i + 1 < capacity; ++i) {
+        uint8_t value = 0;
+        if (!ReadU8(address + i, value))
+            break;
+        if (value == 0)
+            break;
+        destination[i] = (value >= 0x20 && value <= 0x7E)
+            ? static_cast<char>(value) : '?';
+        destination[i + 1] = '\\0';
+    }
+}
+
+char __fastcall HookedCarSwapEventDispatch(
+    void* self, void* edx, const char* eventName, int payload)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    char safeName[80]{};
+    CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
+    const char result = g_carSwapEventDispatch
+        ? g_carSwapEventDispatch(self, eventName, payload) : 0;
+    const uint32_t hit =
+        g_carSwapEventDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 512) {
+        LOGF("[addon][carswap-event-dispatch] hit=%u self=%08X event=%s eventPtr=%08X payload=%08X result=%u caller=%08X",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             safeName, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eventName)),
+             static_cast<uint32_t>(payload),
+             static_cast<unsigned>(static_cast<uint8_t>(result)),
+             static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
+int __fastcall HookedCarSwapAlternateTarget(void* self, void* edx)
+{
+    uint32_t beforeKey = 0, beforeMirror = 0;
+    ReadCarSwapRuntimeGlobals(beforeKey, beforeMirror);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const int result = g_carSwapAlternateTarget
+        ? g_carSwapAlternateTarget(self) : 0;
+    uint32_t afterKey = 0, afterMirror = 0;
+    ReadCarSwapRuntimeGlobals(afterKey, afterMirror);
+    const uint32_t hit =
+        g_carSwapAlternateTargetHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit <= 128) {
+        LOGF("[addon][carswap-alternate-target] hit=%u self=%08X before={key:%08X,mirror:%08X} after={key:%08X,mirror:%08X} result=%08X caller=%08X",
+             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             beforeKey, beforeMirror, afterKey, afterMirror,
+             static_cast<uint32_t>(result), static_cast<uint32_t>(caller));
+    }
+    return result;
+}
+
 void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror)
 {
     targetKey = 0;
@@ -5475,13 +5552,26 @@ char __fastcall HookedCarSwapIsJackspotFound(void* self, void* edx, int keyPlusO
 {
     const char result = g_carSwapIsJackspotFound
         ? g_carSwapIsJackspotFound(self, keyPlusOne) : 0;
-    const uint32_t hit =
-        g_carSwapIsJackspotFoundHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 256) {
-        LOGF("[addon][carswap-is-swap-spot-found] hit=%u self=%08X keyPlusOne=%08X normalizedKey=%08X result=%u",
-             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-             static_cast<uint32_t>(keyPlusOne),
-             static_cast<uint32_t>(keyPlusOne) - 1u,
+    g_carSwapIsJackspotFoundHits.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t normalizedKey = static_cast<uint32_t>(keyPlusOne) - 1u;
+    bool logThisKey = false;
+    if (normalizedKey != 0) {
+        for (auto& slot : g_carSwapIsJackspotFoundLoggedKeys) {
+            uint32_t existing = slot.load(std::memory_order_relaxed);
+            if (existing == normalizedKey)
+                break;
+            if (existing == 0 &&
+                slot.compare_exchange_strong(existing, normalizedKey,
+                                             std::memory_order_relaxed)) {
+                logThisKey = true;
+                break;
+            }
+        }
+    }
+    if (logThisKey) {
+        LOGF("[addon][carswap-is-swap-spot-found] self=%08X keyPlusOne=%08X normalizedKey=%08X result=%u",
+             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+             static_cast<uint32_t>(keyPlusOne), normalizedKey,
              static_cast<unsigned>(static_cast<uint8_t>(result)));
     }
     return result;
@@ -5824,10 +5914,10 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                     LOGF("[addon][easy-drive-source-record] index=%u record=%08X vehicleId=%u entry=%08X modelTextId=%u manufacturerId=%08X descriptionTextId=%u vehicleLookupKey=%08X flags=%08X child={selectKey:%08X,spatialKey:%08X,third:%08X} spatialProbe={available:%u,record:%08X,found:%u} onlineKey={03:%u,08:%u,10:%u,11:%u} onlineOneBased={03:%u,08:%u,10:%u,11:%u}",
                          i, item32, vehicleId, vehicleEntry32, modelString,
                          manufacturerId, descriptionString, lookupKey, vehicleFlags,
+                         field08, field10, field03,
                          resolveSourceSpatialKey ? 1u : 0u,
                          static_cast<uint32_t>(spatialRecord),
                          spatialRecord ? 1u : 0u,
-                         field08, field10, field03,
                          field03 == kOnlineJackSpotKey ? 1u : 0u,
                          field08 == kOnlineJackSpotKey ? 1u : 0u,
                          field10 == kOnlineJackSpotKey ? 1u : 0u,
@@ -12488,6 +12578,50 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                         reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
         } else LOGF("[addon] EasyDrive model-selection signature mismatch at %p",
                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
+
+        // Trace HSM callback names to identify which event handles each livery selection.
+        const lm_address_t carSwapEventDispatchTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapEventDispatchRva);
+        if (LM_SigScan(kCarSwapEventDispatchSignature, carSwapEventDispatchTarget, 64) ==
+            carSwapEventDispatchTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapEventDispatchTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapEventDispatch),
+                            &trampoline)) {
+                g_carSwapEventDispatch = reinterpret_cast<CarSwapEventDispatchFn>(trampoline);
+                LOGF("[addon] CarSwap event-dispatch trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapEventDispatchTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap event-dispatch trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapEventDispatchTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap event-dispatch signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapEventDispatchTarget)));
+        }
+
+        // sub_8017F0 is the alternate known path that also publishes a CarSwap key.
+        const lm_address_t carSwapAlternateTarget =
+            static_cast<lm_address_t>(module.base + kCarSwapAlternateTargetRva);
+        if (LM_SigScan(kCarSwapAlternateTargetSignature, carSwapAlternateTarget, 64) ==
+            carSwapAlternateTarget) {
+            lm_address_t trampoline = 0;
+            if (LM_HookCode(carSwapAlternateTarget,
+                            reinterpret_cast<lm_address_t>(&HookedCarSwapAlternateTarget),
+                            &trampoline)) {
+                g_carSwapAlternateTarget = reinterpret_cast<CarSwapAlternateTargetFn>(trampoline);
+                LOGF("[addon] CarSwap alternate-target trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapAlternateTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else {
+                LOGF("[addon] CarSwap alternate-target trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapAlternateTarget)));
+            }
+        } else {
+            LOGF("[addon] CarSwap alternate-target signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapAlternateTarget)));
+        }
 
         // Passive CarSwap traces: target-key publication, candidate matching,
         // spatial-spot visibility, and the HSM Jackspots data lookup.
