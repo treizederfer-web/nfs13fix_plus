@@ -5862,10 +5862,10 @@ char __fastcall HookedCarSwapCandidateUpdate(void* self, void* edx, void* gameSt
             uint32_t state74After = 0, state78After = 0;
             ReadU32(row + 0x74, state74After);
             ReadU32(row + 0x78, state78After);
-            LOGF("[addon][carswap-candidate-update] hit=%u row=%08X gameState=%08X keys={%08X,%08X,%08X} vehicle=%u fields={6C:%08X,70:%08X} state={74:%08X->%08X,78:%08X->%08X} result=%u",
+            LOGF("[addon][carswap-candidate-update] hit=%u row=%08X gameState=%08X keys={%08X,%08X} vehicle=%u fields={6C:%08X,70:%08X} state={74:%08X->%08X,78:%08X->%08X} result=%u",
                  hit, static_cast<uint32_t>(row),
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(gameState)),
-                 keyA, keyB, field6C, vehicleId, field6C, field70,
+                 keyA, keyB, vehicleId, field6C, field70,
                  state74Before, state74After, state78Before, state78After,
                  static_cast<unsigned>(static_cast<uint8_t>(result)));
         }
