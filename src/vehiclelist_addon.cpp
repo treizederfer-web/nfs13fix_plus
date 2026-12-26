@@ -1591,6 +1591,16 @@ constexpr uintptr_t kVehicleDescriptorCatalogLoadRva = 0x002FC970; // sub_6FC970
 const char kVehicleDescriptorCatalogLoadSignature[] =
     "83 EC 28 55 8B E9 8B 85 B8 41 00 00 56 57 89 6C 24 10 83 F8 03";
 
+// Read-only traces for EasyDrive model selection and per-vehicle initialization.
+constexpr uintptr_t kEasyDriveModelSelectRva = 0x00403B60; // sub_803B60
+const char kEasyDriveModelSelectSignature[] = "8B 44 24 ? 56 8B F1 85 C0 74 ? 83 BE ? ? ? ? ? 74 ? 50";
+constexpr uintptr_t kEasyDriveModelStateInitRva = 0x00291110; // sub_691110
+const char kEasyDriveModelStateInitSignature[] = "8B 44 24 ? 56 50 8B F1 E8 ? ? ? ? 84 C0 75 ? 53";
+constexpr uintptr_t kEasyDriveModelStateResolveRva = 0x00291050; // sub_691050
+const char kEasyDriveModelStateResolveSignature[] = "53 55 56 8B F1 57 8D BE ? ? ? ? 8B CF E8 ? ? ? ? 8B 5E";
+constexpr uintptr_t kEasyDriveResourceRecordFindRva = 0x00283F20; // sub_683F20
+const char kEasyDriveResourceRecordFindSignature[] = "83 EC 08 53 55 56 8B F1 8B 4E ? 57";
+
 // Trace the Solo descriptor-to-EasyDrive boundary after native population.
 constexpr uintptr_t kEasyDriveSoloPopulateRva = 0x004130E0; // IDA sub_8130E0
 const char kEasyDriveSoloPopulateSignature[] =
@@ -2019,6 +2029,21 @@ std::atomic<uint32_t> g_vehicleDescriptorCatalogLoadHits{0};
 using EasyDriveSoloPopulateFn = int (__thiscall*)(void* self);
 EasyDriveSoloPopulateFn g_easyDriveSoloPopulate = nullptr;
 std::atomic<uint32_t> g_easyDriveSoloPopulateHits{0};
+
+using EasyDriveModelSelectFn = char (__thiscall*)(void* self, int selection);
+EasyDriveModelSelectFn g_easyDriveModelSelect = nullptr;
+std::atomic<uint32_t> g_easyDriveModelSelectHits{0};
+using EasyDriveModelStateInitFn = char (__thiscall*)(void* self, int vehicleId);
+EasyDriveModelStateInitFn g_easyDriveModelStateInit = nullptr;
+std::atomic<uint32_t> g_easyDriveModelStateInitHits{0};
+using EasyDriveModelStateResolveFn = char (__thiscall*)(void* self, int vehicleId);
+EasyDriveModelStateResolveFn g_easyDriveModelStateResolve = nullptr;
+std::atomic<uint32_t> g_easyDriveModelStateResolveHits{0};
+using EasyDriveResourceRecordFindFn =
+    int (__thiscall*)(void* self, int vehicleId, int resourceId,
+                      uint32_t* outSlot, int* outGroup);
+EasyDriveResourceRecordFindFn g_easyDriveResourceRecordFind = nullptr;
+std::atomic<uint32_t> g_easyDriveResourceRecordFindHits{0};
 
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
@@ -5295,6 +5320,114 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
          donorPairCountReadable ? 1u : 0u,
          (addonPair[0] == donorPair[0] && addonPair[1] == donorPair[1]) ? 1u : 0u,
          result);
+    return result;
+}
+
+
+// Observe the selected native 56-byte model row and its nested 12-byte entries.
+char __fastcall HookedEasyDriveModelSelect(void* self, void* edx, int selection)
+{
+    if (!g_easyDriveModelSelect) return 0;
+    const char result = g_easyDriveModelSelect(self, selection);
+    const uint32_t hit = g_easyDriveModelSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit > 128) return result;
+
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    uint32_t makerRow32 = 0, selectedModel32 = 0;
+    ReadU32(object + 0xD0, makerRow32);
+    ReadU32(object + 0xD4, selectedModel32);
+    uint16_t makerModelCount = 0, makerModelCapacity = 0;
+    uint32_t makerModelArray = 0, makerId = 0;
+    if (makerRow32 && ReadableRange(makerRow32, 24)) {
+        ReadU16(makerRow32 + 0x00, makerModelCount);
+        ReadU16(makerRow32 + 0x02, makerModelCapacity);
+        ReadU32(makerRow32 + 0x08, makerModelArray);
+        ReadU32(makerRow32 + 0x10, makerId);
+    }
+    uint32_t vehicleId = 0, modelNameString = 0, pairObject = 0, pairOffset = 0, modelContext = 0;
+    uint8_t modelState = 0xFF;
+    uint16_t childCount = 0, childCapacity = 0;
+    uint32_t childArray = 0;
+    const bool modelReadable = selectedModel32 && ReadableRange(selectedModel32, 56);
+    if (modelReadable) {
+        const uintptr_t model = selectedModel32;
+        ReadU32(model + 0x20, pairObject);
+        ReadU32(model + 0x24, pairOffset);
+        ReadU32(model + 0x28, vehicleId);
+        ReadU32(model + 0x2C, modelNameString);
+        ReadU32(model + 0x30, modelContext);
+        ReadU8(model + 0x34, modelState);
+        ReadU16(model + 0x10, childCount);
+        ReadU16(model + 0x12, childCapacity);
+        ReadU32(model + 0x18, childArray);
+    }
+    bool childArrayReadable = false;
+    uint32_t w[9]{}, wordsRead = 0;
+    if (modelReadable && childCount > 0 && childCount <= 3 && childArray) {
+        childArrayReadable = ReadableRange(childArray, static_cast<size_t>(childCount) * 12);
+        if (childArrayReadable) {
+            for (uint16_t i=0;i<childCount;++i) for (uint32_t j=0;j<3;++j) {
+                if (ReadU32(static_cast<uintptr_t>(childArray)+i*12+j*4,w[i*3+j])) ++wordsRead;
+            }
+        }
+    }
+    LOGF("[addon][easy-drive-model-select] hit=%u self=%08X selection=%d result=%u makerRow=%08X makerId=%08X makerModels={count:%u,capacity:%u,array:%08X} modelRow=%08X modelReadable=%u vehicleId=%u modelString=%u resourcePair={%08X,%08X} modelContext=%08X state=%02X children={count:%u,capacity:%u,array:%08X,readable:%u,wordsRead:%u,values:{%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}}",
+         hit, static_cast<uint32_t>(object), selection, static_cast<unsigned>(static_cast<uint8_t>(result)),
+         makerRow32, makerId, static_cast<unsigned>(makerModelCount), static_cast<unsigned>(makerModelCapacity),
+         makerModelArray, selectedModel32, modelReadable?1u:0u, vehicleId, modelNameString,
+         pairObject, pairOffset, modelContext, modelState, static_cast<unsigned>(childCount),
+         static_cast<unsigned>(childCapacity), childArray, childArrayReadable?1u:0u, wordsRead,
+         w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8]);
+    return result;
+}
+
+char __fastcall HookedEasyDriveModelStateInit(void* self, void* edx, int vehicleId)
+{
+    if (!g_easyDriveModelStateInit) return 0;
+    const char result = g_easyDriveModelStateInit(self, vehicleId);
+    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
+        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    const uintptr_t obj = reinterpret_cast<uintptr_t>(self);
+    uint32_t parent=0, stored=0, a=0, b=0, c0=0;
+    ReadU32(obj+0x04,parent); ReadU32(obj+9011u*4u,stored);
+    ReadU32(obj+9187u*4u,a); ReadU32(obj+9188u*4u,b); ReadU32(obj+9192u*4u,c0);
+    const uint32_t hit=g_easyDriveModelStateInitHits.fetch_add(1,std::memory_order_relaxed)+1;
+    LOGF("[addon][easy-drive-model-state-init] hit=%u self=%08X parent=%08X requestedVehicle=%u storedVehicle=%u state={a:%08X,b:%08X,c:%08X} result=%u",
+         hit,static_cast<uint32_t>(obj),parent,static_cast<uint32_t>(vehicleId),stored,a,b,c0,
+         static_cast<unsigned>(static_cast<uint8_t>(result)));
+    return result;
+}
+
+char __fastcall HookedEasyDriveModelStateResolve(void* self, void* edx, int vehicleId)
+{
+    if (!g_easyDriveModelStateResolve) return 0;
+    const char result=g_easyDriveModelStateResolve(self,vehicleId);
+    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
+        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    uint32_t stored=0; ReadU32(reinterpret_cast<uintptr_t>(self)+9011u*4u,stored);
+    const uint32_t hit=g_easyDriveModelStateResolveHits.fetch_add(1,std::memory_order_relaxed)+1;
+    LOGF("[addon][easy-drive-model-state-resolve] hit=%u self=%08X requestedVehicle=%u storedVehicle=%u result=%u",
+         hit,static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+         static_cast<uint32_t>(vehicleId),stored,
+         static_cast<unsigned>(static_cast<uint8_t>(result)));
+    return result;
+}
+
+int __fastcall HookedEasyDriveResourceRecordFind(
+    void* self, void* edx, int vehicleId, int resourceId, uint32_t* outSlot, int* outGroup)
+{
+    if (!g_easyDriveResourceRecordFind) return 0;
+    const int result=g_easyDriveResourceRecordFind(self,vehicleId,resourceId,outSlot,outGroup);
+    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
+        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    uint32_t slot=UINT32_MAX,group=UINT32_MAX;
+    const bool slotRead=outSlot && ReadU32(reinterpret_cast<uintptr_t>(outSlot),slot);
+    const bool groupRead=outGroup && ReadU32(reinterpret_cast<uintptr_t>(outGroup),group);
+    const uint32_t hit=g_easyDriveResourceRecordFindHits.fetch_add(1,std::memory_order_relaxed)+1;
+    LOGF("[addon][easy-drive-resource-record-find] hit=%u self=%08X vehicleId=%u resourceId=%08X result=%08X outSlot={%u,read:%u} outGroup={%u,read:%u}",
+         hit,static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
+         static_cast<uint32_t>(vehicleId),static_cast<uint32_t>(resourceId),
+         static_cast<uint32_t>(result),slot,slotRead?1u:0u,group,groupRead?1u:0u);
     return result;
 }
 
@@ -12067,6 +12200,62 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreEasyDriveSoloPopulateTarget)));
         }
+
+        const lm_address_t easyDriveModelSelectTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveModelSelectRva);
+        if (LM_SigScan(kEasyDriveModelSelectSignature,easyDriveModelSelectTarget,64)==easyDriveModelSelectTarget) {
+            lm_address_t trampoline=0;
+            if (LM_HookCode(easyDriveModelSelectTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelSelect),&trampoline)) {
+                g_easyDriveModelSelect=reinterpret_cast<EasyDriveModelSelectFn>(trampoline);
+                LOGF("[addon] EasyDrive model-selection trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else LOGF("[addon] EasyDrive model-selection trace installation failed at %p",
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
+        } else LOGF("[addon] EasyDrive model-selection signature mismatch at %p",
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
+
+        const lm_address_t easyDriveModelStateInitTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveModelStateInitRva);
+        if (LM_SigScan(kEasyDriveModelStateInitSignature,easyDriveModelStateInitTarget,64)==easyDriveModelStateInitTarget) {
+            lm_address_t trampoline=0;
+            if (LM_HookCode(easyDriveModelStateInitTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelStateInit),&trampoline)) {
+                g_easyDriveModelStateInit=reinterpret_cast<EasyDriveModelStateInitFn>(trampoline);
+                LOGF("[addon] EasyDrive model-state initialization trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else LOGF("[addon] EasyDrive model-state initialization trace installation failed at %p",
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)));
+        } else LOGF("[addon] EasyDrive model-state initialization signature mismatch at %p",
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)));
+
+        const lm_address_t easyDriveModelStateResolveTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveModelStateResolveRva);
+        if (LM_SigScan(kEasyDriveModelStateResolveSignature,easyDriveModelStateResolveTarget,64)==easyDriveModelStateResolveTarget) {
+            lm_address_t trampoline=0;
+            if (LM_HookCode(easyDriveModelStateResolveTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelStateResolve),&trampoline)) {
+                g_easyDriveModelStateResolve=reinterpret_cast<EasyDriveModelStateResolveFn>(trampoline);
+                LOGF("[addon] EasyDrive model-state resolver trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else LOGF("[addon] EasyDrive model-state resolver trace installation failed at %p",
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)));
+        } else LOGF("[addon] EasyDrive model-state resolver signature mismatch at %p",
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)));
+
+        const lm_address_t easyDriveResourceRecordFindTarget =
+            static_cast<lm_address_t>(module.base + kEasyDriveResourceRecordFindRva);
+        if (LM_SigScan(kEasyDriveResourceRecordFindSignature,easyDriveResourceRecordFindTarget,64)==easyDriveResourceRecordFindTarget) {
+            lm_address_t trampoline=0;
+            if (LM_HookCode(easyDriveResourceRecordFindTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveResourceRecordFind),&trampoline)) {
+                g_easyDriveResourceRecordFind=reinterpret_cast<EasyDriveResourceRecordFindFn>(trampoline);
+                LOGF("[addon] EasyDrive resource-record lookup trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+            } else LOGF("[addon] EasyDrive resource-record lookup trace installation failed at %p",
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)));
+        } else LOGF("[addon] EasyDrive resource-record lookup signature mismatch at %p",
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)));
 
         const lm_address_t coreEasyDriveManufacturerListBuildTarget =
             static_cast<lm_address_t>(module.base + kEasyDriveManufacturerListBuildRva);
