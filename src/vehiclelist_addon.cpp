@@ -1583,6 +1583,14 @@ constexpr uintptr_t kEasyDriveManufacturerListBuildRva = 0x00414EB0; // sub_814E
 const char kEasyDriveManufacturerListBuildSignature[] =
     "53 56 8B F1 8B 46 18 33 DB 33 C9 89 8E C0 00 00 00 89 9E C8 00 00 00 89 86 CC 00 00 00 57 89 9E D0 00 00 00 89 9E D4 00 00 00 89 9E D8 00 00 00 8B CE 38 9E E0 00 00 00";
 
+// Observe the asynchronous descriptor-table loader used by the manager at
+// +0x14E40. sub_6FC970 requests resource key 0x0E92CB/type 17 and writes the
+// returned descriptor pair to +0x41B0/+0x41B4. This probe compares its live
+// object with the descriptor manager later consumed by the Solo EasyDrive builder.
+constexpr uintptr_t kVehicleDescriptorCatalogLoadRva = 0x002FC970; // sub_6FC970
+const char kVehicleDescriptorCatalogLoadSignature[] =
+    "83 EC 28 55 8B E9 8B 85 B8 41 00 00 56 57 89 6C 24 10 83 F8 03";
+
 // Trace keys passed through sub_2E64F0, which selects an auxiliary resource
 // entry for the current vehicle/menu context.
 constexpr uintptr_t kManufacturerResourceSelectRva = 0x002E74F0; // sub_2E64F0
@@ -1998,6 +2006,10 @@ std::atomic<uint32_t> g_manufacturerResourceRefreshHits{0};
 using EasyDriveManufacturerListBuildFn = unsigned int (__thiscall*)(void* self);
 EasyDriveManufacturerListBuildFn g_easyDriveManufacturerListBuild = nullptr;
 std::atomic<uint32_t> g_easyDriveManufacturerListBuildHits{0};
+
+using VehicleDescriptorCatalogLoadFn = char (__thiscall*)(void* self);
+VehicleDescriptorCatalogLoadFn g_vehicleDescriptorCatalogLoad = nullptr;
+std::atomic<uint32_t> g_vehicleDescriptorCatalogLoadHits{0};
 
 using VehicleMenuRefreshFn = int (__cdecl*)(char enabled);
 VehicleMenuRefreshFn g_vehicleMenuRefresh = nullptr;
@@ -4751,6 +4763,145 @@ int __fastcall HookedManufacturerResourceRefresh(void* self, void* edx)
     return result;
 }
 
+
+struct VehicleDescriptorCatalogSnapshot {
+    uint32_t loadState = 0;
+    uint32_t requestStatus = 0;
+    uint32_t descriptorObject = 0;
+    uint32_t descriptorOffset = 0;
+    uint32_t header = 0;
+    uint32_t sourceArray = 0;
+    uint16_t sourceCount = 0;
+    bool headerReadable = false;
+    bool sourceArrayReadable = false;
+    uint32_t firstRecord = 0;
+    uint32_t firstVehicleId = 0;
+    uint32_t lastRecord = 0;
+    uint32_t lastVehicleId = 0;
+};
+
+VehicleDescriptorCatalogSnapshot CaptureVehicleDescriptorCatalogSnapshot(void* self)
+{
+    VehicleDescriptorCatalogSnapshot snapshot{};
+    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+
+    ReadU32(object + 0x41B8, snapshot.loadState);
+    ReadU32(object + 0x418C, snapshot.requestStatus);
+    if (!ReadU32(object + 0x41B0, snapshot.descriptorObject) ||
+        !snapshot.descriptorObject ||
+        !ReadU32(object + 0x41B4, snapshot.descriptorOffset))
+        return snapshot;
+
+    const uintptr_t descriptor =
+        static_cast<uintptr_t>(snapshot.descriptorObject);
+    uint32_t resourceBase32 = 0;
+    if (descriptor > maxAddress - 0x2C ||
+        !ReadU32(descriptor + 0x28, resourceBase32) || !resourceBase32)
+        return snapshot;
+
+    const uintptr_t resourceBase = static_cast<uintptr_t>(resourceBase32);
+    if (resourceBase > maxAddress - 0x18 ||
+        static_cast<uintptr_t>(snapshot.descriptorOffset) >
+            maxAddress - resourceBase - 0x18)
+        return snapshot;
+
+    const uintptr_t header =
+        resourceBase + static_cast<uintptr_t>(snapshot.descriptorOffset);
+    snapshot.header = static_cast<uint32_t>(header);
+    snapshot.headerReadable =
+        ReadU16(header + 0x14, snapshot.sourceCount) &&
+        ReadU32(header + 0x10, snapshot.sourceArray);
+    if (!snapshot.headerReadable)
+        return snapshot;
+
+    if (snapshot.sourceCount == 0) {
+        snapshot.sourceArrayReadable = true;
+        return snapshot;
+    }
+
+    snapshot.sourceArrayReadable =
+        snapshot.sourceArray &&
+        IsValidReadArray(static_cast<uintptr_t>(snapshot.sourceArray),
+                         snapshot.sourceCount, sizeof(uint32_t));
+    if (!snapshot.sourceArrayReadable)
+        return snapshot;
+
+    const uintptr_t array = static_cast<uintptr_t>(snapshot.sourceArray);
+    const uintptr_t lastSlot =
+        array + static_cast<uintptr_t>(snapshot.sourceCount - 1) * sizeof(uint32_t);
+    ReadU32(array, snapshot.firstRecord);
+    ReadU32(lastSlot, snapshot.lastRecord);
+
+    if (snapshot.firstRecord &&
+        static_cast<uintptr_t>(snapshot.firstRecord) <= maxAddress - 0x28) {
+        ReadU32(static_cast<uintptr_t>(snapshot.firstRecord) + 0x24,
+                snapshot.firstVehicleId);
+    }
+    if (snapshot.lastRecord &&
+        static_cast<uintptr_t>(snapshot.lastRecord) <= maxAddress - 0x28) {
+        ReadU32(static_cast<uintptr_t>(snapshot.lastRecord) + 0x24,
+                snapshot.lastVehicleId);
+    }
+    return snapshot;
+}
+
+bool VehicleDescriptorCatalogSnapshotChanged(
+    const VehicleDescriptorCatalogSnapshot& before,
+    const VehicleDescriptorCatalogSnapshot& after)
+{
+    return before.loadState != after.loadState ||
+           before.requestStatus != after.requestStatus ||
+           before.descriptorObject != after.descriptorObject ||
+           before.descriptorOffset != after.descriptorOffset ||
+           before.header != after.header ||
+           before.sourceArray != after.sourceArray ||
+           before.sourceCount != after.sourceCount ||
+           before.sourceArrayReadable != after.sourceArrayReadable ||
+           before.firstRecord != after.firstRecord ||
+           before.firstVehicleId != after.firstVehicleId ||
+           before.lastRecord != after.lastRecord ||
+           before.lastVehicleId != after.lastVehicleId;
+}
+
+// Read-only trace of sub_6FC970. It records the async request's pair output
+// before/after the native state-machine step, plus the descriptor's source
+// count and edge IDs when its header becomes readable. No fields are changed.
+char __fastcall HookedVehicleDescriptorCatalogLoad(void* self, void* edx)
+{
+    if (!g_vehicleDescriptorCatalogLoad)
+        return 0;
+
+    const uint32_t hit =
+        g_vehicleDescriptorCatalogLoadHits.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    const VehicleDescriptorCatalogSnapshot before =
+        CaptureVehicleDescriptorCatalogSnapshot(self);
+
+    const char result = g_vehicleDescriptorCatalogLoad(self);
+
+    const VehicleDescriptorCatalogSnapshot after =
+        CaptureVehicleDescriptorCatalogSnapshot(self);
+    if (hit <= 128 &&
+        (hit <= 4 || VehicleDescriptorCatalogSnapshotChanged(before, after))) {
+        LOGF("[addon][vehicle-descriptor-catalog] hit=%u requestKey=000E92CB requestType=17 self=%p loadState=%u->%u requestStatus=%u->%u descriptor=%08X->%08X offset=%08X->%08X header=%08X->%08X sourceCount=%u->%u sourceArray=%08X->%08X arrayReadable=%u->%u first={record:%08X,id:%u} last={record:%08X,id:%u} result=%u",
+             hit, self,
+             before.loadState, after.loadState,
+             before.requestStatus, after.requestStatus,
+             before.descriptorObject, after.descriptorObject,
+             before.descriptorOffset, after.descriptorOffset,
+             before.header, after.header,
+             static_cast<unsigned>(before.sourceCount),
+             static_cast<unsigned>(after.sourceCount),
+             before.sourceArray, after.sourceArray,
+             before.sourceArrayReadable ? 1u : 0u,
+             after.sourceArrayReadable ? 1u : 0u,
+             after.firstRecord, after.firstVehicleId,
+             after.lastRecord, after.lastVehicleId,
+             static_cast<unsigned>(static_cast<uint8_t>(result)));
+    }
+    return result;
+}
 
 unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* edx)
 {
@@ -11462,6 +11613,36 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
         }
 
+
+        const lm_address_t vehicleDescriptorCatalogLoadTarget =
+            static_cast<lm_address_t>(module.base + kVehicleDescriptorCatalogLoadRva);
+        if (LM_SigScan(kVehicleDescriptorCatalogLoadSignature,
+                       vehicleDescriptorCatalogLoadTarget, 64) ==
+            vehicleDescriptorCatalogLoadTarget) {
+            lm_address_t vehicleDescriptorCatalogLoadTrampoline = 0;
+            if (LM_HookCode(
+                    vehicleDescriptorCatalogLoadTarget,
+                    reinterpret_cast<lm_address_t>(
+                        &HookedVehicleDescriptorCatalogLoad),
+                    &vehicleDescriptorCatalogLoadTrampoline)) {
+                g_vehicleDescriptorCatalogLoad =
+                    reinterpret_cast<VehicleDescriptorCatalogLoadFn>(
+                        vehicleDescriptorCatalogLoadTrampoline);
+                LOGF("[addon] vehicle-descriptor catalog passive trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleDescriptorCatalogLoadTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleDescriptorCatalogLoadTrampoline)));
+            } else {
+                LOGF("[addon] vehicle-descriptor catalog passive trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(
+                         vehicleDescriptorCatalogLoadTarget)));
+            }
+        } else {
+            LOGF("[addon] vehicle-descriptor catalog signature mismatch at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     vehicleDescriptorCatalogLoadTarget)));
+        }
 
         const lm_address_t coreEasyDriveManufacturerListBuildTarget =
             static_cast<lm_address_t>(module.base + kEasyDriveManufacturerListBuildRva);
