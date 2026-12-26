@@ -2294,6 +2294,8 @@ int __fastcall HookedManufacturerCatalogBuild(void* self, void* edx)
 {
     if (!g_manufacturerCatalogBuild)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerCatalogBuild(self, edx);
 
     uint32_t contextIndex = 0;
     uint8_t dirtyBefore = 0;
@@ -2320,6 +2322,8 @@ int __fastcall HookedVehicleSelectionListBuild(void* self, void* edx, int queryK
 {
     if (!g_vehicleSelectionListBuild)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_vehicleSelectionListBuild(self, queryKey);
 
     const int result = g_vehicleSelectionListBuild(self, queryKey);
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
@@ -3368,6 +3372,8 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
 {
     if (!g_manufacturerSecondaryCatalogBuild)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerSecondaryCatalogBuild(self, edx);
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t imageBase =
@@ -3736,6 +3742,8 @@ void* __fastcall HookedVehicleFindEntryById(void* self, void* edx, uint32_t vehi
 {
     if (!g_vehicleFindEntryById)
         return nullptr;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_vehicleFindEntryById(self, vehicleId);
 
     void* result = g_vehicleFindEntryById(self, vehicleId);
     if (vehicleId == kAddonTestVehicleId) {
@@ -3768,6 +3776,8 @@ int32_t __fastcall HookedVehicleFindIndexById(void* self, void* edx, uint32_t ve
 {
     if (!g_vehicleFindIndexById)
         return -1;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_vehicleFindIndexById(self, vehicleId);
 
     const int32_t result = g_vehicleFindIndexById(self, vehicleId);
     if (vehicleId == kAddonTestVehicleId) {
@@ -3987,6 +3997,8 @@ char* __fastcall HookedSoloManufacturerVehicleMarkerBuild(void* self, void* edx)
 {
     if (!g_soloManufacturerVehicleMarkerBuild)
         return nullptr;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return const_cast<char*>(g_soloManufacturerVehicleMarkerBuild(self));
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -4113,6 +4125,10 @@ uint8_t __fastcall HookedSoloManufacturerMembership(void* self, void* edx,
     g_soloMenuCurrentLookupId = lookupId;
     const uint8_t result = g_soloManufacturerMembership(self, lookupId);
     g_soloMenuCurrentLookupId = previousLookupId;
+    // Keep the thread-local lookup scope around the native membership call;
+    // the following full resource-table walk is diagnostic-only.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return result;
 
     if (IsAddonSoloLookupId(lookupId)) {
         uint32_t context = 0, manager = 0;
@@ -4171,6 +4187,8 @@ uint8_t __fastcall HookedSoloManufacturerResourceItemEligibility(
 {
     if (!g_soloManufacturerResourceItemEligibility)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_soloManufacturerResourceItemEligibility(self, item);
 
     const uintptr_t caller =
         reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -5061,6 +5079,8 @@ int __fastcall HookedManufacturerContextSelect(void* self, void* edx)
 {
     if (!g_manufacturerContextSelect)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerContextSelect(self);
 
     const uint32_t hit =
         g_manufacturerContextSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -5822,6 +5842,10 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
         if (easyDriveEntryReady)
             AppendEasyDriveAddonNoSpotChild(self, imageBase, hit);
     }
+    // The ADDON row and direct SWAP CAR child above are functional. The rest
+    // of this wrapper is a one-off RE snapshot of donor/source metadata.
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return result;
     if (hit > 64)
         return result;
 
@@ -5869,6 +5893,8 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
 char __fastcall HookedEasyDriveModelSelect(void* self, void* edx, int selection)
 {
     if (!g_easyDriveModelSelect) return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveModelSelect(self, selection);
     const char result = g_easyDriveModelSelect(self, selection);
     const uint32_t hit = g_easyDriveModelSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
     if (hit > 128) return result;
@@ -5951,6 +5977,9 @@ void ReadCarSwapRuntimeGlobals(uint32_t& targetKey, uint32_t& targetKeyMirror);
 char __fastcall HookedEasyDriveEventDispatch(
     void* self, void* edx, const char* eventName, int payload)
 {
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveEventDispatch ? g_easyDriveEventDispatch(self, eventName, payload) : 0;
+
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     char safeName[80]{};
     CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
@@ -6888,6 +6917,8 @@ char __fastcall HookedCarSwapJackspotDataLookup(void* self, void* edx)
 char __fastcall HookedEasyDriveModelStateInit(void* self, void* edx, int vehicleId)
 {
     if (!g_easyDriveModelStateInit) return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveModelStateInit(self, vehicleId);
     const char result = g_easyDriveModelStateInit(self, vehicleId);
     if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
         static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
@@ -6905,6 +6936,8 @@ char __fastcall HookedEasyDriveModelStateInit(void* self, void* edx, int vehicle
 char __fastcall HookedEasyDriveModelStateResolve(void* self, void* edx, int vehicleId)
 {
     if (!g_easyDriveModelStateResolve) return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveModelStateResolve(self, vehicleId);
     const char result=g_easyDriveModelStateResolve(self,vehicleId);
     if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
         static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
@@ -6921,6 +6954,8 @@ int __fastcall HookedEasyDriveResourceRecordFind(
     void* self, void* edx, int vehicleId, int resourceId, uint32_t* outSlot, int* outGroup)
 {
     if (!g_easyDriveResourceRecordFind) return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveResourceRecordFind(self, vehicleId, resourceId, outSlot, outGroup);
     const int result=g_easyDriveResourceRecordFind(self,vehicleId,resourceId,outSlot,outGroup);
     if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
         static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
@@ -6939,6 +6974,8 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
 {
     if (!g_easyDriveManufacturerListBuild)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_easyDriveManufacturerListBuild(self);
 
     const uint32_t hit =
         g_easyDriveManufacturerListBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -7532,6 +7569,8 @@ int __cdecl HookedVehicleMenuRefresh(char enabled)
 {
     if (!g_vehicleMenuRefresh)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_vehicleMenuRefresh(enabled);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int result = g_vehicleMenuRefresh(enabled);
@@ -11797,6 +11836,8 @@ char __fastcall HookedManufacturerResourceSlotActive(void* self, void* edx,
 {
     if (!g_manufacturerResourceSlotActive)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerResourceSlotActive(self, slotIndex);
 
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
@@ -11839,6 +11880,8 @@ int __fastcall HookedManufacturerResourceBuild(void* self, void* edx)
 {
     if (!g_manufacturerResourceBuild)
         return 0;
+    if (!g_enableDiagnostics.load(std::memory_order_relaxed))
+        return g_manufacturerResourceBuild(self);
 
     struct ResourceBuildSnapshot {
         uint32_t managerIndex = 0;
