@@ -5502,7 +5502,8 @@ int __fastcall HookedCarSwapAlternateTarget(void* self, void* edx)
 int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
 {
     struct Snapshot {
-        uint32_t phase = 0, active = 0, candidateCount = 0, selectedSlot = 0;
+        uint32_t phase = 0, candidateCount = 0, selectedSlot = 0;
+        uint8_t active = 0;
         uint32_t selectedKeyA = 0, selectedVehicleId = 0, selectedKeyB = 0;
         uint32_t selectedState = 0, selectedAux = 0;
     };
@@ -5510,7 +5511,7 @@ int __fastcall HookedCarSwapStateMachineTick(void* self, void* edx)
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     auto readSnapshot = [&](Snapshot& out) {
         ReadU32(object + 38656, out.phase);
-        ReadU32(object + 38696, out.active);
+        ReadU8(object + 38696, out.active);
         ReadU32(object + 38480, out.candidateCount);
         ReadU32(object + 38536, out.selectedSlot);
         const int32_t slot = static_cast<int32_t>(out.selectedSlot);
@@ -5560,21 +5561,21 @@ char __fastcall HookedCarSwapJackspotDataTick(void* self, void* edx)
 {
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    uint32_t outputBefore = 0, requestBefore = 0, enabledBefore = 0, activeBefore = 0;
-    uint32_t timerBefore = 0;
+    uint32_t outputBefore = 0, requestBefore = 0, timerBefore = 0;
+    uint8_t enabledBefore = 0, activeBefore = 0;
     ReadU32(object + 12, outputBefore);
     ReadU32(object + 16, requestBefore);
-    ReadU8(object + 20, reinterpret_cast<uint8_t&>(enabledBefore));
-    ReadU8(object + 21, reinterpret_cast<uint8_t&>(activeBefore));
+    ReadU8(object + 20, enabledBefore);
+    ReadU8(object + 21, activeBefore);
     ReadU32(object + 24, timerBefore);
     const char result = g_carSwapJackspotDataTick
         ? g_carSwapJackspotDataTick(self) : 0;
-    uint32_t outputAfter = 0, requestAfter = 0, enabledAfter = 0, activeAfter = 0;
-    uint32_t timerAfter = 0;
+    uint32_t outputAfter = 0, requestAfter = 0, timerAfter = 0;
+    uint8_t enabledAfter = 0, activeAfter = 0;
     ReadU32(object + 12, outputAfter);
     ReadU32(object + 16, requestAfter);
-    ReadU8(object + 20, reinterpret_cast<uint8_t&>(enabledAfter));
-    ReadU8(object + 21, reinterpret_cast<uint8_t&>(activeAfter));
+    ReadU8(object + 20, enabledAfter);
+    ReadU8(object + 21, activeAfter);
     ReadU32(object + 24, timerAfter);
     const uint32_t hit =
         g_carSwapJackspotDataTickHits.fetch_add(1, std::memory_order_relaxed) + 1;
