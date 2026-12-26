@@ -6571,7 +6571,7 @@ void AppendAddonCarSwapCandidate(void* self)
         g_addonCarSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     g_addonCarSwapHsmObject.store(object, std::memory_order_release);
-    g_addonCarSwapCandidateIndex.store(-1, std::memory_order_release);
+    g_addonCarSwapCandidateIndices[0].store(-1, std::memory_order_release);
 
     if (!self || !g_addonTestRowReady.load(std::memory_order_acquire))
         return;
@@ -6665,7 +6665,7 @@ void AppendAddonCarSwapCandidate(void* self)
         return;
     }
 
-    g_addonCarSwapCandidateIndex.store(candidateIndex, std::memory_order_release);
+    g_addonCarSwapCandidateIndices[0].store(candidateIndex, std::memory_order_release);
     if (hit <= 16) {
         LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X spatialKeys={0,0} transforms=pending-selection",
              hit, static_cast<uint32_t>(object), candidateIndex,
@@ -6700,7 +6700,7 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
     const int32_t candidateIndex =
-        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
     if (!hsmObject || candidateIndex < 0 || candidateIndex >= 240)
         return;
 
@@ -6755,7 +6755,7 @@ int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
     const int32_t candidateIndex =
-        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
     if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
         candidateIndex >= 0 && candidateIndex < 240) {
         uint32_t selectedIndex = 0xFFFFFFFFu;
@@ -6779,7 +6779,7 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
     const int32_t syntheticIndex =
-        g_addonCarSwapCandidateIndex.load(std::memory_order_acquire);
+        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
     if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
         candidateIndex == syntheticIndex && syntheticIndex >= 0) {
         const uint32_t hit =
