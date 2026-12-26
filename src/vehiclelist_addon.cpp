@@ -13757,32 +13757,35 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapEventDispatchTarget)));
         }
 
-        // Trace the main CarSwap state machine update. It is a vtable-dispatched
-        // method, so it has no direct code xrefs in IDA.
-        const lm_address_t carSwapStateMachineTickTarget =
-            static_cast<lm_address_t>(module.base + kCarSwapStateMachineTickRva);
-        if (LM_SigScan(kCarSwapStateMachineTickSignature,
-                       carSwapStateMachineTickTarget, 64) ==
-            carSwapStateMachineTickTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(carSwapStateMachineTickTarget,
-                            reinterpret_cast<lm_address_t>(&HookedCarSwapStateMachineTick),
-                            &trampoline)) {
-                g_carSwapStateMachineTick =
-                    reinterpret_cast<CarSwapStateMachineTickFn>(trampoline);
-                LOGF("[addon] CarSwap state-machine tick trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         carSwapStateMachineTickTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        // This observer snapshots many HSM fields on every game tick. Keep it
+        // strictly opt-in: it is not part of the functional no-spot CarSwap path.
+        if (kEnableCarSwapDetailedTracing) {
+            const lm_address_t carSwapStateMachineTickTarget =
+                static_cast<lm_address_t>(module.base + kCarSwapStateMachineTickRva);
+            if (LM_SigScan(kCarSwapStateMachineTickSignature,
+                           carSwapStateMachineTickTarget, 64) ==
+                carSwapStateMachineTickTarget) {
+                lm_address_t trampoline = 0;
+                if (LM_HookCode(
+                        carSwapStateMachineTickTarget,
+                        reinterpret_cast<lm_address_t>(&HookedCarSwapStateMachineTick),
+                        &trampoline)) {
+                    g_carSwapStateMachineTick =
+                        reinterpret_cast<CarSwapStateMachineTickFn>(trampoline);
+                    LOGF("[addon] CarSwap state-machine tick diagnostic installed target=%p trampoline=%p",
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(
+                             carSwapStateMachineTickTarget)),
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+                } else {
+                    LOGF("[addon] CarSwap state-machine tick diagnostic installation failed at %p",
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(
+                             carSwapStateMachineTickTarget)));
+                }
             } else {
-                LOGF("[addon] CarSwap state-machine tick trace installation failed at %p",
+                LOGF("[addon] CarSwap state-machine tick diagnostic signature mismatch at %p",
                      reinterpret_cast<void*>(static_cast<uintptr_t>(
                          carSwapStateMachineTickTarget)));
             }
-        } else {
-            LOGF("[addon] CarSwap state-machine tick signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     carSwapStateMachineTickTarget)));
         }
 
         }
