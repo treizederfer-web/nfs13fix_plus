@@ -5408,14 +5408,16 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
     uint16_t childCount = 0;
     uint16_t childCapacity = 0;
     uint32_t childArray32 = 0;
+    uint32_t childAllocatorContext32 = 0;
     if (!ReadU16(modelRow + 0x10, childCount) ||
         !ReadU16(modelRow + 0x12, childCapacity) ||
         !ReadU32(modelRow + 0x18, childArray32) ||
+        !ReadU32(modelRow + 0x1C, childAllocatorContext32) ||
         childCount > 1024 || childCapacity > 4096 ||
         childCount > childCapacity ||
-        (childCount && (!childArray32 ||
-            !IsValidReadArray(static_cast<uintptr_t>(childArray32),
-                              childCount, 12)))) {
+        (childCapacity && (!childArray32 ||
+            !ReadableRange(static_cast<uintptr_t>(childArray32),
+                           static_cast<size_t>(childCapacity) * 12u)))) {
         if (hit <= 16)
             LOGF("[addon][easy-drive-no-spot-child] result=SKIP reason=child-header hit=%u",
                  hit);
@@ -5453,11 +5455,17 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
             bytes64 > std::numeric_limits<uint32_t>::max())
             return false;
 
-        // sub_A18F20(oldArray, bytes) is stdcall and supports a null oldArray.
-        using EasyDriveChildArrayResizeFn = void* (__stdcall*)(void*, uint32_t);
+        // Match AppendEasyDriveAddonVehicle: sub_A18F20 receives its
+        // allocator context in ECX, then the old array and byte count on stack.
+        using EasyDriveChildArrayResizeFn =
+            void* (__thiscall*)(void*, void*, uint32_t);
         auto resizeArray = reinterpret_cast<EasyDriveChildArrayResizeFn>(
             imageBase + 0x00618F20);
+        if (!childAllocatorContext32 ||
+            !ReadableRange(static_cast<uintptr_t>(childAllocatorContext32), 4))
+            return false;
         void* resized = resizeArray(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(childAllocatorContext32)),
             reinterpret_cast<void*>(newChildArray),
             static_cast<uint32_t>(bytes64));
         if (!resized ||
