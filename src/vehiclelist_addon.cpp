@@ -8940,7 +8940,7 @@ char __fastcall HookedVehicleResourceCommandEnqueueDescriptorTrace(
             char path[160]{};
             bool pathReadable = false;
             CopyVehicleResourcePath(object, static_cast<char>(mode), path, pathReadable);
-            if (pathReadable && std::strstr(path, "VEH_2000000001_")) {
+            if (pathReadable && IsAddonBundlePath(path)) {
                 uint32_t manager = 0;
                 if (ReadU32(object + 0x48, manager) && manager) {
                     // Arm before enqueue publishes the command; queue 3 may be
