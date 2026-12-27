@@ -1528,10 +1528,11 @@ bool Ensure(void* vehicleManager)
             return false;
         }
         if (definition.vehicleListStatsMask) {
-            LOGF("[addon][stats] applied vehicle=%u mask=%08X topSpeedMph=%g accelerationSeconds=%g powerHp=%u rollout={accel:%g,top:%g,control:%g,strength:%g,offroad:%g,drift:%g,nitrous:%g}",
+            LOGF("[addon][stats] applied vehicle=%u mask=%08X topSpeedMph=%g accelerationField=%s powerHp=%u rollout={accel:%g,top:%g,control:%g,strength:%g,offroad:%g,drift:%g,nitrous:%g}",
                  definition.vehicleId, definition.vehicleListStatsMask,
                  static_cast<double>(definition.vehicleListStats.topSpeedMph),
-                 static_cast<double>(definition.vehicleListStats.accelerationSeconds),
+                 (definition.vehicleListStatsMask & kVehicleStatAcceleration)
+                     ? "override" : "inherited",
                  definition.vehicleListStats.powerHp,
                  static_cast<double>(definition.vehicleListStats.rolloutAcceleration),
                  static_cast<double>(definition.vehicleListStats.rolloutTopSpeed),
