@@ -1,0 +1,82 @@
+name: Windows x86 build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'external/SDL'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'external/SDL'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-x86:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (including SDL submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Locate Windows SDK FXC
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -LiteralPath $kits -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'Windows SDK fxc.exe was not found.' }
+          $fxcDir = Split-Path -Parent $fxc
+          Add-Content -Path $env:GITHUB_PATH -Value $fxcDir
+          Write-Host "Using FXC: $fxc"
+
+      - name: Download libmem x86 static library
+        shell: pwsh
+        run: |
+          $name = 'libmem-5.1.5-i686-windows-msvc-static-md'
+          $archive = Join-Path $env:TEMP "$name.tar.gz"
+          $temp = Join-Path $env:TEMP $name
+          $destination = Join-Path $PWD 'external\libmem-i686'
+          Invoke-WebRequest -Uri "https://github.com/rdbo/libmem/releases/download/5.1.5/$name.tar.gz" -OutFile $archive
+          if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          tar.exe -xzf $archive -C $temp
+          if ($LASTEXITCODE -ne 0) { throw 'libmem archive extraction failed.' }
+          $root = Get-ChildItem -LiteralPath $temp -Directory | Select-Object -First 1
+          if (-not $root) { throw 'libmem archive did not contain its package directory.' }
+          if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+          Move-Item -LiteralPath $root.FullName -Destination $destination
+          if (-not (Test-Path -LiteralPath (Join-Path $destination 'lib\release\libmem.lib'))) {
+            throw 'The expected x86 libmem release library is missing.'
+          }
+          Remove-Item -LiteralPath $archive -Force
+          Remove-Item -LiteralPath $temp -Recurse -Force
+
+      - name: Configure x86 build
+        shell: pwsh
+        run: cmake -S . -B build -A Win32
+
+      - name: Build NFS13Fix
+        shell: pwsh
+        run: cmake --build build --config Release --target nfs13fix --parallel
+
+      - name: Upload ASI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NFS13Fix-win32
+          path: build/Release/NFS13Fix.asi
+          if-no-files-found: error
+          retention-days: 7
