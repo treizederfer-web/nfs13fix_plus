@@ -10,6 +10,7 @@
 #include <mutex>
 #include <unordered_set>
 #include <limits>
+#include <cmath>
 #include <intrin.h>
 
 namespace vehiclelist_addon {
@@ -53,19 +54,80 @@ constexpr uint32_t kAddonTestSecondVehicleId = 2000000002;
 constexpr uint32_t kAddonSecondVehicleNameStringId = 2366059;
 constexpr uint32_t kAddonSecondVehicleDescriptionStringId = 2366060;
 
+enum VehicleListStatsMask : uint32_t {
+    kVehicleStatTopSpeed = 1u << 0,
+    kVehicleStatAcceleration = 1u << 1,
+    kVehicleStatPower = 1u << 2,
+    kVehicleStatRolloutAcceleration = 1u << 3,
+    kVehicleStatRolloutTopSpeed = 1u << 4,
+    kVehicleStatRolloutControl = 1u << 5,
+    kVehicleStatRolloutStrength = 1u << 6,
+    kVehicleStatRolloutOffroad = 1u << 7,
+    kVehicleStatRolloutDrift = 1u << 8,
+    kVehicleStatRolloutNitrous = 1u << 9,
+    kVehicleStatTier = 1u << 10,
+    kVehicleStatPowerRpm = 1u << 11,
+    kVehicleStatYear = 1u << 12
+};
+
+constexpr uint32_t kKnownVehicleListStatsMask =
+    kVehicleStatTopSpeed | kVehicleStatAcceleration | kVehicleStatPower |
+    kVehicleStatRolloutAcceleration | kVehicleStatRolloutTopSpeed |
+    kVehicleStatRolloutControl | kVehicleStatRolloutStrength |
+    kVehicleStatRolloutOffroad | kVehicleStatRolloutDrift |
+    kVehicleStatRolloutNitrous | kVehicleStatTier |
+    kVehicleStatPowerRpm | kVehicleStatYear;
+
+struct VehicleListStats {
+    float topSpeedMph;
+    float accelerationSeconds;
+    uint32_t powerHp;
+    float rolloutAcceleration;
+    float rolloutTopSpeed;
+    float rolloutControl;
+    float rolloutStrength;
+    float rolloutOffroad;
+    float rolloutDrift;
+    float rolloutNitrous;
+    uint16_t tier;
+    uint16_t powerRpm;
+    uint16_t year;
+};
+
 struct AddonDefinition {
     uint32_t vehicleId;
     uint32_t manufacturerId;
     uint32_t donorVehicleId;
     uint32_t vehicleNameStringId;
     uint32_t vehicleDescriptionStringId;
+    uint32_t vehicleListStatsMask;
+    VehicleListStats vehicleListStats;
+};
+
+constexpr VehicleListStats kNoVehicleListStats = {};
+
+// Temporary, presentation-only test profile for TEST CAR 2. These values are
+// intentionally distinct from the donor so per-ADDON VehicleList overrides can
+// be verified. They do not modify the donor's Genesys/vehicle-physics resources.
+constexpr uint32_t kTestCar2StatsMask =
+    kVehicleStatTopSpeed | kVehicleStatAcceleration | kVehicleStatPower |
+    kVehicleStatRolloutAcceleration | kVehicleStatRolloutTopSpeed |
+    kVehicleStatRolloutControl | kVehicleStatRolloutStrength |
+    kVehicleStatRolloutOffroad | kVehicleStatRolloutDrift |
+    kVehicleStatRolloutNitrous;
+constexpr VehicleListStats kTestCar2Stats = {
+    250.0f, 3.2f, 800,
+    8.5f, 9.0f, 7.5f, 8.0f, 4.5f, 6.5f, 8.0f,
+    0, 0, 0
 };
 
 constexpr AddonDefinition kAddonDefinitions[] = {
     {kAddonTestVehicleId, kAddonTestManufacturerId, kDonorVehicleId,
-     kAddonVehicleNameStringId, kAddonVehicleDescriptionStringId},
+     kAddonVehicleNameStringId, kAddonVehicleDescriptionStringId,
+     0, kNoVehicleListStats},
     {kAddonTestSecondVehicleId, kNissanManufacturerId, kDonorVehicleId,
-     kAddonSecondVehicleNameStringId, kAddonSecondVehicleDescriptionStringId}
+     kAddonSecondVehicleNameStringId, kAddonSecondVehicleDescriptionStringId,
+     kTestCar2StatsMask, kTestCar2Stats}
 };
 constexpr uint32_t kAddonDefinitionCount =
     static_cast<uint32_t>(sizeof(kAddonDefinitions) / sizeof(kAddonDefinitions[0]));
@@ -93,6 +155,113 @@ int32_t FindAddonDefinitionIndex(uint32_t vehicleId)
 bool IsAddonVehicleId(uint32_t vehicleId)
 {
     return FindAddonDefinition(vehicleId) != nullptr;
+}
+
+bool ValidateVehicleListStats(const AddonDefinition& definition)
+{
+    const uint32_t mask = definition.vehicleListStatsMask;
+    if (mask & ~kKnownVehicleListStatsMask)
+        return false;
+
+    const VehicleListStats& stats = definition.vehicleListStats;
+    const auto validNonNegative = [](float value) {
+        return std::isfinite(value) && value >= 0.0f;
+    };
+
+    if ((mask & kVehicleStatTopSpeed) &&
+        (!std::isfinite(stats.topSpeedMph) || stats.topSpeedMph <= 0.0f))
+        return false;
+    if ((mask & kVehicleStatAcceleration) &&
+        (!std::isfinite(stats.accelerationSeconds) || stats.accelerationSeconds <= 0.0f))
+        return false;
+    if ((mask & kVehicleStatRolloutAcceleration) &&
+        !validNonNegative(stats.rolloutAcceleration))
+        return false;
+    if ((mask & kVehicleStatRolloutTopSpeed) &&
+        !validNonNegative(stats.rolloutTopSpeed))
+        return false;
+    if ((mask & kVehicleStatRolloutControl) &&
+        !validNonNegative(stats.rolloutControl))
+        return false;
+    if ((mask & kVehicleStatRolloutStrength) &&
+        !validNonNegative(stats.rolloutStrength))
+        return false;
+    if ((mask & kVehicleStatRolloutOffroad) &&
+        !validNonNegative(stats.rolloutOffroad))
+        return false;
+    if ((mask & kVehicleStatRolloutDrift) &&
+        !validNonNegative(stats.rolloutDrift))
+        return false;
+    if ((mask & kVehicleStatRolloutNitrous) &&
+        !validNonNegative(stats.rolloutNitrous))
+        return false;
+
+    return true;
+}
+
+bool ApplyVehicleListStats(const AddonDefinition& definition, uint8_t* entry)
+{
+    if (!entry || !ValidateVehicleListStats(definition))
+        return false;
+
+    const uint32_t mask = definition.vehicleListStatsMask;
+    const VehicleListStats& stats = definition.vehicleListStats;
+
+#define WRITE_VEHICLE_STAT(bit, offset, member) \
+    do { \
+        if (mask & (bit)) \
+            std::memcpy(entry + (offset), &stats.member, sizeof(stats.member)); \
+    } while (0)
+
+    WRITE_VEHICLE_STAT(kVehicleStatTopSpeed, 0x38, topSpeedMph);
+    WRITE_VEHICLE_STAT(kVehicleStatAcceleration, 0x40, accelerationSeconds);
+    WRITE_VEHICLE_STAT(kVehicleStatPower, 0x44, powerHp);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutAcceleration, 0x48, rolloutAcceleration);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutTopSpeed, 0x4C, rolloutTopSpeed);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutControl, 0x50, rolloutControl);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutStrength, 0x54, rolloutStrength);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutOffroad, 0x58, rolloutOffroad);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutDrift, 0x5C, rolloutDrift);
+    WRITE_VEHICLE_STAT(kVehicleStatRolloutNitrous, 0x60, rolloutNitrous);
+    WRITE_VEHICLE_STAT(kVehicleStatTier, 0x68, tier);
+    WRITE_VEHICLE_STAT(kVehicleStatPowerRpm, 0x6A, powerRpm);
+    WRITE_VEHICLE_STAT(kVehicleStatYear, 0x6C, year);
+
+#undef WRITE_VEHICLE_STAT
+    return true;
+}
+
+bool VehicleListStatsMatch(const AddonDefinition& definition, const uint8_t* entry)
+{
+    if (!entry)
+        return false;
+
+    const uint32_t mask = definition.vehicleListStatsMask;
+    const VehicleListStats& stats = definition.vehicleListStats;
+
+#define MATCH_VEHICLE_STAT(bit, offset, member) \
+    do { \
+        if ((mask & (bit)) && \
+            std::memcmp(entry + (offset), &stats.member, sizeof(stats.member)) != 0) \
+            return false; \
+    } while (0)
+
+    MATCH_VEHICLE_STAT(kVehicleStatTopSpeed, 0x38, topSpeedMph);
+    MATCH_VEHICLE_STAT(kVehicleStatAcceleration, 0x40, accelerationSeconds);
+    MATCH_VEHICLE_STAT(kVehicleStatPower, 0x44, powerHp);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutAcceleration, 0x48, rolloutAcceleration);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutTopSpeed, 0x4C, rolloutTopSpeed);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutControl, 0x50, rolloutControl);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutStrength, 0x54, rolloutStrength);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutOffroad, 0x58, rolloutOffroad);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutDrift, 0x5C, rolloutDrift);
+    MATCH_VEHICLE_STAT(kVehicleStatRolloutNitrous, 0x60, rolloutNitrous);
+    MATCH_VEHICLE_STAT(kVehicleStatTier, 0x68, tier);
+    MATCH_VEHICLE_STAT(kVehicleStatPowerRpm, 0x6A, powerRpm);
+    MATCH_VEHICLE_STAT(kVehicleStatYear, 0x6C, year);
+
+#undef MATCH_VEHICLE_STAT
+    return true;
 }
 
 bool IsAddonManufacturerId(uint32_t manufacturerId)
@@ -853,25 +1022,24 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
              name, static_cast<unsigned>(offset), value, value);
     };
 
-    // PC retail VehicleList version 1017:
-    // +38/+3C speed values in mph; +40 0-60 mph seconds; +44 integer hp.
-    // +48..+5C are six float ratings. +68/+6E remain unknown 16-bit fields.
-    logFloatField(0x38, "top_speed_mph");
-    logFloatField(0x3C, "top_speed_2_mph");
-    logFloatField(0x40, "zero_to_60_mph_seconds");
-    logU32Field(0x44, "power_hp");
-    logFloatField(0x48, "rating_acceleration");
-    logFloatField(0x4C, "rating_top_speed");
-    logFloatField(0x50, "rating_handling");
-    logFloatField(0x54, "rating_strength");
-    logFloatField(0x58, "rating_5_unidentified");
-    logFloatField(0x5C, "rating_6_unidentified");
-    logU32Field(0x60, "unknown_60");
-    logU32Field(0x64, "flags");
-    logU16Field(0x68, "unknown_68");
-    logU16Field(0x6A, "redline_rpm");
-    logU16Field(0x6C, "year");
-    logU16Field(0x6E, "unknown_6e");
+    // PC retail 1017 names registered by sub_42ADE0:
+    // TopSpeed, Acceleration, Power, seven Rollout values, Tier, PowerRPM, Year.
+    // +3C and +64/+6E are not registered by that schema and remain untouched.
+    logFloatField(0x38, "TopSpeed_mph");
+    logFloatField(0x40, "Acceleration_0_60_seconds");
+    logU32Field(0x44, "Power_hp");
+    logFloatField(0x48, "RolloutAcceleration");
+    logFloatField(0x4C, "RolloutTopSpeed");
+    logFloatField(0x50, "RolloutControl");
+    logFloatField(0x54, "RolloutStrength");
+    logFloatField(0x58, "RolloutOffroad");
+    logFloatField(0x5C, "RolloutDrift");
+    logFloatField(0x60, "RolloutNitrous");
+    logU32Field(0x64, "unregistered_64");
+    logU16Field(0x68, "Tier");
+    logU16Field(0x6A, "PowerRPM");
+    logU16Field(0x6C, "Year");
+    logU16Field(0x6E, "unregistered_6e");
 
     uint8_t bytes[0x70]{};
     if (ReadableRange(entry, sizeof(bytes))) {
@@ -897,45 +1065,46 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
     for (uint32_t i = 0; i < count; ++i) {
         const uintptr_t row = entries + static_cast<uintptr_t>(i) * kEntrySize;
         uint32_t id = 0, manufacturer = 0, powerHp = 0;
-        uint32_t flags = 0;
-        uint16_t unknown68 = 0, redlineRpm = 0, year = 0, unknown6e = 0;
-        float topSpeed = 0.0f, topSpeed2 = 0.0f, zeroTo60 = 0.0f;
-        float ratingAcceleration = 0.0f, ratingTopSpeed = 0.0f;
-        float ratingHandling = 0.0f, ratingStrength = 0.0f;
-        float rating5 = 0.0f, rating6 = 0.0f;
+        uint32_t unregistered3c = 0, unregistered64 = 0;
+        uint16_t tier = 0, powerRpm = 0, year = 0, unregistered6e = 0;
+        float topSpeed = 0.0f, acceleration = 0.0f;
+        float rolloutAcceleration = 0.0f, rolloutTopSpeed = 0.0f;
+        float rolloutControl = 0.0f, rolloutStrength = 0.0f;
+        float rolloutOffroad = 0.0f, rolloutDrift = 0.0f, rolloutNitrous = 0.0f;
 
         if (!ReadU32(row + 0x00, id) ||
             !ReadU32(row + 0x14, manufacturer) ||
+            !ReadU32(row + 0x3C, unregistered3c) ||
             !ReadU32(row + 0x44, powerHp) ||
-            !ReadU32(row + 0x64, flags) ||
-            !ReadableRange(row + 0x38, 0x28) ||
+            !ReadU32(row + 0x64, unregistered64) ||
+            !ReadableRange(row + 0x38, 0x2C) ||
             !ReadableRange(row + 0x68, 8)) {
             LOGF("[addon][stats][row] index=%u unreadable", i);
             continue;
         }
 
         std::memcpy(&topSpeed, reinterpret_cast<const void*>(row + 0x38), sizeof(float));
-        std::memcpy(&topSpeed2, reinterpret_cast<const void*>(row + 0x3C), sizeof(float));
-        std::memcpy(&zeroTo60, reinterpret_cast<const void*>(row + 0x40), sizeof(float));
-        std::memcpy(&ratingAcceleration, reinterpret_cast<const void*>(row + 0x48), sizeof(float));
-        std::memcpy(&ratingTopSpeed, reinterpret_cast<const void*>(row + 0x4C), sizeof(float));
-        std::memcpy(&ratingHandling, reinterpret_cast<const void*>(row + 0x50), sizeof(float));
-        std::memcpy(&ratingStrength, reinterpret_cast<const void*>(row + 0x54), sizeof(float));
-        std::memcpy(&rating5, reinterpret_cast<const void*>(row + 0x58), sizeof(float));
-        std::memcpy(&rating6, reinterpret_cast<const void*>(row + 0x5C), sizeof(float));
-        std::memcpy(&unknown68, reinterpret_cast<const void*>(row + 0x68), sizeof(uint16_t));
-        std::memcpy(&redlineRpm, reinterpret_cast<const void*>(row + 0x6A), sizeof(uint16_t));
+        std::memcpy(&acceleration, reinterpret_cast<const void*>(row + 0x40), sizeof(float));
+        std::memcpy(&rolloutAcceleration, reinterpret_cast<const void*>(row + 0x48), sizeof(float));
+        std::memcpy(&rolloutTopSpeed, reinterpret_cast<const void*>(row + 0x4C), sizeof(float));
+        std::memcpy(&rolloutControl, reinterpret_cast<const void*>(row + 0x50), sizeof(float));
+        std::memcpy(&rolloutStrength, reinterpret_cast<const void*>(row + 0x54), sizeof(float));
+        std::memcpy(&rolloutOffroad, reinterpret_cast<const void*>(row + 0x58), sizeof(float));
+        std::memcpy(&rolloutDrift, reinterpret_cast<const void*>(row + 0x5C), sizeof(float));
+        std::memcpy(&rolloutNitrous, reinterpret_cast<const void*>(row + 0x60), sizeof(float));
+        std::memcpy(&tier, reinterpret_cast<const void*>(row + 0x68), sizeof(uint16_t));
+        std::memcpy(&powerRpm, reinterpret_cast<const void*>(row + 0x6A), sizeof(uint16_t));
         std::memcpy(&year, reinterpret_cast<const void*>(row + 0x6C), sizeof(uint16_t));
-        std::memcpy(&unknown6e, reinterpret_cast<const void*>(row + 0x6E), sizeof(uint16_t));
+        std::memcpy(&unregistered6e, reinterpret_cast<const void*>(row + 0x6E), sizeof(uint16_t));
 
-        LOGF("[addon][stats][row] index=%u id=%u manufacturer=%08X top38_mph=%g top3C_mph=%g zero_to_60=%g power_hp=%u ratings={accel:%g,top:%g,handling:%g,strength:%g,r5:%g,r6:%g} flags=%08X u68=%u redline=%u year=%u u6e=%u",
+        LOGF("[addon][stats][row] index=%u id=%u manufacturer=%08X topSpeedMph=%g accelerationSeconds=%g powerHp=%u rollout={accel:%g,top:%g,control:%g,strength:%g,offroad:%g,drift:%g,nitrous:%g} tier=%u powerRpm=%u year=%u raw3C=%08X raw64=%08X raw6E=%u",
              i, id, manufacturer,
-             static_cast<double>(topSpeed), static_cast<double>(topSpeed2),
-             static_cast<double>(zeroTo60), powerHp,
-             static_cast<double>(ratingAcceleration), static_cast<double>(ratingTopSpeed),
-             static_cast<double>(ratingHandling), static_cast<double>(ratingStrength),
-             static_cast<double>(rating5), static_cast<double>(rating6),
-             flags, unknown68, redlineRpm, year, unknown6e);
+             static_cast<double>(topSpeed), static_cast<double>(acceleration), powerHp,
+             static_cast<double>(rolloutAcceleration), static_cast<double>(rolloutTopSpeed),
+             static_cast<double>(rolloutControl), static_cast<double>(rolloutStrength),
+             static_cast<double>(rolloutOffroad), static_cast<double>(rolloutDrift),
+             static_cast<double>(rolloutNitrous), tier, powerRpm, year,
+             unregistered3c, unregistered64, unregistered6e);
     }
 }
 
@@ -1257,6 +1426,14 @@ bool Ensure(void* vehicleManager)
                                 manufacturerCount, oldManufacturers))
         return false;
 
+    for (const AddonDefinition& definition : kAddonDefinitions) {
+        if (!ValidateVehicleListStats(definition)) {
+            LOGF("[addon][stats] abort: invalid VehicleList override definition id=%u mask=%08X",
+                 definition.vehicleId, definition.vehicleListStatsMask);
+            return false;
+        }
+    }
+
     if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
         if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
             DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
@@ -1340,6 +1517,26 @@ bool Ensure(void* vehicleManager)
                     sizeof(definition.vehicleNameStringId));
         std::memcpy(clonedEntry + 0x14, &definition.manufacturerId,
                     sizeof(definition.manufacturerId));
+
+        if (!ApplyVehicleListStats(definition, clonedEntry)) {
+            LOGF("[addon][stats] abort: invalid stats override for vehicle=%u mask=%08X",
+                 definition.vehicleId, definition.vehicleListStatsMask);
+            return false;
+        }
+        if (definition.vehicleListStatsMask) {
+            LOGF("[addon][stats] applied vehicle=%u mask=%08X topSpeedMph=%g accelerationSeconds=%g powerHp=%u rollout={accel:%g,top:%g,control:%g,strength:%g,offroad:%g,drift:%g,nitrous:%g}",
+                 definition.vehicleId, definition.vehicleListStatsMask,
+                 static_cast<double>(definition.vehicleListStats.topSpeedMph),
+                 static_cast<double>(definition.vehicleListStats.accelerationSeconds),
+                 definition.vehicleListStats.powerHp,
+                 static_cast<double>(definition.vehicleListStats.rolloutAcceleration),
+                 static_cast<double>(definition.vehicleListStats.rolloutTopSpeed),
+                 static_cast<double>(definition.vehicleListStats.rolloutControl),
+                 static_cast<double>(definition.vehicleListStats.rolloutStrength),
+                 static_cast<double>(definition.vehicleListStats.rolloutOffroad),
+                 static_cast<double>(definition.vehicleListStats.rolloutDrift),
+                 static_cast<double>(definition.vehicleListStats.rolloutNitrous));
+        }
     }
 
     const size_t oldManufacturerBytes =
@@ -1502,6 +1699,10 @@ bool Ensure(void* vehicleManager)
             rowId == kAddonDefinitions[addonIndex].vehicleId &&
             rowManufacturer == kAddonDefinitions[addonIndex].manufacturerId &&
             mapDescriptor == 0 && mapLocal == entryCount + addonIndex;
+        if (allAddonRowsVerified) {
+            allAddonRowsVerified = VehicleListStatsMatch(
+                kAddonDefinitions[addonIndex], reinterpret_cast<const uint8_t*>(row));
+        }
     }
     LOGF("[addon][verify] manager=%p list=%p vehicleCount=%u manufacturerCount=%u firstCar=%u secondCar=%u maker=%08X mapStart=%u addonRowsVerified=%u result=%s",
          vehicleManager, reinterpret_cast<void*>(list),
