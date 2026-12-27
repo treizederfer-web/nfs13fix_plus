@@ -47,6 +47,10 @@ struct VehicleListStats {
     uint16_t year = 0;
 };
 
+struct LocalizedTextLookupEntry {
+    const wchar_t* text = nullptr;
+};
+
 struct AddonDefinition {
     uint32_t vehicleId = 0;
     uint32_t manufacturerId = 0;
@@ -69,5 +73,6 @@ const std::vector<AddonDefinition>& Definitions();
 // UTF-16 strings staged for the game-facing LocalisedText resolver integration.
 // This catalog is not displayed by the game until that resolver hook is connected.
 const std::unordered_map<uint32_t, std::wstring>& LocalizedStrings();
+const LocalizedTextLookupEntry* FindLocalizedTextLookupEntry(uint32_t stringId);
 
 } // namespace addon_config
