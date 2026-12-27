@@ -66,6 +66,8 @@ struct AddonDefinition {
 // Definitions and string IDs are sorted/assigned deterministically by vehicle ID.
 bool LoadFromMods();
 const std::vector<AddonDefinition>& Definitions();
+// UTF-16 strings staged for the game-facing LocalisedText resolver integration.
+// This catalog is not displayed by the game until that resolver hook is connected.
 const std::unordered_map<uint32_t, std::wstring>& LocalizedStrings();
 
 } // namespace addon_config
