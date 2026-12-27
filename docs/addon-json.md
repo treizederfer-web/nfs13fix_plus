@@ -81,8 +81,17 @@ The hook is implemented in source but has **not yet been compiled or verified
 in-game**. Keep the existing language-bundle overrides until both test cars
 display their custom manufacturer/model names correctly in Solo EasyDrive.
 
-## Runtime validation status
+## Build and runtime validation status
 
-The source changes are committed, but this refactor has not yet been compiled
-or tested in-game. Validate both test vehicles before using this format for
-the Skyline 2027.
+The Windows x86 GitHub Actions build completed successfully for commit
+`09b22fd4f1e1038d444e02cd5065fd18f5fab4ed` (workflow run #3). The produced
+artifact is `NFS13Fix.asi`, a PE32 Intel i386 ASI.
+
+SHA-256 of the extracted ASI:
+`746a5ec5fe606540a8be7676e4a01e0c39920f3ab5ce21f10de05cc5537406d0`.
+
+The dynamic loader and LocalisedText resolver have not yet been validated
+in-game. Keep the existing language-bundle overrides until both test cars
+display their intended manufacturer/model labels and can be selected in Solo
+Free Roam. Validate TEST CAR 1 and TEST CAR 2 before migrating the Skyline
+2027.
