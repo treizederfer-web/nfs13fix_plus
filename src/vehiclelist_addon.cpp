@@ -2187,99 +2187,98 @@ constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
     "81 EC 14 02 00 00 53 55 56 8B E9 E8 ?? ?? ?? ?? 6A 01 8D 8D 24 01 00 00";
 
-// Final completion path called by sub_6DC1F0 after state 12.
-// IDA EA 0x6DB050 maps to PE RVA 0x006DC050.
+// Final completion path called by the resource loader after state 12.
+// IDA uses the full VA: ImageBase 0x00400000 + PE RVA 0x006DC050 = 0x00ADC050.
 constexpr uintptr_t kVehicleResourceCompletionRva = 0x006DC050;
 const char kVehicleResourceCompletionSignature[] =
     "83 EC 24 53 55 56 8B F1 8A 96 54 03 00 00 33 DB 57";
 
-// Passive component-reference resolver. IDA EA 0x6D19C0 maps to PE RVA 0x006D29C0.
+// Passive component-reference resolver. PE RVA 0x006D29C0 is IDA VA 0x00AD29C0.
 constexpr uintptr_t kVehicleResourceRecordResolveRva = 0x006D29C0;
 const char kVehicleResourceRecordResolveSignature[] =
     "53 8B 5C 24 14 56 8B 74 24 10 8B 06 57 8B F9 85 DB 74 6F";
 
-// Passive trace of sub_6D8F20, called at the head of sub_6DC1F0.
-// IDA EA 0x6D8F20 maps to PE RVA 0x006D9F20.
+// Passive trace of the resource event pump. PE RVA 0x006D9F20 is IDA VA 0x00AD9F20.
 constexpr uintptr_t kVehicleResourceEventPumpRva = 0x006D9F20;
 const char kVehicleResourceEventPumpSignature[] =
     "83 EC 20 55 56 57 8B E9 33 FF 39 7D";
 
-// Passive trace of the 56-byte type-10 command submitted by sub_6DC1F0.
-// IDA EA 0x6DFA70 maps to PE RVA 0x006E0A70.
+// Passive trace of the 56-byte type-10 resource command.
+// PE RVA 0x006E0A70 is IDA VA 0x00AE0A70.
 constexpr uintptr_t kVehicleResourceCommandEnqueueRva = 0x006E0A70;
 const char kVehicleResourceCommandEnqueueSignature[] =
     "8B 41 44 FF 81 F8 00 00 00 83 81 14 01 00 00 38 8B 49 48 8B 54 24 04 8B 8C 91 78 73 02 00 50 8B";
 
-// Passive trace of the generic ring-A insertion helper sub_6D6CE0.
-// IDA EA 0x6D6CE0 maps to PE RVA 0x006D7CE0.
+// Passive trace of the generic ring-A insertion helper.
+// PE RVA 0x006D7CE0 is IDA VA 0x00AD7CE0.
 constexpr uintptr_t kVehicleResourceRingAEnqueueRva = 0x006D7CE0;
 const char kVehicleResourceRingAEnqueueSignature[] =
     "8B 44 24 08 53 55 8B 6C 24 0C 56 57 8B F9 50 55 8D 4F 04 E8 ?? ?? ?? ?? 8B D8 85 DB 74 16";
 
 // Passive trace of the manager's per-frame dispatch of its eight resource queues.
-// IDA EA 0x6D1F10 maps to PE RVA 0x006D2F10.
+// PE RVA 0x006D2F10 is IDA VA 0x00AD2F10.
 constexpr uintptr_t kVehicleResourceQueuePumpRva = 0x006D2F10;
 const char kVehicleResourceQueuePumpSignature[] =
     "83 EC 24 53 55 56 8B F1 57";
 
-// Passive trace of the queue-2 worker-event consumer sub_6DA7A0.
-// IDA EA 0x6DA7A0 maps to PE RVA 0x006DB7A0 (runtime VA 0xADB7A0).
+// Passive trace of the queue-2 worker-event consumer.
+// PE RVA 0x006DB7A0 is IDA/runtime VA 0x00ADB7A0.
 constexpr uintptr_t kVehicleResourceQueue2ConsumeRva = 0x006DB7A0;
 const char kVehicleResourceQueue2ConsumeSignature[] =
     "81 EC 9C 00 00 00 55 56 8B F1 8B 46 10 99 F7 7E 08 8B 46 04 57";
 
-// sub_61C640 computes the case-insensitive CRC32 used as a resource-name key.
-// IDA EA 0x61C640 maps to PE RVA 0x0061D640. Trace only the missing queue-2 key.
-// The short unique signature was generated from the current PC executable.
+// Computes the case-insensitive CRC32 used as a resource-name key.
+// PE RVA 0x0061D640 is IDA VA 0x00A1D640. Trace only the targeted missing key.
 constexpr uintptr_t kVehicleResourceNameHashRva = 0x0061D640;
 const char kVehicleResourceNameHashSignature[] =
     "56 8B 74 24 ? 8A 0E 33 C0";
 
-// sub_6CFFD0 resolves an ADDON work-item's (key, resource type) against the
-// per-slot resource map before the queue-2 consumer publishes its type-24 reply.
-// IDA EA 0x6CFFD0 maps to PE RVA 0x006D0FD0.
+// Resolves an ADDON work-item's (key, resource type) against the per-slot map
+// before the queue-2 consumer publishes its type-24 reply.
+// PE RVA 0x006D0FD0 is IDA/runtime VA 0x00AD0FD0.
 constexpr uintptr_t kVehicleResourceQueue2KeyLookupRva = 0x006D0FD0;
 const char kVehicleResourceQueue2KeyLookupSignature[] =
     "8B 44 24 ? 8B 54 24 ? 57 50 8B 44 24";
 
-// Passive trace of the queue-3 consumer method sub_6DE170.
-// IDA EA 0x6DE170 maps to PE RVA 0x006DF170 (runtime VA 0xADF170).
+// Passive trace of the queue-3 consumer state machine.
+// PE RVA 0x006DF170 is IDA/runtime VA 0x00ADF170.
 constexpr uintptr_t kVehicleResourceQueue3ConsumeRva = 0x006DF170;
 const char kVehicleResourceQueue3ConsumeSignature[] =
     "83 EC 50 56 8B F1 8B 86 28 01 00 00 83 F8 08 0F 87";
 
-// Read-only lookup used by sub_6DDB10 to map bundle component keys to
-// resource descriptors. The trace is enabled only while the targeted
-// ADDON's queue-3 consumer is executing.
-constexpr uintptr_t kVehicleResourceDescriptorLookupRva = 0x006CFDE0; // IDA 0x6CEDE0 + .text RVA
+// Read-only lookup used to map bundle component keys to resource descriptors.
+// The trace is enabled only while the targeted ADDON's queue-3 consumer is executing.
+// PE RVA 0x006CFDE0 is IDA VA 0x00ACFDE0.
+constexpr uintptr_t kVehicleResourceDescriptorLookupRva = 0x006CFDE0;
 const char kVehicleResourceDescriptorLookupSignature[] =
     "8B 51 ?? 56 33 C0 57 85 D2 7E ?? 8B 71 ?? 8B 7C 24 ?? 8B CE 39 39 74 ?? 40 83 C1 08";
 
 // The bundle parser copies each successful descriptor lookup into record +0x38.
-// IDA EA 0x6DDB10 -> PE RVA 0x006DEB10.
+// PE RVA 0x006DEB10 is IDA VA 0x00ADEB10.
 constexpr uintptr_t kVehicleResourceBundleParseRva = 0x006DEB10;
 const char kVehicleResourceBundleParseSignature[] =
     "83 EC 54 53 55 56 8B F1";
 
-// Trace the actual record insertion performed by sub_6D17F0.
-// IDA EA 0x6D17F0 -> PE RVA 0x006D27F0.
+// Trace the actual resource-record insertion.
+// PE RVA 0x006D27F0 is IDA VA 0x00AD27F0.
 constexpr uintptr_t kVehicleResourceRecordInsertRva = 0x006D27F0;
 const char kVehicleResourceRecordInsertSignature[] =
     "80 7C 24 10 00 53 55 8B 6C 24 14 8B D9 8B 8B 40 01 00 00 56 57";
 
-// Post-parse resource allocation/handle resolver called by sub_6D2460.
-// IDA EA 0x6D1230 -> PE RVA 0x006D2230.
+// Post-parse resource allocation/handle resolver.
+// PE RVA 0x006D2230 is IDA VA 0x00AD2230.
 constexpr uintptr_t kVehicleResourceSlotResolveRva = 0x006D2230;
 const char kVehicleResourceSlotResolveSignature[] =
     "83 EC 08 53 55 8B E9 33 DB";
 
-// Trace the type-11 follow-up enqueued by sub_6DE170 through sub_6D6DF0.
-// IDA EA 0x6D6DF0 maps to PE RVA 0x006D7DF0.
+// Trace the type-11 follow-up enqueued by the queue-3 consumer.
+// PE RVA 0x006D7DF0 is IDA VA 0x00AD7DF0.
 constexpr uintptr_t kVehicleResourceFollowupEnqueueRva = 0x006D7DF0;
 const char kVehicleResourceFollowupEnqueueSignature[] =
     "8B 44 24 ? 53 55 8B 6C 24 ? 56 57 8B F9 50 55 8D 4F ?";
 
-// Trace the component-list lookup performed by sub_2EF6D0.
+// Trace the component-list lookup used by the resource system.
+ // PE RVA 0x006C54C0 is IDA VA 0x00AC54C0.
 constexpr uintptr_t kResourceComponentFindRva = 0x006C54C0; // sub_6C44C0
 const char kResourceComponentFindSignature[] =
     "8B 44 24 04 39 41 14 74 13 8D A4 24 00 00 00 00 8B 49 04 85 C9 74 0A 39 41 14 75 F4 B0 01 C2 04 00 32 C0 C2 04 00";
@@ -10328,13 +10327,25 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     (void)edx;
     if (!g_vehicleResourceQueue2KeyLookup)
         return 0;
-    int result = g_vehicleResourceQueue2KeyLookup(
+
+    // Keep this trace limited to ADDON vehicle IDs. The hook changes no lookup
+    // behavior; it only records whether the bundle contains the requested key
+    // or whether the existing donor-key fallback supplies the resource.
+    const AddonDefinition* vehicleDefinition = FindAddonDefinition(key);
+    const int originalResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
-    if (result)
-        return result;
+    if (vehicleDefinition) {
+        const uint32_t hit =
+            g_vehicleResourceQueue2KeyLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 64) {
+            LOGF("[addon][resource-key] hit=%u vehicle=%u key=%08X type=%08X lookup=addon result=%d",
+                 hit, vehicleDefinition->vehicleId, key, resourceType, originalResult);
+        }
+    }
+    if (originalResult)
+        return originalResult;
 
     uint32_t donorKey = key;
-    const AddonDefinition* vehicleDefinition = FindAddonDefinition(key);
     if (vehicleDefinition) {
         donorKey = vehicleDefinition->donorVehicleId;
     } else if (resourceType == 0) {
@@ -10347,12 +10358,21 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
             donorKey = CompetitorSoundKey(competitorSoundDefinition->donorVehicleId);
     }
     if (donorKey != key) {
-        result = g_vehicleResourceQueue2KeyLookup(
+        const int fallbackResult = g_vehicleResourceQueue2KeyLookup(
             self, donorKey, resourceType, outContext, allowInactive, mask, resourceIndex);
+        if (vehicleDefinition) {
+            const uint32_t hit =
+                g_vehicleResourceQueue2KeyLookupHits.load(std::memory_order_relaxed);
+            if (hit <= 64) {
+                LOGF("[addon][resource-key] hit=%u vehicle=%u key=%08X type=%08X lookup=donor donorKey=%08X result=%d",
+                     hit, vehicleDefinition->vehicleId, key, resourceType, donorKey,
+                     fallbackResult);
+            }
+        }
+        return fallbackResult;
     }
-    return result;
+    return originalResult;
 }
-
 void LogVehicleResourceQueue2Results(
     uint32_t hit, const VehicleResourceQueue2Snapshot& before)
 {
