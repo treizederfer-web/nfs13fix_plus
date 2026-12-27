@@ -105,14 +105,17 @@ const std::wstring* Lookup(const wchar_t* path, DWORD access, DWORD disposition)
 
 void LogAddonTestOverride(const wchar_t* requestedPath, const std::wstring* replacement)
 {
-    if (!requestedPath || !replacement)
+    if (!requestedPath)
         return;
 
     const std::wstring key = pathkey::Make(requestedPath, g_gameDir);
-    if (key.find(L"ui\\language\\") != std::wstring::npos ||
+    const bool addonTestPath =
+        key.find(L"ui\\language\\") != std::wstring::npos ||
         key.find(L"veh_2000000001_") != std::wstring::npos ||
-        key.find(L"veh_2000000002_") != std::wstring::npos) {
-        LOGF("[mods][addon-test] %ls -> %ls", requestedPath, replacement->c_str());
+        key.find(L"veh_2000000002_") != std::wstring::npos;
+    if (addonTestPath) {
+        LOGF("[mods][addon-test] %ls -> %ls", requestedPath,
+             replacement ? replacement->c_str() : L"<no mod override>");
     }
 }
 
