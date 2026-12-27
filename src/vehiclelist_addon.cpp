@@ -147,6 +147,19 @@ const AddonDefinition* FindAddonDefinition(uint32_t vehicleId)
     return nullptr;
 }
 
+// HandlingBehaviour is a sibling resource keyed by the vehicle GCID + 23.
+// Keep this lookup read-only: it is used only to trace whether the isolated
+// physics resource is requested under its new ADDON identity.
+const AddonDefinition* FindAddonHandlingResourceDefinition(uint32_t key)
+{
+    for (const AddonDefinition& definition : kAddonDefinitions) {
+        if (definition.vehicleId <= std::numeric_limits<uint32_t>::max() - 23u &&
+            key == definition.vehicleId + 23u)
+            return &definition;
+    }
+    return nullptr;
+}
+
 int32_t FindAddonDefinitionIndex(uint32_t vehicleId)
 {
     for (uint32_t i = 0; i < kAddonDefinitionCount; ++i) {
@@ -8105,6 +8118,7 @@ using VehicleResourceQueue2KeyLookupFn =
                       uint8_t mask, int* resourceIndex);
 VehicleResourceQueue2KeyLookupFn g_vehicleResourceQueue2KeyLookup = nullptr;
 std::atomic<uint32_t> g_vehicleResourceQueue2KeyLookupHits{0};
+std::atomic<uint32_t> g_vehicleHandlingResourceLookupHits{0};
 __declspec(thread) bool g_traceAddonQueue2ResourceLookup = false;
 
 using VehicleResourceQueue3ConsumeFn = void (__thiscall*)(void* self);
@@ -10343,6 +10357,21 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
                  addonLookupHit, vehicleDefinition->vehicleId, key, resourceType, originalResult);
         }
     }
+
+    // The retargeted HandlingBehaviour is not keyed by the vehicle ID itself:
+    // its resource GCID is vehicleId + 23. Trace that exact child lookup to
+    // distinguish successful primary resources from the physics resource.
+    const AddonDefinition* handlingDefinition =
+        FindAddonHandlingResourceDefinition(key);
+    if (handlingDefinition) {
+        const uint32_t handlingHit =
+            g_vehicleHandlingResourceLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (handlingHit <= 64) {
+            LOGF("[addon][handling-key] hit=%u vehicle=%u key=%08X type=%08X lookup=addon result=%d",
+                 handlingHit, handlingDefinition->vehicleId, key, resourceType, originalResult);
+        }
+    }
+
     if (originalResult)
         return originalResult;
 
