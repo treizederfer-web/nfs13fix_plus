@@ -133,10 +133,12 @@ HANDLE WINAPI HookedCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURI
     wchar_t wide[MAX_PATH * 2];
     if (name && MultiByteToWideChar(CP_ACP, 0, name, -1, wide, ARRAYSIZE(wide)) > 0) {
         // an override path may not survive a round trip through the ansi code page
-        if (const std::wstring* to = Lookup(wide, access, disposition)) {
-            LogAddonTestOverride(wide, to);
+        const std::wstring* to = Lookup(wide, access, disposition);
+        // Log target ADDON requests even when the game uses CreateFileA and no
+        // matching override exists; this closes the ANSI-path diagnostic gap.
+        LogAddonTestOverride(wide, to);
+        if (to)
             return g_realW(to->c_str(), access, share, sa, disposition, flags, tmpl);
-        }
     }
     return g_realA(name, access, share, sa, disposition, flags, tmpl);
 }
