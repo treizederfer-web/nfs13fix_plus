@@ -158,6 +158,11 @@ void IndexFile(const std::wstring& relativePath, const std::wstring& fullPath)
     const std::wstring filename = lastSeparator == std::wstring::npos
                                       ? normalized
                                       : normalized.substr(lastSeparator + 1);
+    // addon.json is consumed directly by the NFS13Fix ADDON registry. It is
+    // metadata, not a virtual game asset, and must not enter filename fallback.
+    if (filename == L"addon.json")
+        return;
+
     size_t directoryDepth = 0;
     for (wchar_t c : normalized)
         if (c == L'\\')
