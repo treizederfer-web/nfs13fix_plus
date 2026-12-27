@@ -8069,6 +8069,10 @@ using VehicleResourceRecordResolveFn =
 VehicleResourceRecordResolveFn g_vehicleResourceRecordResolve = nullptr;
 std::atomic<uint32_t> g_vehicleResourceRecordResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
+// Retain the exact record inserted for TEST CAR 2's HandlingBehaviour key so
+// component materialization can be traced even after the generic sample limit.
+std::atomic<uintptr_t> g_addonTestCar2HandlingRecord{0};
+std::atomic<uint32_t> g_addonTestCar2HandlingResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 
@@ -10076,6 +10080,17 @@ int __fastcall HookedVehicleResourceRecordInsert(
                     static_cast<uintptr_t>(recordIndex) * 4, resourceCount);
     }
 
+    const AddonDefinition* handlingDefinition =
+        FindAddonHandlingResourceDefinition(resourceKey);
+    if (handlingDefinition &&
+        handlingDefinition->vehicleId == kAddonTestSecondVehicleId && recordReadable) {
+        g_addonTestCar2HandlingRecord.store(record, std::memory_order_release);
+        LOGF("[addon][handling-record] vehicle=%u key=%08X type=%08X record=%08X index=%d descriptor=%08X tail=%08X resourceCount=%u",
+             handlingDefinition->vehicleId, resourceKey, resourceType,
+             static_cast<uint32_t>(record), recordIndex, storedDescriptor,
+             storedTail, resourceCount);
+    }
+
     const uint32_t hit =
         g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
     // The first pass captured only 512 records overall. Keep those samples,
@@ -11697,6 +11712,10 @@ char __fastcall HookedVehicleResourceRecordResolve(
     }
 
     const uintptr_t record = static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
+    const uintptr_t addonTestCar2HandlingRecord =
+        g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
+    const bool isAddonTestCar2HandlingRecord =
+        addonTestCar2HandlingRecord != 0 && record == addonTestCar2HandlingRecord;
     uint32_t componentKey0 = 0;
     uint32_t componentKey1 = 0;
     uint32_t componentModeOffset = 0;
@@ -11740,9 +11759,14 @@ char __fastcall HookedVehicleResourceRecordResolve(
     const uint32_t outcomeHit = result
         ? g_vehicleResourceRecordResolveSuccesses.fetch_add(1, std::memory_order_relaxed) + 1
         : g_vehicleResourceRecordResolveFailures.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 256 || (!result && outcomeHit <= 32)) {
-        LOGF("[addon][vehicle-resource-component-resolve] hit=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
-             hit, self, static_cast<uint32_t>(record),
+    const uint32_t handlingHit = isAddonTestCar2HandlingRecord
+        ? g_addonTestCar2HandlingResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+    if (hit <= 256 || (!result && outcomeHit <= 32) ||
+        (isAddonTestCar2HandlingRecord && handlingHit <= 256)) {
+        LOGF("[addon][vehicle-resource-component-resolve] hit=%u handlingHit=%u addonHandlingRecord=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
+             hit, handlingHit, static_cast<unsigned>(isAddonTestCar2HandlingRecord),
+             self, static_cast<uint32_t>(record),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component)),
              static_cast<unsigned>(componentReadable),
              componentKey0, componentKey1,
