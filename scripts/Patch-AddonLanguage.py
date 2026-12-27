@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add NFS13Fix TEST MANUFACTURER / TEST CAR / SWAP CAR strings to all PC language bundles.
+"""Add NFS13Fix TEST MANUFACTURER / TEST CAR / TEST CAR 2 / SWAP CAR strings to all PC language bundles.
 
 The game files are never modified. Patched UI/LANGUAGE bundles are written below
 mods/<addon-folder>/UI/LANGUAGE so NFS13Fix's existing virtual-path loader can
@@ -27,6 +27,8 @@ TEST_STRINGS = (
     (2366056, "TEST CAR"),
     (2366057, "NFS13Fix add-on vehicle test"),
     (2366058, "SWAP CAR"),
+    (2366059, "TEST CAR 2"),
+    (2366060, "NFS13Fix second add-on vehicle test"),
 )
 
 
