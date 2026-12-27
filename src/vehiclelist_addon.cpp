@@ -3961,91 +3961,9 @@ BOOL __fastcall HookedVehicleFilterContains(void* self, void* edx, uint32_t vehi
 {
     if (!g_vehicleFilterContains)
         return FALSE;
-
-    const bool addonVehicle = vehicleId == kAddonTestVehicleId;
-    const uintptr_t caller =
-        reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uintptr_t moduleBase =
-        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    // Return addresses for the three VehicleFilter calls inside sub_3042D0:
-    // category loop, descriptor-derived special entries, and variants.
-    const bool fromSecondaryCatalog =
-        caller == moduleBase + 0x003055F5 ||
-        caller == moduleBase + 0x003056CC ||
-        caller == moduleBase + 0x00305793;
-    const bool diagnostics =
-        g_enableDiagnostics.load(std::memory_order_relaxed);
-    if (addonVehicle && !diagnostics) {
-        const BOOL originalResult = g_vehicleFilterContains(self, vehicleId);
-        const uint32_t hit =
-            g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (fromSecondaryCatalog) {
-            const uint32_t queryHit =
-                g_secondaryCatalogFilterQueryHits.fetch_add(
-                    1, std::memory_order_relaxed) + 1;
-            if (queryHit <= 256)
-                LOGF("[addon][secondary-filter-query] hit=%u filter=%p requested=%u original=%d returned=1 caller=%08X",
-                     queryHit, self, vehicleId, static_cast<int>(originalResult),
-                     static_cast<uint32_t>(caller));
-        }
-        if (hit <= 128) {
-            uint32_t array = 0, count = 0, object2C = 0;
-            const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
-            ReadU32(filter + 0x04, array);
-            ReadU32(filter + 0x0C, count);
-            ReadU32(filter + 0x2C, object2C);
-            LOGF("[addon][vehicle-filter] hit=%u source=lightweight filter=%p requested=%u original=%d forced=1 array=%08X count=%u object2C=%08X caller=%08X",
-                 hit, self, vehicleId, static_cast<int>(originalResult),
-                 array, count, object2C, static_cast<uint32_t>(caller));
-        }
+    if (IsAddonVehicleId(vehicleId))
         return TRUE;
-    }
-
-    const BOOL result = g_vehicleFilterContains(self, vehicleId);
-    if (addonVehicle) {
-        const uint32_t hit =
-            g_testVehicleFilterHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        uint32_t array = 0, count = 0, firstId = 0, lastId = 0;
-        uint32_t object08 = 0, object2C = 0, donorIndex = UINT32_MAX, donorMeta = 0;
-        const uintptr_t filter = reinterpret_cast<uintptr_t>(self);
-        ReadU32(filter + 0x04, array);
-        ReadU32(filter + 0x08, object08);
-        ReadU32(filter + 0x0C, count);
-        ReadU32(filter + 0x2C, object2C);
-        if (array && count > 0 && count <= kMaxMappings) {
-            ReadU32(array, firstId);
-            ReadU32(static_cast<uintptr_t>(array) +
-                    static_cast<uintptr_t>(count - 1) * 8, lastId);
-            for (uint32_t i = 0; i < count; ++i) {
-                uint32_t candidateId = 0;
-                const uintptr_t record = static_cast<uintptr_t>(array) +
-                                         static_cast<uintptr_t>(i) * 8;
-                if (ReadU32(record, candidateId) && candidateId == kDonorVehicleId) {
-                    donorIndex = i;
-                    ReadU32(record + 4, donorMeta);
-                    break;
-                }
-            }
-        }
-
-        // Diagnostic bypass: let only TEST CAR pass the ID allowlist so the next
-        // availability check and UI manufacturer-list construction can be observed.
-        LOGF("[addon][vehicle-filter] hit=%u filter=%p requested=%u original=%d forced=1 array=%08X count=%u firstId=%u lastId=%u object08=%08X object2C=%08X donorIndex=%u donorMeta=%08X caller=%08X",
-             hit, self, vehicleId, static_cast<int>(result), array, count,
-             firstId, lastId, object08, object2C, donorIndex, donorMeta,
-             static_cast<uint32_t>(caller));
-        return TRUE;
-    }
-    if (fromSecondaryCatalog) {
-        const uint32_t hit =
-            g_secondaryCatalogFilterQueryHits.fetch_add(
-                1, std::memory_order_relaxed) + 1;
-        if (hit <= 256)
-            LOGF("[addon][secondary-filter-query] hit=%u filter=%p requested=%u original=%d returned=%d caller=%08X",
-                 hit, self, vehicleId, static_cast<int>(result),
-                 static_cast<int>(result), static_cast<uint32_t>(caller));
-    }
-    return result;
+    return g_vehicleFilterContains(self, vehicleId);
 }
 
 int __fastcall HookedVehicleMetadataPropertyQuery(
@@ -4053,26 +3971,11 @@ int __fastcall HookedVehicleMetadataPropertyQuery(
 {
     if (!g_vehicleMetadataPropertyQuery)
         return 0;
-
-    if (vehicleId != kAddonTestVehicleId)
+    const AddonDefinition* definition = FindAddonDefinition(vehicleId);
+    if (!definition)
         return g_vehicleMetadataPropertyQuery(self, vehicleId, propertyIndex);
-
-    // sub_2F21B0 queries property 0 before it even asks VehicleFilter whether
-    // the ID is allowed. The ADDON has no stock row in 0xFCF3DC, so this lookup
-    // would return zero and prevent the ADDON from entering the category lists.
-    // The ADDON currently uses the donor's vehicle metadata; alias every property
-    // query to that donor while preserving the original resource-manager context.
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const int result =
-        g_vehicleMetadataPropertyQuery(self, kDonorVehicleId, propertyIndex);
-    const uint32_t hit =
-        g_vehicleMetadataPropertyQueryHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128) {
-        LOGF("[addon][vehicle-metadata-property] hit=%u context=%p requested=%u donor=%u property=%u result=%d caller=%08X",
-             hit, self, vehicleId, kDonorVehicleId, propertyIndex, result,
-             static_cast<uint32_t>(caller));
-    }
-    return result;
+    return g_vehicleMetadataPropertyQuery(
+        self, definition->donorVehicleId, propertyIndex);
 }
 
 uint8_t __fastcall HookedVehicleFilterIsAvailable(
@@ -4116,25 +4019,11 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
 uint8_t __fastcall HookedVehicleAvailabilityPredicate(
     void* self, void* edx, uint32_t vehicleId)
 {
-    if (vehicleId == kAddonTestVehicleId &&
-        g_addonTestRowReady.load(std::memory_order_acquire)) {
-        const uint32_t hit =
-            g_addonAvailabilityPredicateHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (hit <= 128) {
-            LOGF("[addon][vehicle-availability] action=allow-addon hit=%u vehicle=%u caller=%08X",
-                 hit, vehicleId,
-                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
-        }
-
-        // ADDON vehicles are not in the stock ownership/unlock catalogue.
-        // The ready flag is set only after the ADDON VehicleList entry,
-        // manufacturer record and resource pair have been validated/installed.
+    if (IsAddonVehicleId(vehicleId) &&
+        g_addonTestRowReady.load(std::memory_order_acquire))
         return 1;
-    }
-
     return g_vehicleAvailabilityPredicate
-        ? g_vehicleAvailabilityPredicate(self, vehicleId)
-        : 0;
+        ? g_vehicleAvailabilityPredicate(self, vehicleId) : 0;
 }
 
 // IDs of interest for the Solo candidate path: the custom vehicle and its maker.
@@ -6155,79 +6044,34 @@ char __fastcall HookedEasyDriveEventDispatch(
 int __fastcall HookedEasyDriveChildSelect(
     void* self, void* edx, const char* selectionName)
 {
+    if (!g_easyDriveChildSelect)
+        return 0;
+
+    const int result = g_easyDriveChildSelect(self, selectionName);
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    char safeSelection[80]{};
-    CopyCarSwapEventName(selectionName, safeSelection, sizeof(safeSelection));
-    uint32_t modelBefore = 0, childBefore = 0;
-    ReadU32(object + 0xD4, modelBefore);
-    ReadU32(object + 0xD8, childBefore);
+    uint32_t model = 0, child = 0;
+    if (!ReadU32(object + 0xD4, model) ||
+        !ReadU32(object + 0xD8, child) ||
+        !model || !child ||
+        !ReadableRange(static_cast<uintptr_t>(model), 56) ||
+        !ReadableRange(static_cast<uintptr_t>(child), 12))
+        return result;
 
-    // sub_803BF0 must run first: it resolves the requested child and writes the
-    // selected 12-byte child pointer to self+0xD8. Only after that is it safe to
-    // match/activate our synthetic ADDON child.
-    const int result = g_easyDriveChildSelect
-        ? g_easyDriveChildSelect(self, selectionName) : 0;
+    uint32_t selectedVehicleId = 0;
+    uint32_t childVehicleId = 0, spatialKey = 0, childLabel = 0;
+    if (!ReadU32(static_cast<uintptr_t>(model) + 0x28, selectedVehicleId) ||
+        !ReadU32(static_cast<uintptr_t>(child) + 0x00, childVehicleId) ||
+        !ReadU32(static_cast<uintptr_t>(child) + 0x04, spatialKey) ||
+        !ReadU32(static_cast<uintptr_t>(child) + 0x08, childLabel))
+        return result;
 
-    uint32_t modelAfter = 0, childAfter = 0, selectedVehicleId = 0;
-    ReadU32(object + 0xD4, modelAfter);
-    ReadU32(object + 0xD8, childAfter);
-    const bool modelPointerReadable =
-        modelAfter && ReadableRange(static_cast<uintptr_t>(modelAfter), 56);
-    const bool modelIdReadable = modelPointerReadable &&
-        ReadU32(static_cast<uintptr_t>(modelAfter) + 0x28, selectedVehicleId);
-    uint32_t childWords[3]{};
-    const bool childPointerReadable =
-        childAfter && ReadableRange(static_cast<uintptr_t>(childAfter), 12);
-    const bool childTupleReadable = childPointerReadable &&
-        ReadU32(static_cast<uintptr_t>(childAfter) + 0x00, childWords[0]) &&
-        ReadU32(static_cast<uintptr_t>(childAfter) + 0x04, childWords[1]) &&
-        ReadU32(static_cast<uintptr_t>(childAfter) + 0x08, childWords[2]);
-    const bool isAddonNoSpotChild =
-        modelIdReadable &&
-        selectedVehicleId == kAddonTestVehicleId &&
-        childTupleReadable &&
-        childWords[0] == kAddonTestVehicleId &&
-        childWords[1] == 0xFFFFFFFFu &&
-        childWords[2] == kAddonSwapCarStringId;
-
-    const uint32_t hit =
-        g_easyDriveChildSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128) {
-        LOGF("[addon][easy-drive-child-select] hit=%u self=%08X input=%s inputPtr=%08X model={%08X->%08X,idReadable:%u,id:%u} child={%08X->%08X,ptrReadable:%u,tupleReadable:%u,words:{%08X,%08X,%08X}} addonChildMatch=%u result=%08X caller=%08X",
-             hit, static_cast<uint32_t>(object), safeSelection,
-             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(selectionName)),
-             modelBefore, modelAfter, modelIdReadable ? 1u : 0u,
-             selectedVehicleId, childBefore, childAfter,
-             childPointerReadable ? 1u : 0u, childTupleReadable ? 1u : 0u,
-             childWords[0], childWords[1], childWords[2],
-             isAddonNoSpotChild ? 1u : 0u,
-             static_cast<uint32_t>(result),
-             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
-    }
-
-    if (isAddonNoSpotChild) {
-        uint32_t targetBefore = 0, mirrorBefore = 0;
-        ReadCarSwapRuntimeGlobals(targetBefore, mirrorBefore);
-        const bool activationAvailable = g_easyDriveSelectedChildActivate != nullptr;
-        if (activationAvailable) {
-            // Call the original sub_803C60 trampoline once, after sub_803BF0
-            // has populated self+0xD8. Its own native state/player guards remain
-            // authoritative; do not bypass or force them.
-            g_easyDriveSelectedChildActivate(self);
-        }
-        uint32_t targetAfter = 0, mirrorAfter = 0;
-        ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-        if (hit <= 128) {
-            LOGF("[addon][easy-drive-direct-swap] stage=POST_CHILD_SELECT action=%s self=%08X model=%08X vehicle=%u child=%08X tuple={%08X,%08X,%08X} activationAvailable=%u target={%08X,%08X}->{%08X,%08X} selectResult=%08X",
-                 activationAvailable ? "ACTIVATE_ADDON_CHILD" : "ACTIVATION_HOOK_MISSING",
-                 static_cast<uint32_t>(object), modelAfter, selectedVehicleId,
-                 childAfter, childWords[0], childWords[1], childWords[2],
-                 activationAvailable ? 1u : 0u,
-                 targetBefore, mirrorBefore, targetAfter, mirrorAfter,
-                 static_cast<uint32_t>(result));
-        }
-    }
-
+    const bool addonNoSpotChild =
+        IsAddonVehicleId(selectedVehicleId) &&
+        childVehicleId == selectedVehicleId &&
+        spatialKey == 0xFFFFFFFFu &&
+        childLabel == kAddonSwapCarStringId;
+    if (addonNoSpotChild && g_easyDriveSelectedChildActivate)
+        g_easyDriveSelectedChildActivate(self);
     return result;
 }
 
@@ -13945,48 +13789,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 
         // CarSwap hot-path rates were captured in the diagnostic log. Do not install
         // wrappers on these per-candidate/per-tick functions in normal builds.
-
-        const lm_address_t easyDriveModelStateInitTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveModelStateInitRva);
-        if (LM_SigScan(kEasyDriveModelStateInitSignature,easyDriveModelStateInitTarget,64)==easyDriveModelStateInitTarget) {
-            lm_address_t trampoline=0;
-            if (LM_HookCode(easyDriveModelStateInitTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelStateInit),&trampoline)) {
-                g_easyDriveModelStateInit=reinterpret_cast<EasyDriveModelStateInitFn>(trampoline);
-                LOGF("[addon] EasyDrive model-state initialization trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else LOGF("[addon] EasyDrive model-state initialization trace installation failed at %p",
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)));
-        } else LOGF("[addon] EasyDrive model-state initialization signature mismatch at %p",
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateInitTarget)));
-
-        const lm_address_t easyDriveModelStateResolveTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveModelStateResolveRva);
-        if (LM_SigScan(kEasyDriveModelStateResolveSignature,easyDriveModelStateResolveTarget,64)==easyDriveModelStateResolveTarget) {
-            lm_address_t trampoline=0;
-            if (LM_HookCode(easyDriveModelStateResolveTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelStateResolve),&trampoline)) {
-                g_easyDriveModelStateResolve=reinterpret_cast<EasyDriveModelStateResolveFn>(trampoline);
-                LOGF("[addon] EasyDrive model-state resolver trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else LOGF("[addon] EasyDrive model-state resolver trace installation failed at %p",
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)));
-        } else LOGF("[addon] EasyDrive model-state resolver signature mismatch at %p",
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelStateResolveTarget)));
-
-        const lm_address_t easyDriveResourceRecordFindTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveResourceRecordFindRva);
-        if (LM_SigScan(kEasyDriveResourceRecordFindSignature,easyDriveResourceRecordFindTarget,64)==easyDriveResourceRecordFindTarget) {
-            lm_address_t trampoline=0;
-            if (LM_HookCode(easyDriveResourceRecordFindTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveResourceRecordFind),&trampoline)) {
-                g_easyDriveResourceRecordFind=reinterpret_cast<EasyDriveResourceRecordFindFn>(trampoline);
-                LOGF("[addon] EasyDrive resource-record lookup trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else LOGF("[addon] EasyDrive resource-record lookup trace installation failed at %p",
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)));
-        } else LOGF("[addon] EasyDrive resource-record lookup signature mismatch at %p",
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)));
 
     const lm_address_t soloConfigLookupTarget =
         static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
