@@ -112,7 +112,12 @@ void LogAddonTestOverride(const wchar_t* requestedPath, const std::wstring* repl
     const bool addonTestPath =
         key.find(L"ui\\language\\") != std::wstring::npos ||
         key.find(L"veh_2000000001_") != std::wstring::npos ||
-        key.find(L"veh_2000000002_") != std::wstring::npos;
+        key.find(L"veh_2000000002_") != std::wstring::npos ||
+        // TEST CAR 2 inherits the GT-R donor ID in VehicleList metadata.
+        // Log donor bundle opens too, to distinguish ADDON LO routing from a
+        // donor LO request that supplies the still-unretargeted runtime data.
+        key.find(L"veh_435169_hi.bndl") != std::wstring::npos ||
+        key.find(L"veh_435169_lo.bndl") != std::wstring::npos;
     if (addonTestPath) {
         LOGF("[mods][addon-test] %ls -> %ls", requestedPath,
              replacement ? replacement->c_str() : L"<no mod override>");
