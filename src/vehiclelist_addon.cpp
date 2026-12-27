@@ -5670,10 +5670,10 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
     for (uint32_t i = 0; i < modelCount; ++i) {
         const uintptr_t row =
             static_cast<uintptr_t>(modelArray32) + i * 56u;
-        uint32_t vehicleId = 0;
-        if (!ReadU32(row + 0x28, vehicleId))
+        uint32_t candidateVehicleId = 0;
+        if (!ReadU32(row + 0x28, candidateVehicleId))
             return false;
-        if (vehicleId == vehicleId) {
+        if (candidateVehicleId == vehicleId) {
             modelRow = row;
             break;
         }
