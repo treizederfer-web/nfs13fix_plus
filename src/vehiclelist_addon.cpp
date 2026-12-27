@@ -14386,8 +14386,8 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     }
 
     // Hook the exact ManufacturerList linear lookup observed in the live .text
-    // window. If EasyDrive asks for TEST MANUFACTURER, this logs both the input
-    // ID and the record pointer returned by the game's own lookup routine.
+    // window. If EasyDrive asks for a configured custom manufacturer, this logs
+    // the input ID and the record pointer returned by the game's own lookup.
     const lm_address_t manufacturerTarget =
         static_cast<lm_address_t>(module.base + kManufacturerFindByIdRva);
     if (LM_SigScan(kManufacturerFindByIdSignature, manufacturerTarget, 64) == manufacturerTarget) {
