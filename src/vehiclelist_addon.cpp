@@ -10383,8 +10383,17 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
         uint32_t resolvedType = 0;
         uint32_t resolvedDescriptor = 0;
         uint32_t resolvedTail = 0;
+        uint32_t resolvedHandle28 = 0;
+        uint32_t resolvedHandle2C = 0;
+        uint32_t resolvedHandle30 = 0;
+        uint32_t resolvedHandle34 = 0;
+        uint32_t resolvedRecordsBase = 0;
+        uint32_t resolvedRecordIndex = 0xFFFFFFFFu;
+        const bool resolvedRecordsBaseReadable = ReadU32(
+            reinterpret_cast<uintptr_t>(self) + 0x140, resolvedRecordsBase);
         bool resolvedRecordReadable = false;
         bool resolvedFieldsReadable = false;
+        bool resolvedHandlesReadable = false;
         if (originalResult > 0) {
             const uintptr_t resolvedRecord =
                 static_cast<uintptr_t>(static_cast<uint32_t>(originalResult));
@@ -10395,6 +10404,18 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
                 const bool r2 = ReadU32(resolvedRecord + 0x38, resolvedDescriptor);
                 const bool r3 = ReadU32(resolvedRecord + 0x3C, resolvedTail);
                 resolvedFieldsReadable = r0 && r1 && r2 && r3;
+                const bool h0 = ReadU32(resolvedRecord + 0x28, resolvedHandle28);
+                const bool h1 = ReadU32(resolvedRecord + 0x2C, resolvedHandle2C);
+                const bool h2 = ReadU32(resolvedRecord + 0x30, resolvedHandle30);
+                const bool h3 = ReadU32(resolvedRecord + 0x34, resolvedHandle34);
+                resolvedHandlesReadable = h0 && h1 && h2 && h3;
+                if (resolvedRecordsBaseReadable &&
+                    resolvedRecord >= static_cast<uintptr_t>(resolvedRecordsBase)) {
+                    const uintptr_t delta =
+                        resolvedRecord - static_cast<uintptr_t>(resolvedRecordsBase);
+                    if ((delta % 72u) == 0 && (delta / 72u) < 4096u)
+                        resolvedRecordIndex = static_cast<uint32_t>(delta / 72u);
+                }
             }
         }
         uint32_t outContextValue = 0;
@@ -10404,13 +10425,17 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
         const bool resourceIndexReadable = resourceIndex &&
             ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resourceIndexValue);
         if (childHit <= 256) {
-            LOGF("[addon][handling-child-key] hit=%u parentRecord=%08X lookupManager=%08X key=%08X type=%08X result=%08X resolvedRecord={key:%08X,type:%08X,descriptor:%08X,tail:%08X} resolvedReads={record:%u,fields:%u} outContext={%08X,read:%u} resourceIndex={%u,read:%u} allowInactive=%u mask=%02X",
+            LOGF("[addon][handling-child-key] hit=%u parentRecord=%08X lookupManager=%08X key=%08X type=%08X result=%08X resolvedRecord={key:%08X,type:%08X,descriptor:%08X,tail:%08X} resolvedReads={record:%u,fields:%u} slot={index:%u,recordsBase:%08X,baseRead:%u,handles:%08X,%08X,%08X,%08X,handlesRead:%u} outContext={%08X,read:%u} resourceIndex={%u,read:%u} allowInactive=%u mask=%02X",
                  childHit, static_cast<uint32_t>(g_addonTestCar2ResolvingParentRecord),
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), key,
                  resourceType, static_cast<uint32_t>(originalResult),
                  resolvedKey, resolvedType, resolvedDescriptor, resolvedTail,
                  static_cast<unsigned>(resolvedRecordReadable),
                  static_cast<unsigned>(resolvedFieldsReadable),
+                 resolvedRecordIndex, resolvedRecordsBase,
+                 static_cast<unsigned>(resolvedRecordsBaseReadable),
+                 resolvedHandle28, resolvedHandle2C, resolvedHandle30, resolvedHandle34,
+                 static_cast<unsigned>(resolvedHandlesReadable),
                  outContextValue, static_cast<unsigned>(outContextReadable),
                  resourceIndexValue, static_cast<unsigned>(resourceIndexReadable),
                  static_cast<unsigned>(static_cast<uint8_t>(allowInactive)), mask);
