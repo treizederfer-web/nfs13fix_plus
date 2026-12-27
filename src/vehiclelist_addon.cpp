@@ -915,6 +915,11 @@ bool ValidateExistingLayout(
                  definition.donorVehicleId, definition.vehicleId);
             return false;
         }
+        if (manufacturerFound[a] && !definition.manufacturerName.empty()) {
+            LOGF("[addon][manufacturer] abort: manufacturerId=%08X already exists in the native ManufacturerList; omit manufacturerName for native brands or choose a new ID",
+                 definition.manufacturerId);
+            return false;
+        }
         if (!manufacturerFound[a]) {
             if (definition.manufacturerName.empty() || !definition.manufacturerNameStringId) {
                 LOGF("[addon] abort: unknown manufacturerId=%08X needs manufacturerName in addon.json",
