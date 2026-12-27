@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "vehicleId": 2000000002,
+  "donorVehicleId": 435169,
+  "manufacturerId": 126418,
+  "model": "TEST CAR 2",
+  "description": "NFS13Fix second add-on vehicle test",
+  "displayStats": {
+    "powerHp": 2978,
+    "topSpeedKmh": 503.17,
+    "rollout": {
+      "acceleration": 10,
+      "topSpeed": 10,
+      "control": 9.5,
+      "strength": 9,
+      "offroad": 1,
+      "drift": 8,
+      "nitrous": 0
+    }
+  }
+}
