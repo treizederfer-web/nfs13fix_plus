@@ -8078,8 +8078,8 @@ std::atomic<uint32_t> g_addonTestCar2PhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 std::atomic<uint32_t> g_addonTestCar2HandlingChildKeyLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
-// Set only while resolving a component of TEST CAR 2's HandlingBehaviour.
-// Nested queue-2 key lookups can then be tied to their owning parent record.
+// Set only while resolving TEST CAR 2's HandlingBehaviour or PhysicalDefinition.
+// Nested queue-2 key lookups can then be attributed to their owning parent record.
 __declspec(thread) uintptr_t g_addonTestCar2ResolvingParentRecord = 0;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
@@ -10385,9 +10385,9 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     const int originalResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
 
-    // When the HandlingBehaviour resolver performs nested key lookups, retain
-    // the source record returned for each child key. This shows whether the
-    // child came from the addon manager, a donor/native manager, or is missing.
+    // When a tracked parent resource resolves nested keys, retain the source
+    // record returned for each child. This distinguishes addon, donor/native,
+    // and missing child resources for both HandlingBehaviour and PhysicalDefinition.
     if (g_addonTestCar2ResolvingParentRecord) {
         const uintptr_t parentRecord = g_addonTestCar2ResolvingParentRecord;
         const uintptr_t physicalParentRecord =
