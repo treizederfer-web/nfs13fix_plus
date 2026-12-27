@@ -51,7 +51,8 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ''
 Write-Host "ADDON test bundle pair and language overrides prepared for ID $AddonId."
 Write-Host "Vehicle model donor: $DonorId"
-Write-Host "Vehicle label: TEST CAR"
+$VehicleLabel = if ($AddonId -eq 2000000002) { 'TEST CAR 2' } else { 'TEST CAR' }
+Write-Host "Vehicle label: $VehicleLabel"
 Write-Host "Manufacturer label: TEST MANUFACTURER"
 Write-Host "EasyDrive child action: SWAP CAR"
 Write-Host 'Original game bundles were not modified.'
