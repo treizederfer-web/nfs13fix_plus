@@ -8843,7 +8843,7 @@ int __fastcall HookedVehicleResourceEventPump(void* self, void* edx)
     char path[160]{};
     bool pathReadable = false;
     CopyVehicleResourcePath(object, static_cast<char>(mode), path, pathReadable);
-    if (!std::strstr(path, "VEH_2000000001_"))
+    if (!IsAddonBundlePath(path))
         return g_vehicleResourceEventPump(self, edx);
 
     const uint32_t hit =
@@ -9027,7 +9027,7 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
     // sub_6DC1F0 submits this type-10, 56-byte descriptor to queue 3.
     if (queueId != 3 || !commandTypeRead || !commandMarkerRead ||
         commandType != 10 || commandMarker != 0xFFFFFFFE ||
-        !std::strstr(path, "VEH_2000000001_")) {
+        !IsAddonBundlePath(path)) {
         return g_vehicleResourceCommandEnqueue(self, edx, queueId, descriptor);
     }
 
@@ -9403,7 +9403,7 @@ char __fastcall HookedVehicleResourceRingAEnqueue(
     const bool isAddonTarget = commandHeaderRead &&
         commandType == 5 && commandMarker == 0xFFFFFFFE &&
         size == 0xD4 && commandPathRead &&
-        std::strstr(commandPath, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(commandPath);
     if (!isAddonTarget)
         return g_vehicleResourceRingAEnqueue(self, descriptor, size, ownerTag);
     if (ReadU32(queueObject, vtable) && vtable)
@@ -11520,7 +11520,7 @@ char __fastcall HookedVehicleResourceRequestQueueDequeue(
     const bool vehiclePath =
         std::strstr(path, "VEHICLES\\VEH_") != nullptr;
     const bool addonPath =
-        std::strstr(path, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(path);
     if (vehiclePath) {
         const uint32_t hit = addonPath
             ? g_vehicleResourceRequestQueueDequeueAddonHits.fetch_add(
@@ -11569,7 +11569,7 @@ char __fastcall HookedVehicleResourceRequestQueueEnqueue(
     const bool vehiclePath =
         std::strstr(path, "VEHICLES\\VEH_") != nullptr;
     const bool addonPath =
-        std::strstr(path, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(path);
 
     uint32_t queueCapacity = 0;
     uint32_t queueCount = 0;
@@ -11619,7 +11619,7 @@ int __fastcall HookedVehicleResourcePrepare(
         char path[160]{};
         bool pathReadable = false;
         CopyVehicleResourcePath(object, mode, path, pathReadable);
-        if (!pathReadable || std::strstr(path, "VEH_2000000001_") == nullptr)
+        if (!pathReadable || !IsAddonBundlePath(path))
             return g_vehicleResourcePrepare(self, mode, outRequest);
         const uint64_t start = LoadPerfCounter();
         const int result = g_vehicleResourcePrepare(self, mode, outRequest);
@@ -11660,8 +11660,8 @@ int __fastcall HookedVehicleResourcePrepare(
         ReadU32(reinterpret_cast<uintptr_t>(outRequest), outAfter);
 
     const bool targetPath =
-        std::strstr(pathBefore, "VEH_2000000001_") != nullptr ||
-        std::strstr(pathAfter, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(pathBefore) ||
+        IsAddonBundlePath(pathAfter);
     if (!targetPath)
         return result;
 
@@ -11798,7 +11798,7 @@ int __fastcall HookedVehicleResourceCompletion(void* self, void* edx)
     CopyVehicleResourcePath(object, static_cast<char>(modeBefore),
                             pathBefore, pathBeforeReadable);
     const bool targetPath =
-        std::strstr(pathBefore, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(pathBefore);
     if (!targetPath)
         return g_vehicleResourceCompletion(self, edx);
 
@@ -11992,7 +11992,7 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
                             pathBefore, pathBeforeReadable);
 
     if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
-        if (std::strstr(pathBefore, "VEH_2000000001_") == nullptr)
+        if (!IsAddonBundlePath(pathBefore))
             return g_vehicleResourceStateMachine(self, edx);
 
         const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
@@ -12009,7 +12009,7 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
     // minimal path: one path check and the original state-machine call. Only
     // the target ADDON gets snapshots and component-resolution tracing.
     if (!g_enableDiagnostics.load(std::memory_order_relaxed)) {
-        if (std::strstr(pathBefore, "VEH_2000000001_") == nullptr)
+        if (!IsAddonBundlePath(pathBefore))
             return g_vehicleResourceStateMachine(self, edx);
 
         uint32_t stateBefore = 0;
@@ -12092,7 +12092,7 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
         ReadU8(object + flagOffsets[i], flagsBefore[i]);
 
     const bool targetPathBefore =
-        std::strstr(pathBefore, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(pathBefore);
     const bool previousComponentTrace = g_traceAddonResourceRecordResolve;
     if (targetPathBefore)
         g_traceAddonResourceRecordResolve = true;
@@ -12106,8 +12106,8 @@ uint32_t __fastcall HookedVehicleResourceStateMachine(void* self, void* edx)
                             pathAfter, pathAfterReadable);
 
     const bool targetPath =
-        std::strstr(pathBefore, "VEH_2000000001_") != nullptr ||
-        std::strstr(pathAfter, "VEH_2000000001_") != nullptr;
+        IsAddonBundlePath(pathBefore) ||
+        IsAddonBundlePath(pathAfter);
     if (!targetPath)
         return result;
 
