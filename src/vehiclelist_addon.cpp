@@ -13285,8 +13285,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             }
         }
 
-        }
-
         if (kEnableCarSwapDetailedTracing) {
         // Capture async GetJackspotData request/result transitions, not every tick.
         const lm_address_t carSwapJackspotDataTickTarget =
