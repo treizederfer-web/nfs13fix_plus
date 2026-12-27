@@ -1060,8 +1060,8 @@ void DumpVehicleListStats(uintptr_t entries, uint32_t donorIndex, uint32_t count
         }
     }
 
-    // One concise row per vanilla vehicle: typed UI/catalog values plus all six
-    // rating floats, so we can compare the ratings before assigning semantic names.
+    // One concise row per vanilla vehicle using the executable's registered
+    // VehicleListEntry names; unregistered adjacent fields are emitted as raw values.
     for (uint32_t i = 0; i < count; ++i) {
         const uintptr_t row = entries + static_cast<uintptr_t>(i) * kEntrySize;
         uint32_t id = 0, manufacturer = 0, powerHp = 0;
