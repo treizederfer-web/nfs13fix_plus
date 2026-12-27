@@ -328,8 +328,20 @@ bool UIntField(const JsonValue& object, const char* name, uint32_t& value,
 }
 
 bool ReadUtf8File(const std::wstring& path, std::string& data) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Read the exact addon.json path. NFS13Fix's ModLoader also aliases arbitrary
+    // files by basename, so calling the hooked CreateFileW import could redirect
+    // several different addon.json files to the same folder's definition.
+    using CreateFileWFn = HANDLE (WINAPI*)(LPCWSTR, DWORD, DWORD,
+                                           LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    auto openFile = kernel32
+        ? reinterpret_cast<CreateFileWFn>(GetProcAddress(kernel32, "CreateFileW"))
+        : nullptr;
+    HANDLE file = openFile
+        ? openFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+        : CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         return false;
     LARGE_INTEGER size{};
@@ -633,7 +645,7 @@ bool LoadFromMods() {
                        definition.description.empty() ? definition.model : definition.description);
     }
 
-    LOGF("[addon][json] loaded %zu ADDON definition(s); %zu in-memory LocalisedText string(s) registered",
+    LOGF("[addon][json] loaded %zu ADDON definition(s); prepared %zu localized string override(s) in memory",
          DefinitionsStorage().size(), LocalizedStringsStorage().size());
     for (const AddonDefinition& definition : DefinitionsStorage()) {
         LOGF("[addon][json] vehicle=%u donor=%u manufacturer=%08X model=%s year=%u statsMask=%08X folder=%ls",
