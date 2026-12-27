@@ -1,6 +1,7 @@
 #include "vehiclelist_addon.h"
 #include "log.h"
 #include "gamemodule.h"
+#include "addon_config.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -12,6 +13,10 @@
 #include <limits>
 #include <cmath>
 #include <intrin.h>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
 
 namespace vehiclelist_addon {
 namespace {
@@ -29,118 +34,55 @@ constexpr uint32_t kMaxManufacturers = 1024;
 constexpr uint32_t kEntrySize = 0x70;
 constexpr uint32_t kManufacturerSize = 0x14;
 
-// Reserved test identities. The language patcher adds the three matching strings
-// to UI\\LANGUAGE\\0001..0014.BNDL before the game starts.
-constexpr uint32_t kAddonTestManufacturerId = 0x7F000001;
-// Native Nissan ManufacturerId, read from the stock GT-R Egoist donor VehicleList row.
-constexpr uint32_t kNissanManufacturerId = 0x0001EDD2;
+// Runtime ADDON definitions and display statistics come from mods\<folder>\addon.json.
+using AddonDefinition = addon_config::AddonDefinition;
+using VehicleListStats = addon_config::VehicleListStats;
+using addon_config::kKnownVehicleListStatsMask;
+using addon_config::kVehicleStatTopSpeed;
+using addon_config::kVehicleStatAcceleration;
+using addon_config::kVehicleStatPower;
+using addon_config::kVehicleStatRolloutAcceleration;
+using addon_config::kVehicleStatRolloutTopSpeed;
+using addon_config::kVehicleStatRolloutControl;
+using addon_config::kVehicleStatRolloutStrength;
+using addon_config::kVehicleStatRolloutOffroad;
+using addon_config::kVehicleStatRolloutDrift;
+using addon_config::kVehicleStatRolloutNitrous;
+using addon_config::kVehicleStatTier;
+using addon_config::kVehicleStatPowerRpm;
+using addon_config::kVehicleStatYear;
+
 constexpr uint32_t kManufacturerRootCategoryMarker = 0x00002AA1;
-constexpr uint32_t kAddonManufacturerNameStringId = 2366055;
-constexpr uint32_t kAddonVehicleNameStringId = 2366056;
-constexpr uint32_t kAddonVehicleDescriptionStringId = 2366057;
-constexpr uint32_t kAddonSwapCarStringId = 2366058; // "SWAP CAR" EasyDrive child label
-
-// Addresses are RVAs relative to the main NFS13.exe image base (normally 0x400000).
-constexpr uintptr_t kHeapRootGlobalRva = 0x00DA272C; // absolute IDA VA 0x011A272C
+constexpr uint32_t kAddonSwapCarStringId = 2366058;
+constexpr uintptr_t kHeapRootGlobalRva = 0x00DA272C;
 constexpr uintptr_t kHeapContextOffset = 0x000273A0;
-constexpr uintptr_t kGameAllocatorRva = 0x008C7230;  // sub_CC7230, thread-safe heap wrapper
+constexpr uintptr_t kGameAllocatorRva = 0x008C7230;
+constexpr bool kEnableCarSwapDetailedTracing = false;
+constexpr bool kEnableCarSwapJackspotDiagnostics = false;
 
-// First in-game proof only: clone one known working stock vehicle's metadata and model bundles.
-constexpr uint32_t kDonorVehicleId = 435169;
-constexpr uint32_t kAddonTestVehicleId = 2000000001; // positive signed ID; append only if > final vanilla ID
-constexpr bool kEnableCarSwapDetailedTracing = false; // keep expensive per-tick diagnostics off by default
-constexpr bool kEnableCarSwapJackspotDiagnostics = false; // narrow Jack Spot path trace; no candidate-per-tick hook
-constexpr uint32_t kAddonTestSecondVehicleId = 2000000002;
-constexpr uint32_t kAddonSecondVehicleNameStringId = 2366059;
-constexpr uint32_t kAddonSecondVehicleDescriptionStringId = 2366060;
+const std::vector<AddonDefinition>& g_addonDefinitions = addon_config::Definitions();
+uint32_t g_addonDefinitionCount = 0;
+std::unique_ptr<std::atomic<int32_t>[]> g_addonCarSwapCandidateIndices;
 
-enum VehicleListStatsMask : uint32_t {
-    kVehicleStatTopSpeed = 1u << 0,
-    kVehicleStatAcceleration = 1u << 1,
-    kVehicleStatPower = 1u << 2,
-    kVehicleStatRolloutAcceleration = 1u << 3,
-    kVehicleStatRolloutTopSpeed = 1u << 4,
-    kVehicleStatRolloutControl = 1u << 5,
-    kVehicleStatRolloutStrength = 1u << 6,
-    kVehicleStatRolloutOffroad = 1u << 7,
-    kVehicleStatRolloutDrift = 1u << 8,
-    kVehicleStatRolloutNitrous = 1u << 9,
-    kVehicleStatTier = 1u << 10,
-    kVehicleStatPowerRpm = 1u << 11,
-    kVehicleStatYear = 1u << 12
-};
-
-constexpr uint32_t kKnownVehicleListStatsMask =
-    kVehicleStatTopSpeed | kVehicleStatAcceleration | kVehicleStatPower |
-    kVehicleStatRolloutAcceleration | kVehicleStatRolloutTopSpeed |
-    kVehicleStatRolloutControl | kVehicleStatRolloutStrength |
-    kVehicleStatRolloutOffroad | kVehicleStatRolloutDrift |
-    kVehicleStatRolloutNitrous | kVehicleStatTier |
-    kVehicleStatPowerRpm | kVehicleStatYear;
-
-struct VehicleListStats {
-    float topSpeedMph;
-    float accelerationSeconds;
-    uint32_t powerHp;
-    float rolloutAcceleration;
-    float rolloutTopSpeed;
-    float rolloutControl;
-    float rolloutStrength;
-    float rolloutOffroad;
-    float rolloutDrift;
-    float rolloutNitrous;
-    uint16_t tier;
-    uint16_t powerRpm;
-    uint16_t year;
-};
-
-struct AddonDefinition {
-    uint32_t vehicleId;
-    uint32_t manufacturerId;
-    uint32_t donorVehicleId;
-    uint32_t vehicleNameStringId;
-    uint32_t vehicleDescriptionStringId;
-    uint32_t vehicleListStatsMask;
-    VehicleListStats vehicleListStats;
-};
-
-constexpr VehicleListStats kNoVehicleListStats = {};
-
-// Temporary, presentation-only YANGWANG U9 Xtreme profile for TEST CAR 2.
-// Manufacturer-published figures: 503.17 km/h top-speed record and 3019 PS
-// combined motor output. Convert speed to mph and PS to mechanical hp.
-// BYD has not published an official 0-60 mph acceleration time for the Xtreme,
-// so the separate VehicleList +0x40 acceleration field is deliberately inherited.
-// Rollout values are gameplay ratings, not manufacturer specifications.
-// None of these VehicleList values changes the donor's physics resources.
-constexpr uint32_t kTestCar2StatsMask =
-    kVehicleStatTopSpeed | kVehicleStatPower |
-    kVehicleStatRolloutAcceleration | kVehicleStatRolloutTopSpeed |
-    kVehicleStatRolloutControl | kVehicleStatRolloutStrength |
-    kVehicleStatRolloutOffroad | kVehicleStatRolloutDrift |
-    kVehicleStatRolloutNitrous;
-constexpr VehicleListStats kTestCar2Stats = {
-    312.66f, 0.0f, 2978,
-    10.0f, 10.0f, 9.5f, 9.0f, 1.0f, 8.0f, 0.0f,
-    0, 0, 0
-};
-
-constexpr AddonDefinition kAddonDefinitions[] = {
-    {kAddonTestVehicleId, kAddonTestManufacturerId, kDonorVehicleId,
-     kAddonVehicleNameStringId, kAddonVehicleDescriptionStringId,
-     0, kNoVehicleListStats},
-    {kAddonTestSecondVehicleId, kNissanManufacturerId, kDonorVehicleId,
-     kAddonSecondVehicleNameStringId, kAddonSecondVehicleDescriptionStringId,
-     kTestCar2StatsMask, kTestCar2Stats}
-};
-constexpr uint32_t kAddonDefinitionCount =
-    static_cast<uint32_t>(sizeof(kAddonDefinitions) / sizeof(kAddonDefinitions[0]));
-static_assert(kAddonDefinitionCount == 2,
-              "Update the bounded ADDON CarSwap candidate table when changing this count.");
+uint32_t PrimaryAddonVehicleId() {
+    return g_addonDefinitions.empty() ? 0u : g_addonDefinitions.front().vehicleId;
+}
+uint32_t LastAddonVehicleId() {
+    return g_addonDefinitions.empty() ? 0u : g_addonDefinitions.back().vehicleId;
+}
+uint32_t PrimaryAddonDonorVehicleId() {
+    return g_addonDefinitions.empty() ? 0u : g_addonDefinitions.front().donorVehicleId;
+}
+bool IsConfiguredAddonDonor(uint32_t id) {
+    for (const AddonDefinition& definition : g_addonDefinitions)
+        if (definition.donorVehicleId == id)
+            return true;
+    return false;
+}
 
 const AddonDefinition* FindAddonDefinition(uint32_t vehicleId)
 {
-    for (const AddonDefinition& definition : kAddonDefinitions) {
+    for (const AddonDefinition& definition : g_addonDefinitions) {
         if (definition.vehicleId == vehicleId)
             return &definition;
     }
@@ -152,7 +94,7 @@ const AddonDefinition* FindAddonDefinition(uint32_t vehicleId)
 // physics resource is requested under its new ADDON identity.
 const AddonDefinition* FindAddonHandlingResourceDefinition(uint32_t key)
 {
-    for (const AddonDefinition& definition : kAddonDefinitions) {
+    for (const AddonDefinition& definition : g_addonDefinitions) {
         if (definition.vehicleId <= std::numeric_limits<uint32_t>::max() - 23u &&
             key == definition.vehicleId + 23u)
             return &definition;
@@ -162,8 +104,8 @@ const AddonDefinition* FindAddonHandlingResourceDefinition(uint32_t key)
 
 int32_t FindAddonDefinitionIndex(uint32_t vehicleId)
 {
-    for (uint32_t i = 0; i < kAddonDefinitionCount; ++i) {
-        if (kAddonDefinitions[i].vehicleId == vehicleId)
+    for (uint32_t i = 0; i < g_addonDefinitionCount; ++i) {
+        if (g_addonDefinitions[i].vehicleId == vehicleId)
             return static_cast<int32_t>(i);
     }
     return -1;
@@ -283,10 +225,11 @@ bool VehicleListStatsMatch(const AddonDefinition& definition, const uint8_t* ent
 
 bool IsAddonManufacturerId(uint32_t manufacturerId)
 {
-    // Only the synthetic test brand is an ADDON-created manufacturer node.
-    // ADDON vehicles may also target native manufacturers (for example Nissan);
-    // those native brand IDs must keep their original menu/configuration behavior.
-    return manufacturerId == kAddonTestManufacturerId;
+    for (const AddonDefinition& definition : g_addonDefinitions)
+        if (definition.manufacturerId == manufacturerId &&
+            !definition.manufacturerName.empty())
+            return true;
+    return false;
 }
 
 uint32_t VehicleResourceNameKey(uint32_t vehicleId, const char* suffix)
@@ -315,7 +258,7 @@ uint32_t CompetitorSoundKey(uint32_t vehicleId)
 
 const AddonDefinition* FindAddonDefinitionBySoundKey(uint32_t key)
 {
-    for (const AddonDefinition& definition : kAddonDefinitions) {
+    for (const AddonDefinition& definition : g_addonDefinitions) {
         if (VehicleSoundKey(definition.vehicleId) == key)
             return &definition;
     }
@@ -324,7 +267,7 @@ const AddonDefinition* FindAddonDefinitionBySoundKey(uint32_t key)
 
 const AddonDefinition* FindAddonDefinitionByCompetitorSoundKey(uint32_t key)
 {
-    for (const AddonDefinition& definition : kAddonDefinitions) {
+    for (const AddonDefinition& definition : g_addonDefinitions) {
         if (CompetitorSoundKey(definition.vehicleId) == key)
             return &definition;
     }
@@ -335,7 +278,7 @@ bool IsAddonBundlePath(const char* path)
 {
     if (!path)
         return false;
-    for (const AddonDefinition& definition : kAddonDefinitions) {
+    for (const AddonDefinition& definition : g_addonDefinitions) {
         char prefix[32]{};
         std::snprintf(prefix, sizeof(prefix), "VEH_%u_", definition.vehicleId);
         if (std::strstr(path, prefix))
@@ -454,7 +397,7 @@ void LogAddonLoadPerfSummary(const char* phase)
          static_cast<unsigned long long>(g_perfQueue2Lookup.calls.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.totalUs.load()), static_cast<unsigned long long>(g_perfQueue2Lookup.maxUs.load()));
 }
 std::unordered_set<uintptr_t> g_installedLists;
-std::atomic<bool> g_addonTestRowReady{false};
+std::atomic<bool> g_addonRowsReady{false};
 std::atomic<bool> g_manufacturerSoloGateOverrideUsed{false};
 
 bool IsReadableProtection(DWORD protection)
@@ -852,110 +795,78 @@ bool ResolveVehicleListHeader(uintptr_t list, uintptr_t& header)
 }
 
 bool ValidateExistingLayout(
-    uintptr_t list,
-    uintptr_t header,
-    uint32_t& entryCount,
-    uint32_t& mappingCount,
-    uintptr_t& entryArray,
-    uint32_t& donorIndex,
-    uint32_t& manufacturerCount,
+    uintptr_t list, uintptr_t header, uint32_t& entryCount, uint32_t& mappingCount,
+    uintptr_t& entryArray, uint32_t& donorIndex, uint32_t& manufacturerCount,
     uintptr_t& manufacturerArray)
 {
-    uint32_t descriptorCount = 0;
-    uint32_t mirroredManufacturerArray = 0;
-    uint32_t mirroredManufacturerCount = 0;
-
-    if (!ReadU32(list + kDescriptorCountOffset, descriptorCount) || descriptorCount != 1) {
-        LOGF("[addon] abort: expected exactly one VehicleList descriptor, got %u", descriptorCount);
+    if (!g_addonDefinitionCount || g_addonDefinitions.size() != g_addonDefinitionCount)
         return false;
-    }
-    if (!ReadU32(list + kMappingCountOffset, mappingCount) ||
+    uint32_t descriptorCount = 0, mirroredMakerArray = 0, mirroredMakerCount = 0;
+    if (!ReadU32(list + kDescriptorCountOffset, descriptorCount) || descriptorCount != 1 ||
+        !ReadU32(list + kMappingCountOffset, mappingCount) ||
         !ReadU32(header + 0x04, entryCount) ||
         !ReadPointer(header + 0x0C, entryArray) ||
         !ReadU32(header + 0x08, manufacturerCount) ||
         !ReadPointer(header + 0x10, manufacturerArray) ||
-        !ReadU32(list + 0x2100, mirroredManufacturerArray) ||
-        !ReadU32(list + 0x2104, mirroredManufacturerCount)) {
-        LOGF("[addon] abort: VehicleList resource header is incomplete/unreadable");
+        !ReadU32(list + 0x2100, mirroredMakerArray) ||
+        !ReadU32(list + 0x2104, mirroredMakerCount)) {
+        LOGF("[addon] abort: VehicleList header is incomplete/unreadable");
         return false;
     }
-    if (!entryCount || entryCount > kMaxMappings - kAddonDefinitionCount ||
-        mappingCount != entryCount) {
-        LOGF("[addon] abort: unexpected counts entries=%u mappings=%u (capacity=%u)",
-             entryCount, mappingCount, kMaxMappings);
+    if (!entryCount || g_addonDefinitionCount > kMaxMappings ||
+        entryCount > kMaxMappings - g_addonDefinitionCount || mappingCount != entryCount) {
+        LOGF("[addon] abort: invalid VehicleList counts entries=%u mappings=%u addons=%u",
+             entryCount, mappingCount, g_addonDefinitionCount);
         return false;
     }
     if (!manufacturerCount || manufacturerCount >= kMaxManufacturers ||
-        !manufacturerArray ||
-        mirroredManufacturerArray != static_cast<uint32_t>(manufacturerArray) ||
-        mirroredManufacturerCount != manufacturerCount ||
-        !IsValidReadArray(manufacturerArray, manufacturerCount, kManufacturerSize)) {
-        LOGF("[addon] abort: ManufacturerList is invalid or header/runtime mirrors disagree (header count=%u ptr=%p list count=%u ptr=%08X)",
-             manufacturerCount, reinterpret_cast<void*>(manufacturerArray),
-             mirroredManufacturerCount, mirroredManufacturerArray);
+        !manufacturerArray || mirroredMakerArray != static_cast<uint32_t>(manufacturerArray) ||
+        mirroredMakerCount != manufacturerCount ||
+        !IsValidReadArray(manufacturerArray, manufacturerCount, kManufacturerSize) ||
+        !IsValidReadArray(entryArray, entryCount, kEntrySize)) {
+        LOGF("[addon] abort: invalid/mismatched VehicleList or ManufacturerList arrays");
         return false;
     }
 
+    std::vector<bool> donorFound(g_addonDefinitionCount, false);
+    std::vector<bool> manufacturerFound(g_addonDefinitionCount, false);
     for (uint32_t i = 0; i < manufacturerCount; ++i) {
         uint32_t id = 0;
-        if (!ReadU32(manufacturerArray + static_cast<uintptr_t>(i) * kManufacturerSize, id)) {
-            LOGF("[addon] abort: unreadable ManufacturerList record at index %u", i);
+        if (!ReadU32(manufacturerArray + static_cast<uintptr_t>(i) * kManufacturerSize, id))
             return false;
-        }
-        if (id == kAddonTestManufacturerId) {
-            LOGF("[addon] abort: test ManufacturerId %08X already exists", kAddonTestManufacturerId);
-            return false;
-        }
-    }
-    if (!IsValidReadArray(entryArray, entryCount, kEntrySize)) {
-        LOGF("[addon] abort: VehicleListEntry array is not fully readable: %p x %u",
-             reinterpret_cast<void*>(entryArray), entryCount);
-        return false;
+        for (uint32_t a = 0; a < g_addonDefinitionCount; ++a)
+            if (g_addonDefinitions[a].manufacturerId == id)
+                manufacturerFound[a] = true;
     }
 
-    uint32_t mapDesc = 0, mapLocal = 0;
-    if (!ReadU32(list + kMappingTableOffset, mapDesc) ||
-        !ReadU32(list + kMappingTableOffset + 4, mapLocal) || mapDesc != 0 || mapLocal != 0) {
-        LOGF("[addon] abort: first mapping is not [descriptor=0, local=0] (%u,%u)", mapDesc, mapLocal);
-        return false;
-    }
-
-    int32_t previousId = std::numeric_limits<int32_t>::min();
     donorIndex = UINT32_MAX;
-    bool testIdFound = false;
-
+    int32_t previousId = std::numeric_limits<int32_t>::min();
     for (uint32_t i = 0; i < entryCount; ++i) {
         const uintptr_t entry = entryArray + static_cast<uintptr_t>(i) * kEntrySize;
-        uint32_t id = 0, flags = 0, liveryId = 0;
-        if (!ReadU32(entry + 0x00, id) ||
-            !ReadU32(entry + 0x04, liveryId) ||
-            !ReadU32(entry + 0x64, flags)) {
-            LOGF("[addon] abort: unreadable VehicleListEntry at index %u", i);
+        uint32_t id = 0, flags = 0;
+        if (!ReadU32(entry, id) || !ReadU32(entry + 0x64, flags))
             return false;
-        }
-
         const int32_t signedId = static_cast<int32_t>(id);
         if (i && signedId < previousId) {
-            LOGF("[addon] abort: vanilla list is not signed-sorted at index %u (prev=%d current=%d)",
-                 i, previousId, signedId);
+            LOGF("[addon] abort: VehicleList is not signed-sorted at index %u", i);
             return false;
         }
         previousId = signedId;
-
-        if (IsAddonVehicleId(id))
-            testIdFound = true;
-
-        if (id == kDonorVehicleId && (flags & 0x10) != 0) {
-            if (donorIndex == UINT32_MAX || liveryId == 0)
-                donorIndex = i;
+        if (IsAddonVehicleId(id)) {
+            LOGF("[addon] abort: ADDON ID %u already exists in source VehicleList", id);
+            return false;
         }
-
-        // The new row is appended; this must remain after the final vanilla row
-        // according to the game's signed comparison in sub_433D50.
+        for (uint32_t a = 0; a < g_addonDefinitionCount; ++a) {
+            if (id == g_addonDefinitions[a].donorVehicleId && (flags & 0x10u)) {
+                donorFound[a] = true;
+                if (a == 0 && donorIndex == UINT32_MAX)
+                    donorIndex = i;
+            }
+        }
         if (i == entryCount - 1) {
-            for (const AddonDefinition& definition : kAddonDefinitions) {
+            for (const AddonDefinition& definition : g_addonDefinitions) {
                 if (signedId >= static_cast<int32_t>(definition.vehicleId)) {
-                    LOGF("[addon] abort: ADDON ID %u is not greater than final vanilla ID %d",
+                    LOGF("[addon] abort: ADDON ID %u must be above final vanilla ID %d",
                          definition.vehicleId, signedId);
                     return false;
                 }
@@ -963,27 +874,40 @@ bool ValidateExistingLayout(
         }
     }
 
-    if (testIdFound) {
-        LOGF("[addon] abort: one or more configured ADDON IDs already exist in the source VehicleList");
-        return false;
+    std::unordered_set<uint32_t> missingMakerIds;
+    for (uint32_t a = 0; a < g_addonDefinitionCount; ++a) {
+        const AddonDefinition& definition = g_addonDefinitions[a];
+        if (!donorFound[a]) {
+            LOGF("[addon] abort: playable donor %u for ADDON %u is missing",
+                 definition.donorVehicleId, definition.vehicleId);
+            return false;
+        }
+        if (!manufacturerFound[a]) {
+            if (definition.manufacturerName.empty() || !definition.manufacturerNameStringId) {
+                LOGF("[addon] abort: unknown manufacturerId=%08X needs manufacturerName in addon.json",
+                     definition.manufacturerId);
+                return false;
+            }
+            missingMakerIds.insert(definition.manufacturerId);
+        }
     }
-    if (donorIndex == UINT32_MAX) {
-        LOGF("[addon] abort: playable donor vehicle %u (flags & 0x10) was not found", kDonorVehicleId);
+    if (missingMakerIds.size() > kMaxManufacturers - manufacturerCount)
         return false;
-    }
 
-    // All current vanilla rows must map one-to-one to descriptor zero.
+    uint32_t firstDescriptor = 0, firstLocal = 0;
+    if (!ReadU32(list + kMappingTableOffset, firstDescriptor) ||
+        !ReadU32(list + kMappingTableOffset + 4, firstLocal) ||
+        firstDescriptor != 0 || firstLocal != 0)
+        return false;
     for (uint32_t i = 0; i < entryCount; ++i) {
         const uintptr_t pair = list + kMappingTableOffset + static_cast<uintptr_t>(i) * 8;
-        uint32_t descriptorIndex = UINT32_MAX, localIndex = UINT32_MAX;
-        if (!ReadU32(pair, descriptorIndex) || !ReadU32(pair + 4, localIndex) ||
-            descriptorIndex != 0 || localIndex != i) {
-            LOGF("[addon] abort: mapping[%u] is not [0,%u] (got [%u,%u])",
-                 i, i, descriptorIndex, localIndex);
+        uint32_t descriptor = UINT32_MAX, local = UINT32_MAX;
+        if (!ReadU32(pair, descriptor) || !ReadU32(pair + 4, local) ||
+            descriptor != 0 || local != i) {
+            LOGF("[addon] abort: mapping[%u] is invalid", i);
             return false;
         }
     }
-
     return true;
 }
 
@@ -1418,16 +1342,12 @@ void DumpRuntimeVehicleListFieldReferences(uintptr_t imageBase)
 bool Ensure(void* vehicleManager)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!vehicleManager) {
-        LOGF("[addon] abort: null vehicle manager");
+    if (!vehicleManager || !g_addonDefinitionCount)
         return false;
-    }
 
-    const uintptr_t manager = reinterpret_cast<uintptr_t>(vehicleManager);
-    const uintptr_t list = manager + kVehicleListOffset;
+    const uintptr_t list = reinterpret_cast<uintptr_t>(vehicleManager) + kVehicleListOffset;
     if (g_installedLists.find(list) != g_installedLists.end())
         return true;
-
     uintptr_t header = 0;
     if (!ReadableRange(list, kDescriptorCountOffset + sizeof(uint32_t)) ||
         !ResolveVehicleListHeader(list, header)) {
@@ -1442,312 +1362,211 @@ bool Ensure(void* vehicleManager)
     if (!ValidateExistingLayout(list, header, entryCount, mappingCount, oldEntries, donorIndex,
                                 manufacturerCount, oldManufacturers))
         return false;
-
-    for (const AddonDefinition& definition : kAddonDefinitions) {
-        if (!ValidateVehicleListStats(definition)) {
-            LOGF("[addon][stats] abort: invalid VehicleList override definition id=%u mask=%08X",
-                 definition.vehicleId, definition.vehicleListStatsMask);
+    for (const AddonDefinition& definition : g_addonDefinitions)
+        if (!ValidateVehicleListStats(definition))
             return false;
-        }
-    }
 
+    std::vector<const AddonDefinition*> newMakers;
+    std::unordered_set<uint32_t> newMakerIds;
+    for (const AddonDefinition& definition : g_addonDefinitions) {
+        bool nativeFound = false;
+        for (uint32_t i = 0; i < manufacturerCount; ++i) {
+            uint32_t id = 0;
+            if (!ReadU32(oldManufacturers + static_cast<uintptr_t>(i) * kManufacturerSize, id))
+                return false;
+            if (id == definition.manufacturerId) {
+                nativeFound = true;
+                break;
+            }
+        }
+        if (!nativeFound && newMakerIds.insert(definition.manufacturerId).second)
+            newMakers.push_back(&definition);
+    }
     if (g_enableDiagnostics.load(std::memory_order_relaxed)) {
         if (!g_metadataDumped.exchange(true, std::memory_order_acq_rel))
             DumpManufacturerMetadata(list, header, oldEntries, donorIndex, entryCount);
         DumpVehicleListStats(oldEntries, donorIndex, entryCount);
-
-        const uintptr_t imageBase =
-            reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        DumpRuntimeVehicleListFieldReferences(imageBase);
-        DumpRuntimeCodeWindow(imageBase, "manager_ctor_417A50", 0x00417A50, 0xC0);
-        DumpRuntimeCodeWindow(imageBase, "manufacturer_lookup_42AB70", 0x0042AB70, 0x220);
-        DumpRuntimeCodeWindow(imageBase, "vehiclelist_entry_field_registration_42ADE0",
-                              0x0042ADE0, 0x400);
-        DumpRuntimeCodeWindow(imageBase, "vehiclelist_init_42B920", 0x0042B920, 0xA0);
-        DumpRuntimeCodeWindow(imageBase, "descriptor_add_42C3A0", 0x0042C3A0, 0xA0);
-        DumpRuntimeCodeWindow(imageBase, "descriptor_data_42C450", 0x0042C450, 0x60);
-        DumpRuntimeCodeWindow(imageBase, "vehiclelist_accessor_598270", 0x00598270, 0x60);
-        DumpRuntimeCodeWindow(imageBase, "lookup_caller_720120", 0x00720120, 0x160);
-        DumpRuntimeCodeWindow(imageBase, "lookup_caller_73B6F0", 0x0073B6F0, 0x160);
     }
 
-    const uint32_t newCount = entryCount + kAddonDefinitionCount;
-    const uint32_t newManufacturerCount = manufacturerCount + 1;
-    const uint64_t allocationBytes64 = static_cast<uint64_t>(newCount) * kEntrySize;
-    const uint64_t manufacturerBytes64 =
-        static_cast<uint64_t>(newManufacturerCount) * kManufacturerSize;
-    if (allocationBytes64 > UINT32_MAX || manufacturerBytes64 > UINT32_MAX) {
-        LOGF("[addon] abort: VehicleList/ManufacturerList allocation size overflow");
+    const uint32_t newCount = entryCount + g_addonDefinitionCount;
+    const uint32_t newManufacturerCount = manufacturerCount +
+        static_cast<uint32_t>(newMakers.size());
+    const uint64_t vehicleBytes = static_cast<uint64_t>(newCount) * kEntrySize;
+    const uint64_t makerBytes = static_cast<uint64_t>(newManufacturerCount) * kManufacturerSize;
+    if (vehicleBytes > UINT32_MAX || makerBytes > UINT32_MAX)
         return false;
-    }
 
     HMODULE exe = GetModuleHandleW(nullptr);
-    if (!exe) {
-        LOGF("[addon] abort: GetModuleHandleW(NULL) failed");
-        return false;
-    }
-
     GameAllocFn allocator = nullptr;
     void* heapContext = nullptr;
-    if (!GetGameAllocator(reinterpret_cast<uintptr_t>(exe), allocator, heapContext))
+    if (!exe || !GetGameAllocator(reinterpret_cast<uintptr_t>(exe), allocator, heapContext))
         return false;
-
-    // The game's own allocator wrapper (sub_CC7230) takes size, alignment, flags, extraFlags.
-    // Vanilla call sites use alignment=0x10 and both trailing arguments zero.
-    void* newEntries = allocator(heapContext, static_cast<uint32_t>(allocationBytes64), 0x10, 0, 0);
-    if (!newEntries || !ReadableRange(reinterpret_cast<uintptr_t>(newEntries),
-                                      static_cast<size_t>(allocationBytes64))) {
-        LOGF("[addon] abort: game allocator failed for VehicleList (%u bytes)",
-             static_cast<uint32_t>(allocationBytes64));
+    void* newEntries = allocator(heapContext, static_cast<uint32_t>(vehicleBytes), 0x10, 0, 0);
+    void* newManufacturers = allocator(heapContext, static_cast<uint32_t>(makerBytes), 0x10, 0, 0);
+    if (!newEntries || !newManufacturers ||
+        !ReadableRange(reinterpret_cast<uintptr_t>(newEntries), static_cast<size_t>(vehicleBytes)) ||
+        !ReadableRange(reinterpret_cast<uintptr_t>(newManufacturers), static_cast<size_t>(makerBytes))) {
+        LOGF("[addon] game allocator failed for dynamic VehicleList arrays");
         return false;
     }
 
-    void* newManufacturers = allocator(heapContext,
-                                       static_cast<uint32_t>(manufacturerBytes64), 0x10, 0, 0);
-    if (!newManufacturers ||
-        !ReadableRange(reinterpret_cast<uintptr_t>(newManufacturers),
-                       static_cast<size_t>(manufacturerBytes64))) {
-        LOGF("[addon] abort: game allocator failed for ManufacturerList (%u bytes)",
-             static_cast<uint32_t>(manufacturerBytes64));
-        return false;
-    }
+    const size_t oldVehicleBytes = static_cast<size_t>(entryCount) * kEntrySize;
+    const size_t oldMakerBytes = static_cast<size_t>(manufacturerCount) * kManufacturerSize;
+    std::memcpy(newEntries, reinterpret_cast<const void*>(oldEntries), oldVehicleBytes);
+    std::memcpy(newManufacturers, reinterpret_cast<const void*>(oldManufacturers), oldMakerBytes);
 
-    const size_t originalBytes = static_cast<size_t>(entryCount) * kEntrySize;
-    std::memcpy(newEntries, reinterpret_cast<const void*>(oldEntries), originalBytes);
-
-    const uintptr_t donor = oldEntries + static_cast<uintptr_t>(donorIndex) * kEntrySize;
-    const uint32_t defaultLiveryId = 0;
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
-        const AddonDefinition& definition = kAddonDefinitions[addonIndex];
-        uint8_t* clonedEntry = reinterpret_cast<uint8_t*>(newEntries) +
-            originalBytes + static_cast<size_t>(addonIndex) * kEntrySize;
-        std::memcpy(clonedEntry, reinterpret_cast<const void*>(donor), kEntrySize);
-        std::memcpy(clonedEntry + 0x00, &definition.vehicleId,
-                    sizeof(definition.vehicleId));
-        std::memcpy(clonedEntry + 0x04, &defaultLiveryId,
-                    sizeof(defaultLiveryId));
-        std::memcpy(clonedEntry + 0x08, &definition.vehicleNameStringId,
-                    sizeof(definition.vehicleNameStringId));
-        std::memcpy(clonedEntry + 0x0C, &definition.vehicleDescriptionStringId,
-                    sizeof(definition.vehicleDescriptionStringId));
-        std::memcpy(clonedEntry + 0x10, &definition.vehicleNameStringId,
-                    sizeof(definition.vehicleNameStringId));
-        std::memcpy(clonedEntry + 0x14, &definition.manufacturerId,
-                    sizeof(definition.manufacturerId));
-
-        if (!ApplyVehicleListStats(definition, clonedEntry)) {
-            LOGF("[addon][stats] abort: invalid stats override for vehicle=%u mask=%08X",
-                 definition.vehicleId, definition.vehicleListStatsMask);
-            return false;
-        }
-        if (definition.vehicleListStatsMask) {
-            LOGF("[addon][stats] applied vehicle=%u mask=%08X topSpeedMph=%g accelerationField=%s powerHp=%u rollout={accel:%g,top:%g,control:%g,strength:%g,offroad:%g,drift:%g,nitrous:%g}",
-                 definition.vehicleId, definition.vehicleListStatsMask,
-                 static_cast<double>(definition.vehicleListStats.topSpeedMph),
-                 (definition.vehicleListStatsMask & kVehicleStatAcceleration)
-                     ? "override" : "inherited",
-                 definition.vehicleListStats.powerHp,
-                 static_cast<double>(definition.vehicleListStats.rolloutAcceleration),
-                 static_cast<double>(definition.vehicleListStats.rolloutTopSpeed),
-                 static_cast<double>(definition.vehicleListStats.rolloutControl),
-                 static_cast<double>(definition.vehicleListStats.rolloutStrength),
-                 static_cast<double>(definition.vehicleListStats.rolloutOffroad),
-                 static_cast<double>(definition.vehicleListStats.rolloutDrift),
-                 static_cast<double>(definition.vehicleListStats.rolloutNitrous));
-        }
-    }
-
-    const size_t oldManufacturerBytes =
-        static_cast<size_t>(manufacturerCount) * kManufacturerSize;
-    std::memcpy(newManufacturers, reinterpret_cast<const void*>(oldManufacturers),
-                oldManufacturerBytes);
-
-    // Every stock maker has a valid region string ID. Reuse the donor's region
-    // while leaving both logo references empty (the game has a stock row with
-    // no logos). A zero region ID would be an untested/unresolved LocalisedText ID.
-    uint32_t donorManufacturerId = 0;
-    uint32_t donorRegionStringId = 0;
-    bool donorManufacturerFound = false;
-    if (!ReadU32(donor + 0x14, donorManufacturerId)) {
-        LOGF("[addon] abort: cannot read donor ManufacturerId");
-        return false;
-    }
-    for (uint32_t i = 0; i < manufacturerCount; ++i) {
-        const uintptr_t maker = oldManufacturers + static_cast<uintptr_t>(i) * kManufacturerSize;
-        uint32_t makerId = 0;
-        if (!ReadU32(maker + 0x00, makerId)) {
-            LOGF("[addon] abort: cannot read ManufacturerList ID at index %u", i);
-            return false;
-        }
-        if (makerId == donorManufacturerId) {
-            if (!ReadU32(maker + 0x08, donorRegionStringId) || !donorRegionStringId) {
-                LOGF("[addon] abort: donor manufacturer %08X has no valid region string ID",
-                     donorManufacturerId);
+    for (uint32_t a = 0; a < g_addonDefinitionCount; ++a) {
+        const AddonDefinition& definition = g_addonDefinitions[a];
+        uintptr_t donor = 0;
+        for (uint32_t i = 0; i < entryCount; ++i) {
+            const uintptr_t candidate = oldEntries + static_cast<uintptr_t>(i) * kEntrySize;
+            uint32_t id = 0, flags = 0;
+            if (!ReadU32(candidate, id) || !ReadU32(candidate + 0x64, flags))
                 return false;
+            if (id == definition.donorVehicleId && (flags & 0x10u)) {
+                donor = candidate;
+                break;
             }
-            donorManufacturerFound = true;
-            break;
+        }
+        if (!donor)
+            return false;
+
+        uint8_t* row = reinterpret_cast<uint8_t*>(newEntries) +
+            oldVehicleBytes + static_cast<size_t>(a) * kEntrySize;
+        std::memcpy(row, reinterpret_cast<const void*>(donor), kEntrySize);
+        const uint32_t defaultLiveryId = 0;
+        std::memcpy(row + 0x00, &definition.vehicleId, sizeof(uint32_t));
+        std::memcpy(row + 0x04, &defaultLiveryId, sizeof(uint32_t));
+        std::memcpy(row + 0x08, &definition.vehicleNameStringId, sizeof(uint32_t));
+        std::memcpy(row + 0x0C, &definition.vehicleDescriptionStringId, sizeof(uint32_t));
+        std::memcpy(row + 0x10, &definition.vehicleNameStringId, sizeof(uint32_t));
+        std::memcpy(row + 0x14, &definition.manufacturerId, sizeof(uint32_t));
+        if (!ApplyVehicleListStats(definition, row))
+            return false;
+        if (definition.vehicleListStatsMask) {
+            LOGF("[addon][stats] applied vehicle=%u model=%s mask=%08X topSpeedMph=%g powerHp=%u",
+                 definition.vehicleId, definition.model.c_str(),
+                 definition.vehicleListStatsMask,
+                 static_cast<double>(definition.vehicleListStats.topSpeedMph),
+                 definition.vehicleListStats.powerHp);
         }
     }
-    if (!donorManufacturerFound) {
-        LOGF("[addon] abort: donor ManufacturerId %08X is absent from ManufacturerList",
-             donorManufacturerId);
-        return false;
+
+    for (size_t m = 0; m < newMakers.size(); ++m) {
+        const AddonDefinition& definition = *newMakers[m];
+        uintptr_t donor = 0;
+        uint32_t donorMakerId = 0, regionId = 0;
+        for (uint32_t i = 0; i < entryCount; ++i) {
+            const uintptr_t candidate = oldEntries + static_cast<uintptr_t>(i) * kEntrySize;
+            uint32_t id = 0, flags = 0;
+            if (!ReadU32(candidate, id) || !ReadU32(candidate + 0x64, flags))
+                return false;
+            if (id == definition.donorVehicleId && (flags & 0x10u)) {
+                donor = candidate;
+                break;
+            }
+        }
+        if (!donor || !ReadU32(donor + 0x14, donorMakerId))
+            return false;
+        bool regionFound = false;
+        for (uint32_t i = 0; i < manufacturerCount; ++i) {
+            const uintptr_t maker = oldManufacturers + static_cast<uintptr_t>(i) * kManufacturerSize;
+            uint32_t id = 0;
+            if (!ReadU32(maker, id))
+                return false;
+            if (id == donorMakerId) {
+                regionFound = ReadU32(maker + 0x08, regionId) && regionId != 0;
+                break;
+            }
+        }
+        if (!regionFound)
+            return false;
+        uint32_t* record = reinterpret_cast<uint32_t*>(
+            reinterpret_cast<uint8_t*>(newManufacturers) + oldMakerBytes + m * kManufacturerSize);
+        const uint32_t recordData[5] = {
+            definition.manufacturerId, definition.manufacturerNameStringId, regionId, 0, 0
+        };
+        std::memcpy(record, recordData, sizeof(recordData));
     }
 
-    uint32_t* newManufacturerRecord = reinterpret_cast<uint32_t*>(
-        reinterpret_cast<uint8_t*>(newManufacturers) + oldManufacturerBytes);
-    const uint32_t manufacturerRecord[kManufacturerSize / sizeof(uint32_t)] = {
-        kAddonTestManufacturerId, kAddonManufacturerNameStringId, donorRegionStringId, 0, 0
-    };
-    std::memcpy(newManufacturerRecord, manufacturerRecord, sizeof(manufacturerRecord));
-
-    LOGF("[addon][manufacturer] ADDON test manufacturer prepared id=%08X nameStringId=%u regionStringId=%u donorMaker=%08X oldCount=%u newCount=%u array=%p",
-         kAddonTestManufacturerId, kAddonManufacturerNameStringId, donorRegionStringId,
-         donorManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
-    LOGF("[addon] ADDON test vehicle metadata prepared id=%u nameStringId=%u descriptionStringId=%u manufacturer=%08X",
-         kAddonTestVehicleId, kAddonVehicleNameStringId,
-         kAddonVehicleDescriptionStringId, kAddonTestManufacturerId);
-
-    // Append one descriptor-zero mapping pair for each ADDON vehicle row.
-    const uintptr_t mapTarget =
+    const uintptr_t mappingTarget =
         list + kMappingTableOffset + static_cast<uintptr_t>(entryCount) * sizeof(MappingPair);
-
-    // Temporarily make the two published regions writable. Nothing in the source list
-    // is changed until both protection calls succeed.
-    DWORD oldHeaderProtection = 0;
-    DWORD oldListProtection = 0;
+    DWORD oldHeaderProtection = 0, oldListProtection = 0;
     const uintptr_t headerFields = header + 0x04;
-    constexpr size_t kHeaderFieldsSize = 0x10; // +0x04..+0x13: both arrays and both counts
-    constexpr size_t kListWriteSize = (kMappingCountOffset + sizeof(uint32_t)) - kMappingTableOffset;
-
-    if (!ProtectWritable(headerFields, kHeaderFieldsSize, oldHeaderProtection)) {
-        LOGF("[addon] abort: cannot make VehicleList resource header writable (error=%lu)", GetLastError());
+    constexpr size_t headerFieldsSize = 0x10;
+    constexpr size_t listWriteSize =
+        (kMappingCountOffset + sizeof(uint32_t)) - kMappingTableOffset;
+    if (!ProtectWritable(headerFields, headerFieldsSize, oldHeaderProtection))
         return false;
-    }
-    if (!ProtectWritable(list + kMappingTableOffset, kListWriteSize, oldListProtection)) {
-        const DWORD error = GetLastError();
-        RestoreProtection(headerFields, kHeaderFieldsSize, oldHeaderProtection);
-        LOGF("[addon] abort: cannot make VehicleList mapping writable (error=%lu)", error);
+    if (!ProtectWritable(list + kMappingTableOffset, listWriteSize, oldListProtection)) {
+        RestoreProtection(headerFields, headerFieldsSize, oldHeaderProtection);
         return false;
     }
 
-    // Publish in a safe order. Until mapCount changes, existing readers see the same
-    // first `entryCount` rows and the same first `entryCount` mapping pairs. The new
-    // pair is already prepared but invisible to map iterators.
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
-        const MappingPair addedPair{0, entryCount + addonIndex};
-        std::memcpy(reinterpret_cast<void*>(mapTarget +
-            static_cast<uintptr_t>(addonIndex) * sizeof(MappingPair)),
-            &addedPair, sizeof(addedPair));
+    for (uint32_t a = 0; a < g_addonDefinitionCount; ++a) {
+        const MappingPair pair{0, entryCount + a};
+        std::memcpy(reinterpret_cast<void*>(mappingTarget + a * sizeof(MappingPair)),
+                    &pair, sizeof(pair));
     }
-    const uintptr_t newEntriesAddress = reinterpret_cast<uintptr_t>(newEntries);
-    const uintptr_t newManufacturersAddress = reinterpret_cast<uintptr_t>(newManufacturers);
-    const uint32_t newEntries32 = static_cast<uint32_t>(newEntriesAddress);
-    const uint32_t newManufacturers32 = static_cast<uint32_t>(newManufacturersAddress);
-
-    // Publish the replacement arrays before exposing their larger counts.
-    std::memcpy(reinterpret_cast<void*>(header + 0x0C), &newEntries32, sizeof(newEntries32));
-    std::memcpy(reinterpret_cast<void*>(header + 0x10), &newManufacturers32, sizeof(newManufacturers32));
-    std::memcpy(reinterpret_cast<void*>(list + 0x2100), &newManufacturers32, sizeof(newManufacturers32));
+    const uint32_t entries32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(newEntries));
+    const uint32_t makers32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(newManufacturers));
+    std::memcpy(reinterpret_cast<void*>(header + 0x0C), &entries32, sizeof(entries32));
+    std::memcpy(reinterpret_cast<void*>(header + 0x10), &makers32, sizeof(makers32));
+    std::memcpy(reinterpret_cast<void*>(list + 0x2100), &makers32, sizeof(makers32));
     MemoryBarrier();
-    std::memcpy(reinterpret_cast<void*>(list + 0x2104),
-                &newManufacturerCount, sizeof(newManufacturerCount));
-    std::memcpy(reinterpret_cast<void*>(header + 0x04), &newCount, sizeof(newCount));
-    std::memcpy(reinterpret_cast<void*>(header + 0x08),
-                &newManufacturerCount, sizeof(newManufacturerCount));
+    std::memcpy(reinterpret_cast<void*>(list + 0x2104), &newManufacturerCount, sizeof(uint32_t));
+    std::memcpy(reinterpret_cast<void*>(header + 0x04), &newCount, sizeof(uint32_t));
+    std::memcpy(reinterpret_cast<void*>(header + 0x08), &newManufacturerCount, sizeof(uint32_t));
     MemoryBarrier();
-    std::memcpy(reinterpret_cast<void*>(list + kMappingCountOffset), &newCount, sizeof(newCount));
+    std::memcpy(reinterpret_cast<void*>(list + kMappingCountOffset), &newCount, sizeof(uint32_t));
     MemoryBarrier();
+    RestoreProtection(list + kMappingTableOffset, listWriteSize, oldListProtection);
+    RestoreProtection(headerFields, headerFieldsSize, oldHeaderProtection);
 
-    RestoreProtection(list + kMappingTableOffset, kListWriteSize, oldListProtection);
-    RestoreProtection(headerFields, kHeaderFieldsSize, oldHeaderProtection);
+    uint32_t vCount = 0, mCount = 0, ePtr = 0, mPtr = 0, mirrorPtr = 0, mirrorCount = 0;
+    bool verified =
+        ReadU32(header + 0x04, vCount) && ReadU32(header + 0x08, mCount) &&
+        ReadU32(header + 0x0C, ePtr) && ReadU32(header + 0x10, mPtr) &&
+        ReadU32(list + 0x2100, mirrorPtr) && ReadU32(list + 0x2104, mirrorCount) &&
+        vCount == newCount && mCount == newManufacturerCount &&
+        ePtr == entries32 && mPtr == makers32 &&
+        mirrorPtr == makers32 && mirrorCount == newManufacturerCount;
 
-    // Read back every published pointer, count, record and mapping before claiming
-    // installation. This distinguishes a successful write from a menu-side cache.
-    uint32_t verifyVehicleCount = 0, verifyManufacturerCount = 0;
-    uint32_t verifyEntries = 0, verifyManufacturers = 0;
-    uint32_t verifyListManufacturers = 0, verifyListManufacturerCount = 0;
-    uint32_t verifyVehicleId = 0, verifyVehicleManufacturer = 0;
-    uint32_t verifyManufacturerId = 0, verifyManufacturerName = 0;
-    uint32_t verifyMapDescriptor = UINT32_MAX, verifyMapLocal = UINT32_MAX;
-    const uintptr_t verifyVehicle = newEntriesAddress + originalBytes;
-    const uintptr_t verifyManufacturer =
-        newManufacturersAddress + oldManufacturerBytes;
-    const bool readbackOk =
-        ReadU32(header + 0x04, verifyVehicleCount) &&
-        ReadU32(header + 0x08, verifyManufacturerCount) &&
-        ReadU32(header + 0x0C, verifyEntries) &&
-        ReadU32(header + 0x10, verifyManufacturers) &&
-        ReadU32(list + 0x2100, verifyListManufacturers) &&
-        ReadU32(list + 0x2104, verifyListManufacturerCount) &&
-        ReadU32(verifyVehicle + 0x00, verifyVehicleId) &&
-        ReadU32(verifyVehicle + 0x14, verifyVehicleManufacturer) &&
-        ReadU32(verifyManufacturer + 0x00, verifyManufacturerId) &&
-        ReadU32(verifyManufacturer + 0x04, verifyManufacturerName) &&
-        ReadU32(mapTarget + 0x00, verifyMapDescriptor) &&
-        ReadU32(mapTarget + 0x04, verifyMapLocal) &&
-        verifyVehicleCount == newCount &&
-        verifyManufacturerCount == newManufacturerCount &&
-        verifyEntries == newEntries32 &&
-        verifyManufacturers == newManufacturers32 &&
-        verifyListManufacturers == newManufacturers32 &&
-        verifyListManufacturerCount == newManufacturerCount &&
-        verifyVehicleId == kAddonDefinitions[0].vehicleId &&
-        verifyVehicleManufacturer == kAddonDefinitions[0].manufacturerId &&
-        verifyManufacturerId == kAddonTestManufacturerId &&
-        verifyManufacturerName == kAddonManufacturerNameStringId &&
-        verifyMapDescriptor == 0 &&
-        verifyMapLocal == entryCount;
-    bool allAddonRowsVerified = readbackOk;
-    for (uint32_t addonIndex = 0;
-         allAddonRowsVerified && addonIndex < kAddonDefinitionCount;
-         ++addonIndex) {
-        const uintptr_t row = verifyVehicle +
-            static_cast<uintptr_t>(addonIndex) * kEntrySize;
-        const uintptr_t mapping = mapTarget +
-            static_cast<uintptr_t>(addonIndex) * sizeof(MappingPair);
-        uint32_t rowId = 0, rowManufacturer = 0;
-        uint32_t mapDescriptor = UINT32_MAX, mapLocal = UINT32_MAX;
-        allAddonRowsVerified =
-            ReadU32(row + 0x00, rowId) &&
-            ReadU32(row + 0x14, rowManufacturer) &&
-            ReadU32(mapping + 0x00, mapDescriptor) &&
-            ReadU32(mapping + 0x04, mapLocal) &&
-            rowId == kAddonDefinitions[addonIndex].vehicleId &&
-            rowManufacturer == kAddonDefinitions[addonIndex].manufacturerId &&
-            mapDescriptor == 0 && mapLocal == entryCount + addonIndex;
-        if (allAddonRowsVerified) {
-            allAddonRowsVerified = VehicleListStatsMatch(
-                kAddonDefinitions[addonIndex], reinterpret_cast<const uint8_t*>(row));
-        }
+    const uintptr_t firstRow = reinterpret_cast<uintptr_t>(newEntries) + oldVehicleBytes;
+    for (uint32_t a = 0; verified && a < g_addonDefinitionCount; ++a) {
+        const uintptr_t row = firstRow + static_cast<uintptr_t>(a) * kEntrySize;
+        const uintptr_t pair = mappingTarget + static_cast<uintptr_t>(a) * sizeof(MappingPair);
+        uint32_t id = 0, maker = 0, desc = UINT32_MAX, local = UINT32_MAX;
+        verified = ReadU32(row, id) && ReadU32(row + 0x14, maker) &&
+                   ReadU32(pair, desc) && ReadU32(pair + 4, local) &&
+                   id == g_addonDefinitions[a].vehicleId &&
+                   maker == g_addonDefinitions[a].manufacturerId &&
+                   desc == 0 && local == entryCount + a &&
+                   VehicleListStatsMatch(g_addonDefinitions[a],
+                                         reinterpret_cast<const uint8_t*>(row));
     }
-    LOGF("[addon][verify] manager=%p list=%p vehicleCount=%u manufacturerCount=%u firstCar=%u secondCar=%u maker=%08X mapStart=%u addonRowsVerified=%u result=%s",
-         vehicleManager, reinterpret_cast<void*>(list),
-         verifyVehicleCount, verifyManufacturerCount,
-         kAddonDefinitions[0].vehicleId, kAddonDefinitions[1].vehicleId,
-         verifyManufacturerId, entryCount, allAddonRowsVerified ? 1u : 0u,
-         allAddonRowsVerified ? "PASS" : "FAIL");
-    if (!allAddonRowsVerified)
+    for (size_t m = 0; verified && m < newMakers.size(); ++m) {
+        const uintptr_t row = reinterpret_cast<uintptr_t>(newManufacturers) +
+            oldMakerBytes + m * kManufacturerSize;
+        uint32_t id = 0, nameId = 0;
+        verified = ReadU32(row, id) && ReadU32(row + 4, nameId) &&
+                   id == newMakers[m]->manufacturerId &&
+                   nameId == newMakers[m]->manufacturerNameStringId;
+    }
+    LOGF("[addon][verify] vehicles=%u manufacturers=%u addedManufacturers=%u result=%s",
+         g_addonDefinitionCount, newManufacturerCount,
+         static_cast<uint32_t>(newMakers.size()), verified ? "PASS" : "FAIL");
+    if (!verified)
         return false;
 
     g_installedLists.insert(list);
-    g_addonTestRowReady.store(true, std::memory_order_release);
-    LOGF("[addon][manufacturer] synthetic ADDON manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
-         kAddonTestManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
-        LOGF("[addon] ADDON row installed: id=%u donor=%u donorIndex=%u vehicleCount=%u manufacturer=%08X mapping=[0,%u]",
-             kAddonDefinitions[addonIndex].vehicleId,
-             kAddonDefinitions[addonIndex].donorVehicleId, donorIndex,
-             newCount, kAddonDefinitions[addonIndex].manufacturerId,
-             entryCount + addonIndex);
-    }
-    LOGF("[addon] multi-ADDON VehicleList ready: vehicles=%u manufacturers=%u syntheticManufacturer=%08X entries=%p header=%p",
-         kAddonDefinitionCount, newManufacturerCount, kAddonTestManufacturerId,
-         newEntries, reinterpret_cast<void*>(header));
+    g_addonRowsReady.store(true, std::memory_order_release);
+    for (const AddonDefinition& definition : g_addonDefinitions)
+        LOGF("[addon] ADDON row installed id=%u model=%s donor=%u manufacturer=%08X",
+             definition.vehicleId, definition.model.c_str(),
+             definition.donorVehicleId, definition.manufacturerId);
     return true;
 }
-
 
 
 namespace {
@@ -2561,7 +2380,7 @@ using EasyDriveSetDestinationFn = void (__thiscall*)(void* self, int argument);
 EasyDriveSetDestinationFn g_easyDriveSetDestination = nullptr;
 std::atomic<uint32_t> g_easyDriveSetDestinationBlockedHits{0};
 std::atomic<uintptr_t> g_addonCarSwapHsmObject{0};
-std::atomic<int32_t> g_addonCarSwapCandidateIndices[kAddonDefinitionCount]{};
+
 std::atomic<uint32_t> g_addonCarSwapCandidateBuildHits{0};
 using CarSwapCandidateEligibilityFn = int (__thiscall*)(void* self, int gameState);
 CarSwapCandidateEligibilityFn g_carSwapCandidateEligibility = nullptr;
@@ -2640,7 +2459,7 @@ void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manu
         return g_manufacturerFindById(self, manufacturerId);
 
     void* result = g_manufacturerFindById(self, manufacturerId);
-    if (manufacturerId == kAddonTestManufacturerId) {
+    if (manufacturerId == PrimaryCustomManufacturerId()) {
         const uint32_t hit = g_testManufacturerLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t array = 0, count = 0, returnedId = 0, returnedName = 0;
         ReadU32(reinterpret_cast<uintptr_t>(self) + 0x00, array);
@@ -2664,7 +2483,7 @@ int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
         return g_manufacturerFindIndexById(self, manufacturerId);
 
     const int32_t result = g_manufacturerFindIndexById(self, manufacturerId);
-    if (manufacturerId == kAddonTestManufacturerId) {
+    if (manufacturerId == PrimaryCustomManufacturerId()) {
         const uint32_t hit =
             g_testManufacturerIndexHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t count = 0;
@@ -2742,7 +2561,7 @@ int __fastcall HookedVehicleSelectionListBuild(void* self, void* edx, int queryK
                 !ReadU32(static_cast<uintptr_t>(entry), vehicleId)) {
                 continue;
             }
-            if (vehicleId != kAddonTestVehicleId)
+            if (!IsAddonVehicleId(vehicleId))
                 continue;
 
             testCarFound = true;
@@ -2892,10 +2711,10 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
             uint32_t entryKey = 0;
             if (!ReadU32(entries + static_cast<uintptr_t>(i) * 8, entryKey))
                 break;
-            if (entryKey == kAddonTestManufacturerId) {
+            if (entryKey == PrimaryCustomManufacturerId()) {
                 makerFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
                                     makerFlag);
-            } else if (entryKey == kAddonTestVehicleId) {
+            } else if (entryKey == PrimaryAddonVehicleId()) {
                 vehicleFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
                                       vehicleFlag);
             }
@@ -3120,8 +2939,8 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
             addonCategoryOverrideHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (overrideHit <= 16) {
             LOGF("[addon][manufacturer-category-addon-override] hit=%u key=%08X manufacturer=%08X vehicle=%08X context=%p result=1",
-                 overrideHit, nodeKey, kAddonTestManufacturerId,
-                 kAddonTestVehicleId, context);
+                 overrideHit, nodeKey, PrimaryCustomManufacturerId(),
+                 PrimaryAddonVehicleId(), context);
         }
     }
 
@@ -3162,8 +2981,8 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
         }
     }
 
-    if (nodeKey == kAddonTestManufacturerId ||
-        nodeKey == kAddonTestVehicleId ||
+    if (nodeKey == PrimaryCustomManufacturerId() ||
+        nodeKey == PrimaryAddonVehicleId() ||
         categoryNode || outermost) {
         const uint32_t hit =
             g_manufacturerGroupRecursiveQueryHits.fetch_add(
@@ -3392,8 +3211,8 @@ int __fastcall HookedManufacturerGroupSelect(
 
     const uint32_t hit =
         g_manufacturerGroupSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128 || key == kAddonTestManufacturerId ||
-        key == kAddonTestVehicleId) {
+    if (hit <= 128 || key == PrimaryCustomManufacturerId() ||
+        IsAddonVehicleId(key)) {
         LOGF("[addon][manufacturer-select] hit=%u caller=%08X self=%p key=%08X context=%08X callback=%08X root=%08X->%08X before={count:%u capacity:%u entries:%08X found:%u flag:%u} after={count:%u capacity:%u entries:%08X found:%u flag:%u} result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
              self, key, static_cast<uint32_t>(context),
@@ -3418,15 +3237,15 @@ int __cdecl HookedManufacturerScalarCallback(int value)
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
         g_manufacturerScalarCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128 || static_cast<uint32_t>(value) == kAddonTestManufacturerId ||
-        static_cast<uint32_t>(value) == kAddonTestVehicleId) {
+    if (hit <= 128 || static_cast<uint32_t>(value) == PrimaryCustomManufacturerId() ||
+        IsAddonVehicleId(static_cast<uint32_t>(value))) {
         LOGF("[addon][manufacturer-scalar-callback] phase=before hit=%u value=%08X caller=%08X",
              hit, static_cast<uint32_t>(value), static_cast<uint32_t>(caller));
     }
 
     const int result = g_manufacturerScalarCallback(value);
-    if (hit <= 128 || static_cast<uint32_t>(value) == kAddonTestManufacturerId ||
-        static_cast<uint32_t>(value) == kAddonTestVehicleId) {
+    if (hit <= 128 || static_cast<uint32_t>(value) == PrimaryCustomManufacturerId() ||
+        IsAddonVehicleId(static_cast<uint32_t>(value))) {
         LOGF("[addon][manufacturer-scalar-callback] phase=after hit=%u value=%08X result=%d caller=%08X",
              hit, static_cast<uint32_t>(value), result,
              static_cast<uint32_t>(caller));
@@ -3735,13 +3554,13 @@ ManufacturerOutputListSnapshot CaptureManufacturerOutputList(void* self)
             break;
         ReadU8(record + 4, flag);
 
-        if (id == kAddonTestVehicleId) {
+        if (IsAddonVehicleId(id)) {
             snapshot.addonVehicleIndex = i;
             snapshot.addonVehicleFlag = flag;
-        } else if (id == kAddonTestManufacturerId) {
+        } else if (id == PrimaryCustomManufacturerId()) {
             snapshot.addonManufacturerIndex = i;
             snapshot.addonManufacturerFlag = flag;
-        } else if (id == kDonorVehicleId) {
+        } else if (id == PrimaryAddonDonorVehicleId()) {
             snapshot.donorIndex = i;
             snapshot.donorFlag = flag;
         }
@@ -3851,7 +3670,7 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
                     filterArrayReadable = false;
                     break;
                 }
-                if (candidateId < kAddonTestVehicleId)
+                if (candidateId < PrimaryAddonVehicleId())
                     low = middle + 1;
                 else
                     high = middle;
@@ -3862,7 +3681,7 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
                     ReadU32(static_cast<uintptr_t>(vehicleFilterArray) +
                                 static_cast<uintptr_t>(low) * 8,
                             candidateId) &&
-                    candidateId == kAddonTestVehicleId;
+                    candidateId == PrimaryAddonVehicleId();
             }
         }
     }
@@ -3916,7 +3735,7 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
             if (scanned == 0)
                 firstVehicle = vehicleId;
             lastVehicle = vehicleId;
-            if (vehicleId == kAddonTestVehicleId) {
+            if (IsAddonVehicleId(vehicleId)) {
                 addonIndex = i;
                 ++addonOccurrences;
             }
@@ -3979,9 +3798,9 @@ int __fastcall HookedManufacturerGroupMark(
     ReadU16(object + 0x06, capacityBefore);
     ReadU32(object + 0x0C, entriesBefore);
     const bool makerFoundBefore = ReadManufacturerGroupKeyFlag(
-        entriesBefore, countBefore, kAddonTestManufacturerId, makerFlagBefore);
+        entriesBefore, countBefore, PrimaryCustomManufacturerId(), makerFlagBefore);
     const bool vehicleFoundBefore = ReadManufacturerGroupKeyFlag(
-        entriesBefore, countBefore, kAddonTestVehicleId, vehicleFlagBefore);
+        entriesBefore, countBefore, PrimaryAddonVehicleId(), vehicleFlagBefore);
 
     const int result = g_manufacturerGroupMark(self, contextKey, markerKey);
 
@@ -3994,9 +3813,9 @@ int __fastcall HookedManufacturerGroupMark(
     ReadU16(object + 0x06, capacityAfter);
     ReadU32(object + 0x0C, entriesAfter);
     const bool makerFoundAfter = ReadManufacturerGroupKeyFlag(
-        entriesAfter, countAfter, kAddonTestManufacturerId, makerFlagAfter);
+        entriesAfter, countAfter, PrimaryCustomManufacturerId(), makerFlagAfter);
     const bool vehicleFoundAfter = ReadManufacturerGroupKeyFlag(
-        entriesAfter, countAfter, kAddonTestVehicleId, vehicleFlagAfter);
+        entriesAfter, countAfter, PrimaryAddonVehicleId(), vehicleFlagAfter);
 
     const uint32_t hit =
         g_manufacturerGroupMarkHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4128,7 +3947,7 @@ void* __fastcall HookedVehicleFindEntryById(void* self, void* edx, uint32_t vehi
         return g_vehicleFindEntryById(self, vehicleId);
 
     void* result = g_vehicleFindEntryById(self, vehicleId);
-    if (vehicleId == kAddonTestVehicleId) {
+    if (IsAddonVehicleId(vehicleId)) {
         const uint32_t hit =
             g_testVehicleEntryLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         // This lookup can run every frame while a vehicle card is selected.
@@ -4162,7 +3981,7 @@ int32_t __fastcall HookedVehicleFindIndexById(void* self, void* edx, uint32_t ve
         return g_vehicleFindIndexById(self, vehicleId);
 
     const int32_t result = g_vehicleFindIndexById(self, vehicleId);
-    if (vehicleId == kAddonTestVehicleId) {
+    if (IsAddonVehicleId(vehicleId)) {
         const uint32_t hit =
             g_testVehicleIndexLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t mappingCount = 0, returnedId = 0, liveryRef = 0;
@@ -4228,7 +4047,7 @@ uint8_t __fastcall HookedVehicleFilterIsAvailable(
         caller == moduleBase + 0x002910CE;
 
     const uint8_t result = g_vehicleFilterIsAvailable(self, vehicleId, condition);
-    if (vehicleId == kAddonTestVehicleId || fromChangeCarSelection) {
+    if (IsAddonVehicleId(vehicleId) || fromChangeCarSelection) {
         const uint32_t hit = fromChangeCarSelection
             ? g_changeCarAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1
             : g_testVehicleAvailableHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -4249,7 +4068,7 @@ uint8_t __fastcall HookedVehicleAvailabilityPredicate(
     void* self, void* edx, uint32_t vehicleId)
 {
     if (IsAddonVehicleId(vehicleId) &&
-        g_addonTestRowReady.load(std::memory_order_acquire))
+        g_addonRowsReady.load(std::memory_order_acquire))
         return 1;
     return g_vehicleAvailabilityPredicate
         ? g_vehicleAvailabilityPredicate(self, vehicleId) : 0;
@@ -4260,7 +4079,7 @@ bool IsAddonSoloLookupId(uint32_t lookupId)
 {
     return IsAddonVehicleId(lookupId) ||
            IsAddonManufacturerId(lookupId) ||
-           lookupId == kDonorVehicleId;
+           IsConfiguredAddonDonor(lookupId);
 }
 
 // Passive trace of sub_301710. Its +0x214/+0x21C fields hold the sorted vehicle marker list.
@@ -4315,11 +4134,11 @@ char* __fastcall HookedSoloManufacturerVehicleMarkerBuild(void* self, void* edx)
                 if (!ReadU32(entry, candidateId) ||
                     !ReadU8(entry + 4, candidateFlag))
                     break;
-                if (candidateId == kAddonTestVehicleId) {
+                if (IsAddonVehicleId(candidateId)) {
                     testVehicleFound = true;
                     testVehicleIndex = i;
                     testVehicleFlag = candidateFlag;
-                } else if (candidateId == 435169) {
+                } else if (IsConfiguredAddonDonor(candidateId)) {
                     donorVehicleFound = true;
                     donorVehicleIndex = i;
                     donorVehicleFlag = candidateFlag;
@@ -4628,7 +4447,7 @@ bool BeginManufacturerCatalogGateOverride(
     ManufacturerCatalogGateOverride& overrideState)
 {
     overrideState = {};
-    if (!g_addonTestRowReady.load(std::memory_order_acquire))
+    if (!g_addonRowsReady.load(std::memory_order_acquire))
         return false;
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
@@ -4850,7 +4669,7 @@ bool __fastcall HookedManufacturerGroupGateContains(void* self, void* edx,
         // The native sub_2F34E0 + sub_305C90 path then rebuilds the real set
         // and manufacturer catalogue from the VehicleList/VehicleFilter.
         if (!result && key != 0 && key == globalKey &&
-            g_addonTestRowReady.load(std::memory_order_acquire)) {
+            g_addonRowsReady.load(std::memory_order_acquire)) {
             const uintptr_t groupObject = container >= 4 ? container - 4 : 0;
             uint8_t dirtyFlag = 0;
             uint32_t managerBase = 0;
@@ -6033,7 +5852,7 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
     const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     void* addonEntry = nullptr;
     void* donorEntry = vehicleList
-        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList), kDonorVehicleId)
+        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList), PrimaryAddonDonorVehicleId())
         : nullptr;
 
     uint32_t addonId = 0;
@@ -6067,10 +5886,10 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
     bool easyDriveEntryReady = false;
     bool easyDriveEntryAdded = false;
     const bool addonRowsReady =
-        g_addonTestRowReady.load(std::memory_order_acquire);
+        g_addonRowsReady.load(std::memory_order_acquire);
     if (addonRowsReady && vehicleList && ReadableRange(resourceContext, 0x74)) {
-        for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
-            const AddonDefinition& definition = kAddonDefinitions[addonIndex];
+        for (uint32_t addonIndex = 0; addonIndex < g_addonDefinitionCount; ++addonIndex) {
+            const AddonDefinition& definition = g_addonDefinitions[addonIndex];
             void* entry = findVehicleEntry(
                 reinterpret_cast<void*>(vehicleList), definition.vehicleId);
             if (!entry || !ReadableRange(reinterpret_cast<uintptr_t>(entry), 0x68))
@@ -6657,10 +6476,10 @@ void AppendAddonCarSwapCandidate(void* self)
         g_addonCarSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     g_addonCarSwapHsmObject.store(object, std::memory_order_release);
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex)
+    for (uint32_t addonIndex = 0; addonIndex < g_addonDefinitionCount; ++addonIndex)
         g_addonCarSwapCandidateIndices[addonIndex].store(-1, std::memory_order_release);
 
-    if (!self || !g_addonTestRowReady.load(std::memory_order_acquire))
+    if (!self || !g_addonRowsReady.load(std::memory_order_acquire))
         return;
 
     uint32_t candidateCount = 0;
@@ -6669,12 +6488,12 @@ void AppendAddonCarSwapCandidate(void* self)
         !ReadU32(object + 38676, nativeCandidateBase) ||
         nativeCandidateBase >= 239 ||
         candidateCount != nativeCandidateBase + 1 ||
-        candidateCount + kAddonDefinitionCount > 240 ||
+        candidateCount + g_addonDefinitionCount > 240 ||
         !ReadableRange(object + 80,
-                       static_cast<size_t>(candidateCount + kAddonDefinitionCount) * 160u)) {
+                       static_cast<size_t>(candidateCount + g_addonDefinitionCount) * 160u)) {
         if (hit <= 16)
             LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=table-header count=%u nativeBase=%u addonCount=%u",
-                 hit, candidateCount, nativeCandidateBase, kAddonDefinitionCount);
+                 hit, candidateCount, nativeCandidateBase, g_addonDefinitionCount);
         return;
     }
 
@@ -6696,8 +6515,8 @@ void AppendAddonCarSwapCandidate(void* self)
     uint32_t nextCandidateCount = candidateCount;
 
     for (uint32_t addonIndex = 0;
-         addonIndex < kAddonDefinitionCount; ++addonIndex) {
-        const AddonDefinition& definition = kAddonDefinitions[addonIndex];
+         addonIndex < g_addonDefinitionCount; ++addonIndex) {
+        const AddonDefinition& definition = g_addonDefinitions[addonIndex];
         uint32_t spawnParameter = 0;
         bool donorFound = false;
         for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
@@ -6774,7 +6593,7 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         return;
 
     const int32_t selectedDefinitionIndex = FindAddonDefinitionIndex(targetKey);
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+    for (uint32_t addonIndex = 0; addonIndex < g_addonDefinitionCount; ++addonIndex) {
         const int32_t candidateIndex =
             g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
         if (candidateIndex < 0 || candidateIndex >= 240)
@@ -6787,7 +6606,7 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
     }
 
     if (selectedDefinitionIndex < 0 ||
-        static_cast<uint32_t>(selectedDefinitionIndex) >= kAddonDefinitionCount)
+        static_cast<uint32_t>(selectedDefinitionIndex) >= g_addonDefinitionCount)
         return;
 
     const int32_t candidateIndex =
@@ -6797,7 +6616,7 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         return;
 
     const AddonDefinition& definition =
-        kAddonDefinitions[static_cast<uint32_t>(selectedDefinitionIndex)];
+        g_addonDefinitions[static_cast<uint32_t>(selectedDefinitionIndex)];
     const uintptr_t row = hsmObject + 80u +
         static_cast<uintptr_t>(candidateIndex) * 160u;
 
@@ -6848,7 +6667,7 @@ int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
     uint32_t selectedIndex = 0xFFFFFFFFu;
     if (!ReadU32(hsmObject + 38536, selectedIndex))
         return result;
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+    for (uint32_t addonIndex = 0; addonIndex < g_addonDefinitionCount; ++addonIndex) {
         const int32_t candidateIndex =
             g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
         if (candidateIndex >= 0 &&
@@ -6866,7 +6685,7 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
     bool isAddonCandidate = false;
-    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+    for (uint32_t addonIndex = 0; addonIndex < g_addonDefinitionCount; ++addonIndex) {
         const int32_t syntheticIndex =
             g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
         if (syntheticIndex >= 0 && candidateIndex == syntheticIndex) {
@@ -7199,8 +7018,8 @@ char __fastcall HookedEasyDriveModelStateInit(void* self, void* edx, int vehicle
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveModelStateInit(self, vehicleId);
     const char result = g_easyDriveModelStateInit(self, vehicleId);
-    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
-        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
+        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
     const uintptr_t obj = reinterpret_cast<uintptr_t>(self);
     uint32_t parent=0, stored=0, a=0, b=0, c0=0;
     ReadU32(obj+0x04,parent); ReadU32(obj+9011u*4u,stored);
@@ -7218,8 +7037,8 @@ char __fastcall HookedEasyDriveModelStateResolve(void* self, void* edx, int vehi
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveModelStateResolve(self, vehicleId);
     const char result=g_easyDriveModelStateResolve(self,vehicleId);
-    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
-        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
+        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
     uint32_t stored=0; ReadU32(reinterpret_cast<uintptr_t>(self)+9011u*4u,stored);
     const uint32_t hit=g_easyDriveModelStateResolveHits.fetch_add(1,std::memory_order_relaxed)+1;
     LOGF("[addon][easy-drive-model-state-resolve] hit=%u self=%08X requestedVehicle=%u storedVehicle=%u result=%u",
@@ -7236,8 +7055,8 @@ int __fastcall HookedEasyDriveResourceRecordFind(
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveResourceRecordFind(self, vehicleId, resourceId, outSlot, outGroup);
     const int result=g_easyDriveResourceRecordFind(self,vehicleId,resourceId,outSlot,outGroup);
-    if (static_cast<uint32_t>(vehicleId)!=kAddonTestVehicleId &&
-        static_cast<uint32_t>(vehicleId)!=kDonorVehicleId) return result;
+    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
+        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
     uint32_t slot=UINT32_MAX,group=UINT32_MAX;
     const bool slotRead=outSlot && ReadU32(reinterpret_cast<uintptr_t>(outSlot),slot);
     const bool groupRead=outGroup && ReadU32(reinterpret_cast<uintptr_t>(outGroup),group);
@@ -7426,12 +7245,12 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                     firstSourceVehicle = vehicleId;
                 if (i + 1 == sourceCount)
                     lastSourceVehicle = vehicleId;
-                if (vehicleId == kAddonTestVehicleId) {
+                if (IsAddonVehicleId(vehicleId)) {
                     ++addonSourceCount;
                     if (addonSourceIndex == UINT32_MAX)
                         addonSourceIndex = i;
                 }
-                if (vehicleId == kDonorVehicleId) {
+                if (IsConfiguredAddonDonor(vehicleId)) {
                     const uint32_t donorSample = donorSourceCount;
                     ++donorSourceCount;
                     if (donorSourceIndex == UINT32_MAX)
@@ -7604,7 +7423,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 !ReadU32(makerRow + 0x08, modelArray32))
                 continue;
 
-            if (manufacturerId == kAddonTestManufacturerId) {
+            if (manufacturerId == PrimaryCustomManufacturerId()) {
                 addonManufacturerIndex = i;
                 ReadU32(makerRow + 0x14, addonManufacturerNameString);
                 addonManufacturerModelCount = modelCount;
@@ -7622,12 +7441,12 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 const uintptr_t modelRow = modelArray +
                                            static_cast<uintptr_t>(j) * 56;
                 if (ReadU32(modelRow + 0x28, modelVehicleId)) {
-                    if (modelVehicleId == kAddonTestVehicleId) {
+                    if (IsAddonVehicleId(modelVehicleId)) {
                         addonModelIndex = j;
                         addonCarManufacturerIndex = i;
                         addonCarManufacturerId = manufacturerId;
                     }
-                    if (modelVehicleId == kDonorVehicleId &&
+                    if (modelVehicleId == PrimaryAddonDonorVehicleId() &&
                         donorModelIndex == UINT32_MAX) {
                         donorManufacturerIndex = i;
                         donorModelIndex = j;
@@ -8076,17 +7895,17 @@ std::atomic<uint32_t> g_vehicleResourceRecordResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
 // Retain the exact record inserted for TEST CAR 2's HandlingBehaviour key so
 // component materialization can be traced even after the generic sample limit.
-std::atomic<uintptr_t> g_addonTestCar2HandlingRecord{0};
-std::atomic<uint32_t> g_addonTestCar2HandlingResolveHits{0};
-std::atomic<uint32_t> g_addonTestCar2RuntimeResolveProbeHits{0};
-std::atomic<uintptr_t> g_addonTestCar2PhysicalRecord{0};
-std::atomic<uint32_t> g_addonTestCar2PhysicalResolveHits{0};
+std::atomic<uintptr_t> g_addonTrackedVehicleHandlingRecord{0};
+std::atomic<uint32_t> g_addonTrackedVehicleHandlingResolveHits{0};
+std::atomic<uint32_t> g_addonTrackedVehicleRuntimeResolveProbeHits{0};
+std::atomic<uintptr_t> g_addonTrackedVehiclePhysicalRecord{0};
+std::atomic<uint32_t> g_addonTrackedVehiclePhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
-std::atomic<uint32_t> g_addonTestCar2HandlingChildKeyLookupHits{0};
+std::atomic<uint32_t> g_addonTrackedVehicleHandlingChildKeyLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 // Set only while resolving TEST CAR 2's HandlingBehaviour or PhysicalDefinition.
 // Nested queue-2 key lookups can then be attributed to their owning parent record.
-__declspec(thread) uintptr_t g_addonTestCar2ResolvingParentRecord = 0;
+__declspec(thread) uintptr_t g_addonTrackedVehicleResolvingParentRecord = 0;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
 VehicleResourceEventPumpFn g_vehicleResourceEventPump = nullptr;
@@ -8708,7 +8527,7 @@ char __fastcall HookedVehicleLoadScheduler(void* self, void* edx)
         ReadVehicleLoadSchedulerSnapshot(object);
     // sub_136DC0 forwards row[0], row[1], row[2] as its first three
     // arguments. For this callback, row[0] is the mode and row[1] is VehicleId.
-    const bool trace = before.vehicleId == kAddonTestVehicleId;
+    const bool trace = IsAddonVehicleId(before.vehicleId);
 
     const uint32_t hit = trace
         ? g_vehicleLoadSchedulerHits.fetch_add(1, std::memory_order_relaxed) + 1
@@ -10099,8 +9918,8 @@ int __fastcall HookedVehicleResourceRecordInsert(
     const AddonDefinition* handlingDefinition =
         FindAddonHandlingResourceDefinition(resourceKey);
     if (handlingDefinition &&
-        handlingDefinition->vehicleId == kAddonTestSecondVehicleId && recordReadable) {
-        g_addonTestCar2HandlingRecord.store(record, std::memory_order_release);
+        handlingDefinition->vehicleId == LastAddonVehicleId() && recordReadable) {
+        g_addonTrackedVehicleHandlingRecord.store(record, std::memory_order_release);
         LOGF("[addon][handling-record] vehicle=%u key=%08X type=%08X record=%08X index=%d descriptor=%08X tail=%08X resourceCount=%u",
              handlingDefinition->vehicleId, resourceKey, resourceType,
              static_cast<uint32_t>(record), recordIndex, storedDescriptor,
@@ -10109,9 +9928,9 @@ int __fastcall HookedVehicleResourceRecordInsert(
 
     const AddonDefinition* addonVehicleDefinition = FindAddonDefinition(resourceKey);
     if (addonVehicleDefinition &&
-        addonVehicleDefinition->vehicleId == kAddonTestSecondVehicleId &&
+        addonVehicleDefinition->vehicleId == LastAddonVehicleId() &&
         resourceType == 0x01000002u && recordReadable) {
-        g_addonTestCar2PhysicalRecord.store(record, std::memory_order_release);
+        g_addonTrackedVehiclePhysicalRecord.store(record, std::memory_order_release);
         LOGF("[addon][physical-record] vehicle=%u key=%08X type=%08X record=%08X index=%d descriptor=%08X tail=%08X resourceCount=%u",
              addonVehicleDefinition->vehicleId, resourceKey, resourceType,
              static_cast<uint32_t>(record), recordIndex, storedDescriptor,
@@ -10398,17 +10217,17 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     // When a tracked parent resource resolves nested keys, retain the source
     // record returned for each child. This distinguishes addon, donor/native,
     // and missing child resources for both HandlingBehaviour and PhysicalDefinition.
-    if (g_addonTestCar2ResolvingParentRecord) {
-        const uintptr_t parentRecord = g_addonTestCar2ResolvingParentRecord;
+    if (g_addonTrackedVehicleResolvingParentRecord) {
+        const uintptr_t parentRecord = g_addonTrackedVehicleResolvingParentRecord;
         const uintptr_t physicalParentRecord =
-            g_addonTestCar2PhysicalRecord.load(std::memory_order_acquire);
+            g_addonTrackedVehiclePhysicalRecord.load(std::memory_order_acquire);
         const bool isPhysicalParent =
             physicalParentRecord != 0 && parentRecord == physicalParentRecord;
         const char* childTag = isPhysicalParent
             ? "[addon][physical-child-key]"
             : "[addon][handling-child-key]";
         const uint32_t childHit =
-            g_addonTestCar2HandlingChildKeyLookupHits.fetch_add(
+            g_addonTrackedVehicleHandlingChildKeyLookupHits.fetch_add(
                 1, std::memory_order_relaxed) + 1;
         uint32_t resolvedKey = 0;
         uint32_t resolvedType = 0;
@@ -10510,9 +10329,9 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     if (handlingDefinition) {
         const uint32_t handlingHit =
             g_vehicleHandlingResourceLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (handlingDefinition->vehicleId == kAddonTestSecondVehicleId &&
+        if (handlingDefinition->vehicleId == LastAddonVehicleId() &&
             originalResult > 0) {
-            g_addonTestCar2HandlingRecord.store(
+            g_addonTrackedVehicleHandlingRecord.store(
                 static_cast<uintptr_t>(static_cast<uint32_t>(originalResult)),
                 std::memory_order_release);
         }
@@ -10526,7 +10345,7 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
         // and compare the serialized HandlingBehaviour fields that V4 rewrote.
         // This is restricted to the first four lookups of vehicle 2000000002;
         // it adds no hook and does no per-frame work.
-        if (handlingDefinition->vehicleId == kAddonTestSecondVehicleId &&
+        if (handlingDefinition->vehicleId == LastAddonVehicleId() &&
             handlingHit <= 4 && originalResult > 0) {
             const uintptr_t record =
                 static_cast<uintptr_t>(static_cast<uint32_t>(originalResult));
@@ -10644,12 +10463,12 @@ int __fastcall HookedVehicleBundleLoadRequest(
 
     const int result = g_vehicleBundleLoadRequest(self, vehicleId, highDetail);
     const bool tracked =
-        vehicleId == kAddonTestVehicleId ||
-        vehicleId == kAddonTestSecondVehicleId ||
-        vehicleId == kDonorVehicleId ||
-        vehicleId == kAddonTestVehicleId + 23u ||
-        vehicleId == kAddonTestSecondVehicleId + 23u ||
-        vehicleId == kDonorVehicleId + 23u;
+        vehicleId == PrimaryAddonVehicleId() ||
+        vehicleId == LastAddonVehicleId() ||
+        IsConfiguredAddonDonor(vehicleId) ||
+        vehicleId == PrimaryAddonVehicleId() + 23u ||
+        vehicleId == LastAddonVehicleId() + 23u ||
+        IsConfiguredAddonDonor(vehicleId) + 23u;
     if (tracked) {
         const uint32_t hit =
             g_vehicleBundleLoadRequestTraceHits.fetch_add(
@@ -12013,7 +11832,7 @@ char __fastcall HookedVehicleResourceRecordResolve(
     const uintptr_t record =
         static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
     const uintptr_t trackedHandlingRecord =
-        g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
+        g_addonTrackedVehicleHandlingRecord.load(std::memory_order_acquire);
     const bool isTrackedHandlingRecord =
         trackedHandlingRecord != 0 && record == trackedHandlingRecord;
 
@@ -12030,7 +11849,7 @@ char __fastcall HookedVehicleResourceRecordResolve(
             self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
         if (result) {
             const uint32_t sample =
-                g_addonTestCar2RuntimeResolveProbeHits.fetch_add(
+                g_addonTrackedVehicleRuntimeResolveProbeHits.fetch_add(
                     1, std::memory_order_relaxed) + 1;
             if (sample == 1 || sample == 4 || sample == 16 || sample == 64)
                 LogAddonTestCar2HandlingResolvedValues(sample, record, result);
@@ -12048,11 +11867,11 @@ char __fastcall HookedVehicleResourceRecordResolve(
     }
 
     const uintptr_t addonTestCar2HandlingRecord =
-        g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
+        g_addonTrackedVehicleHandlingRecord.load(std::memory_order_acquire);
     const bool isAddonTestCar2HandlingRecord =
         addonTestCar2HandlingRecord != 0 && record == addonTestCar2HandlingRecord;
     const uintptr_t addonTestCar2PhysicalRecord =
-        g_addonTestCar2PhysicalRecord.load(std::memory_order_acquire);
+        g_addonTrackedVehiclePhysicalRecord.load(std::memory_order_acquire);
     const bool isAddonTestCar2PhysicalRecord =
         addonTestCar2PhysicalRecord != 0 && record == addonTestCar2PhysicalRecord;
     uint32_t componentKey0 = 0;
@@ -12085,12 +11904,12 @@ char __fastcall HookedVehicleResourceRecordResolve(
     }
 
     const uintptr_t previousResolvingParentRecord =
-        g_addonTestCar2ResolvingParentRecord;
+        g_addonTrackedVehicleResolvingParentRecord;
     if (isAddonTestCar2HandlingRecord || isAddonTestCar2PhysicalRecord)
-        g_addonTestCar2ResolvingParentRecord = record;
+        g_addonTrackedVehicleResolvingParentRecord = record;
     const char result = g_vehicleResourceRecordResolve(
         self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
-    g_addonTestCar2ResolvingParentRecord = previousResolvingParentRecord;
+    g_addonTrackedVehicleResolvingParentRecord = previousResolvingParentRecord;
 
     uint32_t outputAfter0 = 0;
     uint32_t outputAfter1 = 0;
@@ -12104,10 +11923,10 @@ char __fastcall HookedVehicleResourceRecordResolve(
         ? g_vehicleResourceRecordResolveSuccesses.fetch_add(1, std::memory_order_relaxed) + 1
         : g_vehicleResourceRecordResolveFailures.fetch_add(1, std::memory_order_relaxed) + 1;
     const uint32_t handlingHit = isAddonTestCar2HandlingRecord
-        ? g_addonTestCar2HandlingResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
+        ? g_addonTrackedVehicleHandlingResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
     const uint32_t physicalHit = isAddonTestCar2PhysicalRecord
-        ? g_addonTestCar2PhysicalResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
+        ? g_addonTrackedVehiclePhysicalResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
     if (hit <= 256 || (!result && outcomeHit <= 32) ||
         (isAddonTestCar2HandlingRecord && handlingHit <= 256) ||
@@ -13628,6 +13447,31 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
     const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
+
+    if (!addon_config::LoadFromMods()) {
+        LOGF("[addon][json] startup aborted: one or more addon.json files are invalid");
+        return 0;
+    }
+    g_addonDefinitionCount = static_cast<uint32_t>(g_addonDefinitions.size());
+    if (!g_addonDefinitionCount) {
+        LOGF("[addon][json] no mods\\*\\addon.json definitions found; ADDON hooks are not installed");
+        return 0;
+    }
+    if (g_addonDefinitionCount > kMaxMappings) {
+        LOGF("[addon][json] configured vehicle count %u exceeds VehicleList capacity",
+             g_addonDefinitionCount);
+        return 0;
+    }
+    g_addonCarSwapCandidateIndices.reset(
+        new (std::nothrow) std::atomic<int32_t>[g_addonDefinitionCount]);
+    if (!g_addonCarSwapCandidateIndices) {
+        LOGF("[addon][json] failed to allocate CarSwap candidate index table for %u vehicles",
+             g_addonDefinitionCount);
+        return 0;
+    }
+    for (uint32_t i = 0; i < g_addonDefinitionCount; ++i)
+        g_addonCarSwapCandidateIndices[i].store(-1, std::memory_order_relaxed);
+
     lm_module_t module{};
     lm_address_t target = 0;
     bool signatureMatched = false;
