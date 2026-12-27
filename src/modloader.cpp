@@ -110,7 +110,8 @@ void LogAddonTestOverride(const wchar_t* requestedPath, const std::wstring* repl
 
     const std::wstring key = pathkey::Make(requestedPath, g_gameDir);
     if (key.find(L"ui\\language\\") != std::wstring::npos ||
-        key.find(L"veh_2000000001_") != std::wstring::npos) {
+        key.find(L"veh_2000000001_") != std::wstring::npos ||
+        key.find(L"veh_2000000002_") != std::wstring::npos) {
         LOGF("[mods][addon-test] %ls -> %ls", requestedPath, replacement->c_str());
     }
 }
