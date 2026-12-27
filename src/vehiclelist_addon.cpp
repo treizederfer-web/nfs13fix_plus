@@ -8074,7 +8074,11 @@ std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
 std::atomic<uintptr_t> g_addonTestCar2HandlingRecord{0};
 std::atomic<uint32_t> g_addonTestCar2HandlingResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
+std::atomic<uint32_t> g_addonTestCar2HandlingChildKeyLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
+// Set only while resolving a component of TEST CAR 2's HandlingBehaviour.
+// Nested queue-2 key lookups can then be tied to their owning parent record.
+__declspec(thread) uintptr_t g_addonTestCar2ResolvingParentRecord = 0;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
 VehicleResourceEventPumpFn g_vehicleResourceEventPump = nullptr;
@@ -10367,6 +10371,52 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     uint32_t addonLookupHit = 0;
     const int originalResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
+
+    // When the HandlingBehaviour resolver performs nested key lookups, retain
+    // the source record returned for each child key. This shows whether the
+    // child came from the addon manager, a donor/native manager, or is missing.
+    if (g_addonTestCar2ResolvingParentRecord) {
+        const uint32_t childHit =
+            g_addonTestCar2HandlingChildKeyLookupHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        uint32_t resolvedKey = 0;
+        uint32_t resolvedType = 0;
+        uint32_t resolvedDescriptor = 0;
+        uint32_t resolvedTail = 0;
+        bool resolvedRecordReadable = false;
+        bool resolvedFieldsReadable = false;
+        if (originalResult > 0) {
+            const uintptr_t resolvedRecord =
+                static_cast<uintptr_t>(static_cast<uint32_t>(originalResult));
+            resolvedRecordReadable = ReadableRange(resolvedRecord, 0x40);
+            if (resolvedRecordReadable) {
+                const bool r0 = ReadU32(resolvedRecord, resolvedKey);
+                const bool r1 = ReadU32(resolvedRecord + 4, resolvedType);
+                const bool r2 = ReadU32(resolvedRecord + 0x38, resolvedDescriptor);
+                const bool r3 = ReadU32(resolvedRecord + 0x3C, resolvedTail);
+                resolvedFieldsReadable = r0 && r1 && r2 && r3;
+            }
+        }
+        uint32_t outContextValue = 0;
+        uint32_t resourceIndexValue = 0xFFFFFFFFu;
+        const bool outContextReadable = outContext &&
+            ReadU32(reinterpret_cast<uintptr_t>(outContext), outContextValue);
+        const bool resourceIndexReadable = resourceIndex &&
+            ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resourceIndexValue);
+        if (childHit <= 256) {
+            LOGF("[addon][handling-child-key] hit=%u parentRecord=%08X lookupManager=%08X key=%08X type=%08X result=%08X resolvedRecord={key:%08X,type:%08X,descriptor:%08X,tail:%08X} resolvedReads={record:%u,fields:%u} outContext={%08X,read:%u} resourceIndex={%u,read:%u} allowInactive=%u mask=%02X",
+                 childHit, static_cast<uint32_t>(g_addonTestCar2ResolvingParentRecord),
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), key,
+                 resourceType, static_cast<uint32_t>(originalResult),
+                 resolvedKey, resolvedType, resolvedDescriptor, resolvedTail,
+                 static_cast<unsigned>(resolvedRecordReadable),
+                 static_cast<unsigned>(resolvedFieldsReadable),
+                 outContextValue, static_cast<unsigned>(outContextReadable),
+                 resourceIndexValue, static_cast<unsigned>(resourceIndexReadable),
+                 static_cast<unsigned>(static_cast<uint8_t>(allowInactive)), mask);
+        }
+    }
+
     if (vehicleDefinition) {
         addonLookupHit =
             g_vehicleResourceQueue2KeyLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -11745,8 +11795,13 @@ char __fastcall HookedVehicleResourceRecordResolve(
         }
     }
 
+    const uintptr_t previousResolvingParentRecord =
+        g_addonTestCar2ResolvingParentRecord;
+    if (isAddonTestCar2HandlingRecord)
+        g_addonTestCar2ResolvingParentRecord = record;
     const char result = g_vehicleResourceRecordResolve(
         self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+    g_addonTestCar2ResolvingParentRecord = previousResolvingParentRecord;
 
     uint32_t outputAfter0 = 0;
     uint32_t outputAfter1 = 0;
