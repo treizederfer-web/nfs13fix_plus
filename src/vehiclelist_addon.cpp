@@ -13404,6 +13404,9 @@ void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
     }
 }
 
+uint32_t* __fastcall HookedLocalisedTextLookup(
+    void* self, void* edx, uint32_t stringId);
+
 bool IsExecutableAddress(uintptr_t address)
 {
     MEMORY_BASIC_INFORMATION info{};
@@ -13514,7 +13517,8 @@ int __cdecl HookedEasyDriveModelNameCompare(int left, int right)
 void InstallEasyDriveTextResolverComparatorHooks(const lm_module_t& module)
 {
     const auto install = [&module](uintptr_t rva, const char* signature,
-                                   lm_address_t hook, void** destination,
+                                   EasyDriveTextCompareFn hook,
+                                   EasyDriveTextCompareFn* destination,
                                    const char* label) {
         const lm_address_t target = static_cast<lm_address_t>(module.base + rva);
         if (LM_SigScan(signature, target, 64) != target) {
@@ -13524,9 +13528,9 @@ void InstallEasyDriveTextResolverComparatorHooks(const lm_module_t& module)
         }
 
         lm_address_t trampoline = 0;
-        if (LM_HookCode(target, hook, &trampoline)) {
-            *destination =
-                reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline));
+        if (LM_HookCode(target, reinterpret_cast<lm_address_t>(hook), &trampoline)) {
+            *destination = reinterpret_cast<EasyDriveTextCompareFn>(
+                static_cast<uintptr_t>(trampoline));
             LOGF("[addon][localised-text-lookup] %s comparator hook installed target=%p trampoline=%p",
                  label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
                  reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
@@ -13540,13 +13544,13 @@ void InstallEasyDriveTextResolverComparatorHooks(const lm_module_t& module)
     // resolve model/manufacturer StringIds through resolver vtable slot +4.
     install(0x00401630u,
             "8B 0D F4 F0 17 01 8B 54 24 04 8B 01 8B 52 14 8B 40 04 56 52 FF D0",
-            reinterpret_cast<lm_address_t>(&HookedEasyDriveManufacturerNameCompare),
-            reinterpret_cast<void**>(&g_easyDriveManufacturerNameCompare),
+            &HookedEasyDriveManufacturerNameCompare,
+            &g_easyDriveManufacturerNameCompare,
             "manufacturer-name");
     install(0x00401680u,
             "8B 0D F4 F0 17 01 8B 54 24 04 8B 01 8B 52 2C 8B 40 04 56 52 FF D0",
-            reinterpret_cast<lm_address_t>(&HookedEasyDriveModelNameCompare),
-            reinterpret_cast<void**>(&g_easyDriveModelNameCompare),
+            &HookedEasyDriveModelNameCompare,
+            &g_easyDriveModelNameCompare,
             "model-name");
 }
 
