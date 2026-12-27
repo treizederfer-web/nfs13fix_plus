@@ -32,6 +32,10 @@ std::unordered_map<uint32_t, std::wstring>& LocalizedStringsStorage() {
     static std::unordered_map<uint32_t, std::wstring> value;
     return value;
 }
+std::map<uint32_t, LocalizedTextLookupEntry>& LocalizedLookupEntriesStorage() {
+    static std::map<uint32_t, LocalizedTextLookupEntry> value;
+    return value;
+}
 
 struct JsonValue {
     enum class Kind { Null, Boolean, Number, String, Object, Array } kind = Kind::Null;
@@ -525,8 +529,17 @@ bool ParseDefinition(const std::string& json, const std::wstring& folder,
 
 void RegisterString(uint32_t id, const std::string& utf8) {
     std::wstring wide;
-    if (Utf8ToWide(utf8, wide))
-        LocalizedStringsStorage().emplace(id, std::move(wide));
+    if (!Utf8ToWide(utf8, wide))
+        return;
+
+    const auto inserted = LocalizedStringsStorage().emplace(id, std::move(wide));
+    if (inserted.second) {
+        // The resolver's native return value is a pointer to a record whose
+        // first field is a UTF-16 text pointer. Keep a separate stable record
+        // in std::map so the game can retain its address across UI operations.
+        LocalizedLookupEntriesStorage().emplace(
+            id, LocalizedTextLookupEntry{inserted.first->second.c_str()});
+    }
 }
 
 uint32_t NextStringId(uint32_t& next) {
@@ -540,6 +553,7 @@ uint32_t NextStringId(uint32_t& next) {
 bool LoadFromMods() {
     DefinitionsStorage().clear();
     LocalizedStringsStorage().clear();
+    LocalizedLookupEntriesStorage().clear();
 
     wchar_t executable[MAX_PATH]{};
     if (!GetModuleFileNameW(nullptr, executable, MAX_PATH))
@@ -662,6 +676,11 @@ const std::vector<AddonDefinition>& Definitions() {
 
 const std::unordered_map<uint32_t, std::wstring>& LocalizedStrings() {
     return LocalizedStringsStorage();
+}
+
+const LocalizedTextLookupEntry* FindLocalizedTextLookupEntry(uint32_t stringId) {
+    const auto it = LocalizedLookupEntriesStorage().find(stringId);
+    return it == LocalizedLookupEntriesStorage().end() ? nullptr : &it->second;
 }
 
 } // namespace addon_config
