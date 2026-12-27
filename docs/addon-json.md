@@ -70,13 +70,16 @@ existing JSON file.
 
 ## Localization status
 
-The loader assigns deterministic StringIds and stores UTF-16 copies of
-manufacturer, model, and description text in an in-memory catalog. The
-game-facing `LocalisedText` lookup hook is **not yet connected**. Until that
-hook is implemented and validated, the catalog alone does not make new
-StringIds visible to the game; existing language-bundle overrides may still
-be needed for the names to appear. Do not remove the currently working
-language overrides yet.
+The loader assigns deterministic StringIds and creates stable UTF-16 resolver
+records for manufacturer, model, and description text. The source now hooks
+the native EasyDrive name-sort comparators; when the game's text-resolver
+singleton has been published, the hook reads its vtable slot +4 and overrides
+only IDs owned by ADDON JSON definitions. Native StringIds continue through
+the original resolver.
+
+The hook is implemented in source but has **not yet been compiled or verified
+in-game**. Keep the existing language-bundle overrides until both test cars
+display their custom manufacturer/model names correctly in Solo EasyDrive.
 
 ## Runtime validation status
 
