@@ -4134,28 +4134,17 @@ uint32_t __fastcall HookedSoloManufacturerConfigLookup(void* self,
     if (!g_soloManufacturerConfigLookup)
         return 0;
 
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t originalResult =
         g_soloManufacturerConfigLookup(self, vehicleId, configIndex);
-    uint32_t result = originalResult;
-    uint32_t donorFallback = 0;
     const AddonDefinition* definition = FindAddonDefinition(vehicleId);
     if (definition && configIndex == 0 && originalResult == 0 &&
         g_enableAddonNOnlineFallback.load(std::memory_order_relaxed)) {
-        donorFallback =
+        const uint32_t donorResult =
             g_soloManufacturerConfigLookup(self, definition->donorVehicleId, 0);
-        if (donorFallback)
-            result = donorFallback;
+        if (donorResult)
+            return donorResult;
     }
-
-    if (IsAddonSoloLookupId(vehicleId)) {
-        const uint32_t hit =
-            g_soloManufacturerConfigLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        LOGF("[addon][solo-menu-config-query] hit=%u lookupId=%08X configIndex=%u original=%08X donorFallback=%08X result=%08X caller=%08X",
-             hit, vehicleId, configIndex, originalResult, donorFallback, result,
-             static_cast<uint32_t>(caller));
-    }
-    return result;
+    return originalResult;
 }
 
 // sub_2FE620 checks whether the active resource set contains records for the supplied ID.
@@ -6121,9 +6110,7 @@ void __fastcall HookedEasyDriveSelectedChildActivate(void* self, void* edx)
 char __fastcall HookedCarSwapEventDispatch(
     void* self, void* edx, const char* eventName, int payload)
 {
-    char safeName[80]{};
-    CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
-    if (std::strcmp(safeName, "OnJumpToJackspot") == 0) {
+    if (eventName && std::strcmp(eventName, "OnJumpToJackspot") == 0) {
         uint32_t targetKey = 0, targetKeyMirror = 0;
         ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
         if (IsAddonVehicleId(targetKey) || IsAddonVehicleId(targetKeyMirror))
@@ -13810,26 +13797,30 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         // CarSwap hot-path rates were captured in the diagnostic log. Do not install
         // wrappers on these per-candidate/per-tick functions in normal builds.
 
-    const lm_address_t soloConfigLookupTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
-    if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
-        soloConfigLookupTarget) {
-        lm_address_t soloConfigLookupTrampoline = 0;
-        if (LM_HookCode(soloConfigLookupTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerConfigLookup),
-                        &soloConfigLookupTrampoline)) {
-            g_soloManufacturerConfigLookup =
-                reinterpret_cast<SoloManufacturerConfigLookupFn>(soloConfigLookupTrampoline);
-            LOGF("[addon] Solo menu config-query trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTrampoline)));
+    if (g_enableAddonNOnlineFallback.load(std::memory_order_relaxed)) {
+        const lm_address_t soloConfigLookupTarget =
+            static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
+        if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
+            soloConfigLookupTarget) {
+            lm_address_t soloConfigLookupTrampoline = 0;
+            if (LM_HookCode(soloConfigLookupTarget,
+                            reinterpret_cast<lm_address_t>(&HookedSoloManufacturerConfigLookup),
+                            &soloConfigLookupTrampoline)) {
+                g_soloManufacturerConfigLookup =
+                    reinterpret_cast<SoloManufacturerConfigLookupFn>(soloConfigLookupTrampoline);
+                LOGF("[addon] Solo menu config-query trace installed target=%p trampoline=%p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)),
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTrampoline)));
+            } else {
+                LOGF("[addon] Solo menu config-query trace installation failed at %p",
+                     reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+            }
         } else {
-            LOGF("[addon] Solo menu config-query trace installation failed at %p",
+            LOGF("[addon] Solo menu config-query signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
         }
-    } else {
-        LOGF("[addon] Solo menu config-query signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloConfigLookupTarget)));
+    
+    
     }
 
     const lm_address_t soloMembershipTarget =
