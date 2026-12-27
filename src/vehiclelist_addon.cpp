@@ -9911,7 +9911,8 @@ uint32_t __fastcall HookedVehicleResourceDescriptorLookup(
     const uint32_t result = g_vehicleResourceDescriptorLookup(self, key);
     const uint32_t hit =
         g_vehicleResourceDescriptorLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 256) {
+    if (hit <= 256 || FindAddonDefinition(key) ||
+        FindAddonHandlingResourceDefinition(key)) {
         const uintptr_t table = reinterpret_cast<uintptr_t>(self);
         uint32_t count = 0;
         uint32_t pairs = 0;
@@ -10080,7 +10081,9 @@ int __fastcall HookedVehicleResourceRecordInsert(
     // The first pass captured only 512 records overall. Keep those samples,
     // but continue tracing every type-0 insertion: queue 2's remaining miss
     // uses key 6D718E48 with resourceType 0 and slot 10.
-    if (hit <= 512 || resourceType == 0 || resourceKey == 0x6D718E48u) {
+    if (hit <= 512 || resourceType == 0 || resourceKey == 0x6D718E48u ||
+        FindAddonDefinition(resourceKey) ||
+        FindAddonHandlingResourceDefinition(resourceKey)) {
         LOGF("[addon][vehicle-resource-record-insert] hit=%u manager=%08X context=%08X index=%d mode=%d result=%d input=%08X inputRead=%u key=%08X resourceType=%08X sourceDescriptor=%08X sourceTail=%08X arrays={records:%08X,active:%08X,refs:%08X,resourceCounts:%08X} arrayReads={%u,%u,%u,%u} record=%08X recordReadable=%u stored={descriptor38:%08X,tail3C:%08X,handles:{%08X,%08X,%08X,%08X}} fieldReads=%u active={%u,read:%u} refs={%u,read:%u} resourceCount={%u,read:%u} output={%08X,read:%u}",
              hit, static_cast<uint32_t>(g_traceAddonResourceDescriptorManager),
              static_cast<uint32_t>(context), recordIndex, mode, result,
