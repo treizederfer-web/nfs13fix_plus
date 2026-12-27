@@ -6448,7 +6448,8 @@ void AppendAddonCarSwapCandidate(void* self)
         g_addonCarSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     g_addonCarSwapHsmObject.store(object, std::memory_order_release);
-    g_addonCarSwapCandidateIndices[0].store(-1, std::memory_order_release);
+    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex)
+        g_addonCarSwapCandidateIndices[addonIndex].store(-1, std::memory_order_release);
 
     if (!self || !g_addonTestRowReady.load(std::memory_order_acquire))
         return;
@@ -6459,40 +6460,14 @@ void AppendAddonCarSwapCandidate(void* self)
         !ReadU32(object + 38676, nativeCandidateBase) ||
         nativeCandidateBase >= 239 ||
         candidateCount != nativeCandidateBase + 1 ||
-        candidateCount >= 240 ||
+        candidateCount + kAddonDefinitionCount > 240 ||
         !ReadableRange(object + 80,
-                      static_cast<size_t>(candidateCount + 1) * 160u)) {
+                       static_cast<size_t>(candidateCount + kAddonDefinitionCount) * 160u)) {
         if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=table-header count=%u nativeBase=%u",
-                 hit, candidateCount, nativeCandidateBase);
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=table-header count=%u nativeBase=%u addonCount=%u",
+                 hit, candidateCount, nativeCandidateBase, kAddonDefinitionCount);
         return;
     }
-
-    uint32_t spawnParameter = 0;
-    bool donorFound = false;
-    for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
-        const uintptr_t nativeRow =
-            object + 80u + static_cast<uintptr_t>(i) * 160u;
-        uint32_t vehicleId = 0;
-        if (!ReadU32(nativeRow + 0x64, vehicleId))
-            return;
-        if (vehicleId == kDonorVehicleId) {
-            donorFound = ReadU32(nativeRow + 0x70, spawnParameter);
-            break;
-        }
-    }
-    if (!donorFound) {
-        if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=donor-spawn-parameter donor=%u",
-                 hit, kDonorVehicleId);
-        return;
-    }
-
-    // The row is dormant until EasyDrive publishes this selection key.
-    // ArmAddonCarSwapCandidate captures the then-current player transforms
-    // immediately before it writes the ADDON Vehicle ID into +0x64.
-    alignas(16) uint32_t transformA[4]{};
-    alignas(16) uint32_t transformB[4]{};
 
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -6507,92 +6482,121 @@ void AppendAddonCarSwapCandidate(void* self)
     auto buildCandidate = reinterpret_cast<AddonCarSwapCandidateBuildFn>(
         imageBase + 0x0033B440); // sub_73B440
 
-    const int32_t candidateIndex = static_cast<int32_t>(candidateCount);
-    const uintptr_t row = object + 80u +
-        static_cast<uintptr_t>(candidateIndex) * 160u;
+    alignas(16) uint32_t transformA[4]{};
+    alignas(16) uint32_t transformB[4]{};
+    uint32_t nextCandidateCount = candidateCount;
 
-    // row+0x60 is the EasyDrive selection key. Both spatial keys (+0x68/+0x6C)
-    // stay zero so the transition uses the transforms embedded in this row.
-    // The no-spot sentinel (-1) is written to the HSM context at transition start.
-    // The vehicle ID remains zero until EasyDrive actually publishes this key.
-    buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
-                   kAddonTestVehicleId, 0, 0,
-                   transformA, transformB);
+    for (uint32_t addonIndex = 0;
+         addonIndex < kAddonDefinitionCount; ++addonIndex) {
+        const AddonDefinition& definition = kAddonDefinitions[addonIndex];
+        uint32_t spawnParameter = 0;
+        bool donorFound = false;
+        for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
+            const uintptr_t nativeRow =
+                object + 80u + static_cast<uintptr_t>(i) * 160u;
+            uint32_t vehicleId = 0;
+            if (!ReadU32(nativeRow + 0x64, vehicleId))
+                return;
+            if (vehicleId == definition.donorVehicleId) {
+                donorFound = ReadU32(nativeRow + 0x70, spawnParameter);
+                break;
+            }
+        }
+        if (!donorFound) {
+            if (hit <= 16)
+                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=donor-spawn-parameter vehicle=%u donor=%u",
+                     hit, definition.vehicleId, definition.donorVehicleId);
+            continue;
+        }
 
-    uint32_t key = 0, vehicleId = 0, spatialKeyA = 0, spatialKeyB = 0;
-    uint32_t spawnAfter = 0, transformMode = 0, state = 0;
-    const bool rowReady =
-        ReadU32(row + 0x60, key) &&
-        ReadU32(row + 0x64, vehicleId) &&
-        ReadU32(row + 0x68, spatialKeyA) &&
-        ReadU32(row + 0x6C, spatialKeyB) &&
-        ReadU32(row + 0x70, spawnAfter) &&
-        ReadU32(row + 0x74, transformMode) &&
-        ReadU32(row + 0x78, state) &&
-        key == kAddonTestVehicleId && vehicleId == 0 &&
-        spatialKeyA == 0 && spatialKeyB == 0 &&
-        spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
-        state == 0;
-    if (!rowReady ||
-        !WriteU32Checked(object + 38480, candidateCount + 1)) {
-        if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,spawn:%08X,transform:%08X,state:%u}",
-                 hit, static_cast<uint32_t>(row), key, vehicleId,
-                 spatialKeyA, spatialKeyB, spawnAfter, transformMode, state);
-        return;
+        const int32_t candidateIndex = static_cast<int32_t>(nextCandidateCount);
+        const uintptr_t row = object + 80u +
+            static_cast<uintptr_t>(candidateIndex) * 160u;
+        buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
+                       definition.vehicleId, 0, 0, transformA, transformB);
+
+        uint32_t key = 0, vehicleId = 0, spatialKeyA = 0, spatialKeyB = 0;
+        uint32_t spawnAfter = 0, transformMode = 0, state = 0;
+        const bool rowReady =
+            ReadU32(row + 0x60, key) &&
+            ReadU32(row + 0x64, vehicleId) &&
+            ReadU32(row + 0x68, spatialKeyA) &&
+            ReadU32(row + 0x6C, spatialKeyB) &&
+            ReadU32(row + 0x70, spawnAfter) &&
+            ReadU32(row + 0x74, transformMode) &&
+            ReadU32(row + 0x78, state) &&
+            key == definition.vehicleId && vehicleId == 0 &&
+            spatialKeyA == 0 && spatialKeyB == 0 &&
+            spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
+            state == 0;
+        if (!rowReady) {
+            if (hit <= 16)
+                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation vehicle=%u row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,spawn:%08X,transform:%08X,state:%u}",
+                     hit, definition.vehicleId, static_cast<uint32_t>(row),
+                     key, vehicleId, spatialKeyA, spatialKeyB,
+                     spawnAfter, transformMode, state);
+            continue;
+        }
+
+        if (!WriteU32Checked(object + 38480, nextCandidateCount + 1))
+            return;
+        g_addonCarSwapCandidateIndices[addonIndex].store(
+            candidateIndex, std::memory_order_release);
+        if (hit <= 16) {
+            LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X vehicle=%u index=%d count=%u->%u nativeBase=%u row=%08X spawn=%08X",
+                 hit, static_cast<uint32_t>(object), definition.vehicleId,
+                 candidateIndex, nextCandidateCount, nextCandidateCount + 1,
+                 nativeCandidateBase, static_cast<uint32_t>(row), spawnParameter);
+        }
+        ++nextCandidateCount;
     }
 
-    g_addonCarSwapCandidateIndices[0].store(candidateIndex, std::memory_order_release);
-    if (hit <= 16) {
-        LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X index=%d count=%u->%u nativeBase=%u row=%08X selection=%u vehicleDormant=1 spawn=%08X spatialKeys={0,0} transforms=pending-selection",
-             hit, static_cast<uint32_t>(object), candidateIndex,
-             candidateCount, candidateCount + 1, nativeCandidateBase,
-             static_cast<uint32_t>(row), kAddonTestVehicleId,
-             spawnParameter);
-    }
-
-    // The native HSM can rebuild its candidate table after EasyDrive publishes
-    // the target. That rebuild replaces row 184, so the earlier target-set hook
-    // may have armed a row that no longer exists. Re-arm the newly appended row
-    // when the ADDON target is already active.
     uint32_t targetKey = 0, targetKeyMirror = 0;
     ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
-    if (targetKey == kAddonTestVehicleId &&
-        targetKeyMirror == kAddonTestVehicleId) {
+    if (targetKey == targetKeyMirror && IsAddonVehicleId(targetKey))
         ArmAddonCarSwapCandidate(targetKey);
-
-        uint32_t armedVehicleId = 0;
-        uint32_t transformPosition0 = 0, transformOrientation0 = 0;
-        ReadU32(row + 0x64, armedVehicleId);
-        ReadU32(row + 0x40, transformPosition0);
-        ReadU32(row + 0x50, transformOrientation0);
-        LOGF("[addon][carswap-addon-candidate] action=rearm-after-build index=%d target={%08X,%08X} row={vehicle:%u,position0:%08X,orientation0:%08X}",
-             candidateIndex, targetKey, targetKeyMirror, armedVehicleId,
-             transformPosition0, transformOrientation0);
-    }
 }
 
 void ArmAddonCarSwapCandidate(uint32_t targetKey)
 {
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
-    const int32_t candidateIndex =
-        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
-    if (!hsmObject || candidateIndex < 0 || candidateIndex >= 240)
+    if (!hsmObject)
         return;
 
+    const int32_t selectedDefinitionIndex = FindAddonDefinitionIndex(targetKey);
+    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+        const int32_t candidateIndex =
+            g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
+        if (candidateIndex < 0 || candidateIndex >= 240)
+            continue;
+        if (static_cast<int32_t>(addonIndex) != selectedDefinitionIndex) {
+            const uintptr_t inactiveRow = hsmObject + 80u +
+                static_cast<uintptr_t>(candidateIndex) * 160u;
+            WriteU32Checked(inactiveRow + 0x64, 0);
+        }
+    }
+
+    if (selectedDefinitionIndex < 0 ||
+        static_cast<uint32_t>(selectedDefinitionIndex) >= kAddonDefinitionCount)
+        return;
+
+    const int32_t candidateIndex =
+        g_addonCarSwapCandidateIndices[selectedDefinitionIndex].load(
+            std::memory_order_acquire);
+    if (candidateIndex < 0 || candidateIndex >= 240)
+        return;
+
+    const AddonDefinition& definition =
+        kAddonDefinitions[static_cast<uint32_t>(selectedDefinitionIndex)];
     const uintptr_t row = hsmObject + 80u +
         static_cast<uintptr_t>(candidateIndex) * 160u;
-    if (targetKey != kAddonTestVehicleId) {
-        WriteU32Checked(row + 0x64, 0);
-        return;
-    }
 
     alignas(16) uint32_t transformA[4]{};
     alignas(16) uint32_t transformB[4]{};
     if (!CaptureAddonPlayerTransforms(hsmObject, transformA, transformB)) {
         WriteU32Checked(row + 0x64, 0);
-        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=player-transform key=%u index=%d",
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=player-transform vehicle=%u index=%d",
              targetKey, candidateIndex);
         return;
     }
@@ -6603,17 +6607,17 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         WriteMemoryChecked(row + 0x50, transformB, sizeof(transformB));
     const bool vehicleWritten =
         positionWritten && orientationWritten &&
-        WriteU32Checked(row + 0x64, kAddonTestVehicleId);
+        WriteU32Checked(row + 0x64, definition.vehicleId);
     if (!vehicleWritten) {
         WriteU32Checked(row + 0x64, 0);
-        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write index=%d writes={%u,%u}",
-             candidateIndex, positionWritten ? 1u : 0u,
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write vehicle=%u index=%d writes={%u,%u}",
+             targetKey, candidateIndex, positionWritten ? 1u : 0u,
              orientationWritten ? 1u : 0u);
         return;
     }
 
     LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player",
-         kAddonTestVehicleId, candidateIndex);
+         definition.vehicleId, candidateIndex);
 }
 
 int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
@@ -6627,14 +6631,22 @@ int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
 int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
 {
     const int result = g_carSwapTransitionBegin ? g_carSwapTransitionBegin(self) : 0;
-    const uintptr_t hsmObject = g_addonCarSwapHsmObject.load(std::memory_order_acquire);
-    const int32_t candidateIndex = g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
-    if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
-        candidateIndex >= 0 && candidateIndex < 240) {
-        uint32_t selectedIndex = 0xFFFFFFFFu;
-        if (ReadU32(hsmObject + 38536, selectedIndex) &&
-            selectedIndex == static_cast<uint32_t>(candidateIndex))
+    const uintptr_t hsmObject =
+        g_addonCarSwapHsmObject.load(std::memory_order_acquire);
+    if (hsmObject != reinterpret_cast<uintptr_t>(self))
+        return result;
+
+    uint32_t selectedIndex = 0xFFFFFFFFu;
+    if (!ReadU32(hsmObject + 38536, selectedIndex))
+        return result;
+    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+        const int32_t candidateIndex =
+            g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
+        if (candidateIndex >= 0 &&
+            selectedIndex == static_cast<uint32_t>(candidateIndex)) {
             WriteU32Checked(hsmObject + 38584, 0xFFFFFFFFu);
+            break;
+        }
     }
     return result;
 }
@@ -6644,21 +6656,22 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
 {
     const uintptr_t hsmObject =
         g_addonCarSwapHsmObject.load(std::memory_order_acquire);
-    const int32_t syntheticIndex =
-        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
-    if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
-        candidateIndex == syntheticIndex && syntheticIndex >= 0) {
+    bool isAddonCandidate = false;
+    for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+        const int32_t syntheticIndex =
+            g_addonCarSwapCandidateIndices[addonIndex].load(std::memory_order_acquire);
+        if (syntheticIndex >= 0 && candidateIndex == syntheticIndex) {
+            isAddonCandidate = true;
+            break;
+        }
+    }
+    if (hsmObject == reinterpret_cast<uintptr_t>(self) && isAddonCandidate) {
         const uint32_t hit =
             g_carSwapCandidateCleanupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         const uintptr_t object = reinterpret_cast<uintptr_t>(self);
         const uintptr_t row = object + 80u +
-            static_cast<uintptr_t>(syntheticIndex) * 160u;
+            static_cast<uintptr_t>(candidateIndex) * 160u;
         uint32_t rowState = 0;
-
-        // Native sub_7596B0 first runs sub_758B00 when row+0x78 == 3.
-        // Preserve that active-state release for our row, but skip the rest
-        // of sub_7596B0 because it indexes the native Jack Spot descriptor
-        // catalogue using candidateIndex.
         if (ReadU32(row + 0x78, rowState) && rowState == 3) {
             uint32_t context32 = 0, stateOwner32 = 0, gameState32 = 0;
             const bool gameStateReady =
@@ -6674,19 +6687,10 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
                 using ActiveRowCleanupFn =
                     int (__thiscall*)(void* candidateRow, void* gameState);
                 auto cleanupActiveRow = reinterpret_cast<ActiveRowCleanupFn>(
-                    imageBase + 0x00358B00); // sub_758B00
+                    imageBase + 0x00358B00);
                 cleanupActiveRow(reinterpret_cast<void*>(row),
                                  reinterpret_cast<void*>(static_cast<uintptr_t>(gameState32)));
-                if (hit <= 16)
-                    LOGF("[addon][carswap-addon-candidate] action=release-active-row index=%d state=3 row=%08X",
-                         candidateIndex, static_cast<uint32_t>(row));
-            } else if (hit <= 16) {
-                LOGF("[addon][carswap-addon-candidate] action=release-active-row result=SKIP index=%d reason=game-state",
-                     candidateIndex);
             }
-        } else if (hit <= 16) {
-            LOGF("[addon][carswap-addon-candidate] action=skip-native-descriptor-cleanup index=%d state=%u",
-                 candidateIndex, rowState);
         }
         return;
     }
