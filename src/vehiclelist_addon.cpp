@@ -8073,6 +8073,8 @@ std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
 // component materialization can be traced even after the generic sample limit.
 std::atomic<uintptr_t> g_addonTestCar2HandlingRecord{0};
 std::atomic<uint32_t> g_addonTestCar2HandlingResolveHits{0};
+std::atomic<uintptr_t> g_addonTestCar2PhysicalRecord{0};
+std::atomic<uint32_t> g_addonTestCar2PhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 std::atomic<uint32_t> g_addonTestCar2HandlingChildKeyLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
@@ -10095,6 +10097,17 @@ int __fastcall HookedVehicleResourceRecordInsert(
              storedTail, resourceCount);
     }
 
+    const AddonDefinition* addonVehicleDefinition = FindAddonDefinition(resourceKey);
+    if (addonVehicleDefinition &&
+        addonVehicleDefinition->vehicleId == kAddonTestSecondVehicleId &&
+        resourceType == 0x01000002u && recordReadable) {
+        g_addonTestCar2PhysicalRecord.store(record, std::memory_order_release);
+        LOGF("[addon][physical-record] vehicle=%u key=%08X type=%08X record=%08X index=%d descriptor=%08X tail=%08X resourceCount=%u",
+             addonVehicleDefinition->vehicleId, resourceKey, resourceType,
+             static_cast<uint32_t>(record), recordIndex, storedDescriptor,
+             storedTail, resourceCount);
+    }
+
     const uint32_t hit =
         g_vehicleResourceRecordInsertHits.fetch_add(1, std::memory_order_relaxed) + 1;
     // The first pass captured only 512 records overall. Keep those samples,
@@ -10376,6 +10389,14 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     // the source record returned for each child key. This shows whether the
     // child came from the addon manager, a donor/native manager, or is missing.
     if (g_addonTestCar2ResolvingParentRecord) {
+        const uintptr_t parentRecord = g_addonTestCar2ResolvingParentRecord;
+        const uintptr_t physicalParentRecord =
+            g_addonTestCar2PhysicalRecord.load(std::memory_order_acquire);
+        const bool isPhysicalParent =
+            physicalParentRecord != 0 && parentRecord == physicalParentRecord;
+        const char* childTag = isPhysicalParent
+            ? "[addon][physical-child-key]"
+            : "[addon][handling-child-key]";
         const uint32_t childHit =
             g_addonTestCar2HandlingChildKeyLookupHits.fetch_add(
                 1, std::memory_order_relaxed) + 1;
@@ -10440,8 +10461,8 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
         const bool resourceIndexReadable = resourceIndex &&
             ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resourceIndexValue);
         if (childHit <= 256) {
-            LOGF("[addon][handling-child-key] hit=%u parentRecord=%08X lookupManager=%08X key=%08X type=%08X result=%08X resolvedRecord={key:%08X,type:%08X,descriptor:%08X,tail:%08X} resolvedReads={record:%u,fields:%u} slot={index:%u,recordsBase:%08X,baseRead:%u,handles:%08X,%08X,%08X,%08X,handlesRead:%u,objectRead:%u,objectWords:%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} outContext={%08X,read:%u} resourceIndex={%u,read:%u} allowInactive=%u mask=%02X",
-                 childHit, static_cast<uint32_t>(g_addonTestCar2ResolvingParentRecord),
+            LOGF("%s hit=%u parentRecord=%08X lookupManager=%08X key=%08X type=%08X result=%08X resolvedRecord={key:%08X,type:%08X,descriptor:%08X,tail:%08X} resolvedReads={record:%u,fields:%u} slot={index:%u,recordsBase:%08X,baseRead:%u,handles:%08X,%08X,%08X,%08X,handlesRead:%u,objectRead:%u,objectWords:%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} outContext={%08X,read:%u} resourceIndex={%u,read:%u} allowInactive=%u mask=%02X",
+                 childTag, childHit, static_cast<uint32_t>(parentRecord),
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), key,
                  resourceType, static_cast<uint32_t>(originalResult),
                  resolvedKey, resolvedType, resolvedDescriptor, resolvedTail,
@@ -11811,6 +11832,10 @@ char __fastcall HookedVehicleResourceRecordResolve(
         g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
     const bool isAddonTestCar2HandlingRecord =
         addonTestCar2HandlingRecord != 0 && record == addonTestCar2HandlingRecord;
+    const uintptr_t addonTestCar2PhysicalRecord =
+        g_addonTestCar2PhysicalRecord.load(std::memory_order_acquire);
+    const bool isAddonTestCar2PhysicalRecord =
+        addonTestCar2PhysicalRecord != 0 && record == addonTestCar2PhysicalRecord;
     uint32_t componentKey0 = 0;
     uint32_t componentKey1 = 0;
     uint32_t componentModeOffset = 0;
@@ -11842,7 +11867,7 @@ char __fastcall HookedVehicleResourceRecordResolve(
 
     const uintptr_t previousResolvingParentRecord =
         g_addonTestCar2ResolvingParentRecord;
-    if (isAddonTestCar2HandlingRecord)
+    if (isAddonTestCar2HandlingRecord || isAddonTestCar2PhysicalRecord)
         g_addonTestCar2ResolvingParentRecord = record;
     const char result = g_vehicleResourceRecordResolve(
         self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
@@ -11862,10 +11887,16 @@ char __fastcall HookedVehicleResourceRecordResolve(
     const uint32_t handlingHit = isAddonTestCar2HandlingRecord
         ? g_addonTestCar2HandlingResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
         : 0;
+    const uint32_t physicalHit = isAddonTestCar2PhysicalRecord
+        ? g_addonTestCar2PhysicalResolveHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
     if (hit <= 256 || (!result && outcomeHit <= 32) ||
-        (isAddonTestCar2HandlingRecord && handlingHit <= 256)) {
-        LOGF("[addon][vehicle-resource-component-resolve] hit=%u handlingHit=%u addonHandlingRecord=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
-             hit, handlingHit, static_cast<unsigned>(isAddonTestCar2HandlingRecord),
+        (isAddonTestCar2HandlingRecord && handlingHit <= 256) ||
+        (isAddonTestCar2PhysicalRecord && physicalHit <= 256)) {
+        LOGF("[addon][vehicle-resource-component-resolve] hit=%u handlingHit=%u physicalHit=%u addonHandlingRecord=%u addonPhysicalRecord=%u manager=%p record=%08X component=%08X componentRead=%u keys={%08X,%08X} mode=%s encoded=%08X outputBase=%08X outputSlot=%08X before={%08X,%08X} beforeRead=%u after={%08X,%08X} afterRead=%u fallback=%p args={%08X,%08X,%08X,%08X} result=%u",
+             hit, handlingHit, physicalHit,
+             static_cast<unsigned>(isAddonTestCar2HandlingRecord),
+             static_cast<unsigned>(isAddonTestCar2PhysicalRecord),
              self, static_cast<uint32_t>(record),
              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(component)),
              static_cast<unsigned>(componentReadable),
