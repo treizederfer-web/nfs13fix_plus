@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "vehicleId": 2000000001,
+  "donorVehicleId": 435169,
+  "manufacturerId": 2130706433,
+  "manufacturerName": "TEST MANUFACTURER",
+  "model": "TEST CAR",
+  "description": "NFS13Fix add-on vehicle test"
+}
