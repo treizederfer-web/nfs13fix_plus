@@ -31,6 +31,8 @@ constexpr uint32_t kManufacturerSize = 0x14;
 // Reserved test identities. The language patcher adds the three matching strings
 // to UI\\LANGUAGE\\0001..0014.BNDL before the game starts.
 constexpr uint32_t kAddonTestManufacturerId = 0x7F000001;
+// Native Nissan ManufacturerId, read from the stock GT-R Egoist donor VehicleList row.
+constexpr uint32_t kNissanManufacturerId = 0x0001EDD2;
 constexpr uint32_t kManufacturerRootCategoryMarker = 0x00002AA1;
 constexpr uint32_t kAddonManufacturerNameStringId = 2366055;
 constexpr uint32_t kAddonVehicleNameStringId = 2366056;
@@ -62,7 +64,7 @@ struct AddonDefinition {
 constexpr AddonDefinition kAddonDefinitions[] = {
     {kAddonTestVehicleId, kAddonTestManufacturerId, kDonorVehicleId,
      kAddonVehicleNameStringId, kAddonVehicleDescriptionStringId},
-    {kAddonTestSecondVehicleId, kAddonTestManufacturerId, kDonorVehicleId,
+    {kAddonTestSecondVehicleId, kNissanManufacturerId, kDonorVehicleId,
      kAddonSecondVehicleNameStringId, kAddonSecondVehicleDescriptionStringId}
 };
 constexpr uint32_t kAddonDefinitionCount =
@@ -95,11 +97,10 @@ bool IsAddonVehicleId(uint32_t vehicleId)
 
 bool IsAddonManufacturerId(uint32_t manufacturerId)
 {
-    for (const AddonDefinition& definition : kAddonDefinitions) {
-        if (definition.manufacturerId == manufacturerId)
-            return true;
-    }
-    return false;
+    // Only the synthetic test brand is an ADDON-created manufacturer node.
+    // ADDON vehicles may also target native manufacturers (for example Nissan);
+    // those native brand IDs must keep their original menu/configuration behavior.
+    return manufacturerId == kAddonTestManufacturerId;
 }
 
 uint32_t VehicleResourceNameKey(uint32_t vehicleId, const char* suffix)
@@ -1513,7 +1514,7 @@ bool Ensure(void* vehicleManager)
 
     g_installedLists.insert(list);
     g_addonTestRowReady.store(true, std::memory_order_release);
-    LOGF("[addon][manufacturer] shared ADDON manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
+    LOGF("[addon][manufacturer] synthetic ADDON manufacturer installed id=%08X oldCount=%u newCount=%u array=%p",
          kAddonTestManufacturerId, manufacturerCount, newManufacturerCount, newManufacturers);
     for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
         LOGF("[addon] ADDON row installed: id=%u donor=%u donorIndex=%u vehicleCount=%u manufacturer=%08X mapping=[0,%u]",
@@ -1522,7 +1523,7 @@ bool Ensure(void* vehicleManager)
              newCount, kAddonDefinitions[addonIndex].manufacturerId,
              entryCount + addonIndex);
     }
-    LOGF("[addon] multi-ADDON VehicleList ready: vehicles=%u manufacturers=%u sharedManufacturer=%08X entries=%p header=%p",
+    LOGF("[addon] multi-ADDON VehicleList ready: vehicles=%u manufacturers=%u syntheticManufacturer=%08X entries=%p header=%p",
          kAddonDefinitionCount, newManufacturerCount, kAddonTestManufacturerId,
          newEntries, reinterpret_cast<void*>(header));
     return true;
@@ -2566,10 +2567,9 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
     const bool rootInitialization =
         catalogRootSite && parentKey == 0;
 
-    // Keep the intervention limited to the two ADDON hierarchy keys.
-    // Native resource predicates do not emit these custom IDs, so the inserted
-    // Test Manufacturer -> Test Car branch would otherwise retain flag 0 and
-    // be pruned by sub_300B90 before EasyDrive queries it.
+    // Keep the intervention limited to synthetic ADDON manufacturer nodes and
+    // individual ADDON vehicle IDs. A native manufacturer parent (such as Nissan)
+    // is left intact; only its inserted ADDON vehicle child receives the active flag.
     if (!addonRelated && !rootInitialization)
         return g_manufacturerGroupInsert(self, parentKey, childKey, flags);
 
