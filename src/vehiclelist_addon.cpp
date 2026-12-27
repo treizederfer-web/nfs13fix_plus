@@ -2252,6 +2252,11 @@ const char kVehicleResourceNameHashSignature[] =
 constexpr uintptr_t kVehicleResourceQueue2KeyLookupRva = 0x006D0FD0;
 const char kVehicleResourceQueue2KeyLookupSignature[] =
     "8B 44 24 ? 8B 54 24 ? 57 50 8B 44 24";
+// Trace the exact HI/LO BNDL IDs selected by sub_757F10's resource-list reconciliation.
+// IDA VA 0x0074F640 - image base 0x00400000 = PE RVA 0x0034F640.
+constexpr uintptr_t kVehicleBundleLoadRequestRva = 0x0034F640;
+const char kVehicleBundleLoadRequestSignature[] =
+    "81 EC 08 01 00 00 53 56 8D 71 48 57 8B CE E8 ?? ?? ?? ?? 33 DB";
 
 // Passive trace of the queue-3 consumer state machine.
 // PE RVA 0x006DF170 is IDA/runtime VA 0x00ADF170.
@@ -8128,6 +8133,10 @@ using VehicleResourceQueue2KeyLookupFn =
                       uint32_t* outContext, char allowInactive,
                       uint8_t mask, int* resourceIndex);
 VehicleResourceQueue2KeyLookupFn g_vehicleResourceQueue2KeyLookup = nullptr;
+using VehicleBundleLoadRequestFn =
+    int (__thiscall*)(void* self, uint32_t vehicleId, char highDetail);
+VehicleBundleLoadRequestFn g_vehicleBundleLoadRequest = nullptr;
+std::atomic<uint32_t> g_vehicleBundleLoadRequestTraceHits{0};
 std::atomic<uint32_t> g_vehicleResourceQueue2KeyLookupHits{0};
 std::atomic<uint32_t> g_vehicleHandlingResourceLookupHits{0};
 __declspec(thread) bool g_traceAddonQueue2ResourceLookup = false;
@@ -10626,6 +10635,60 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     }
     return originalResult;
 }
+int __fastcall HookedVehicleBundleLoadRequest(
+    void* self, void* edx, uint32_t vehicleId, char highDetail)
+{
+    (void)edx;
+    if (!g_vehicleBundleLoadRequest)
+        return 0;
+
+    const int result = g_vehicleBundleLoadRequest(self, vehicleId, highDetail);
+    const bool tracked =
+        vehicleId == kAddonTestVehicleId ||
+        vehicleId == kAddonTestSecondVehicleId ||
+        vehicleId == kDonorVehicleId ||
+        vehicleId == kAddonTestVehicleId + 23u ||
+        vehicleId == kAddonTestSecondVehicleId + 23u ||
+        vehicleId == kDonorVehicleId + 23u;
+    if (tracked) {
+        const uint32_t hit =
+            g_vehicleBundleLoadRequestTraceHits.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        if (hit <= 64) {
+            LOGF("[addon][bundle-load-request] hit=%u id=%u idHex=%08X bundle=%s result=%d self=%p caller=%08X",
+                 hit, vehicleId, vehicleId, highDetail ? "HI" : "LO", result,
+                 self, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())));
+        }
+    }
+    return result;
+}
+
+void InstallVehicleBundleLoadRequestTraceHook(const lm_module_t& module)
+{
+    if (g_vehicleBundleLoadRequest)
+        return;
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleBundleLoadRequestRva);
+    if (LM_SigScan(kVehicleBundleLoadRequestSignature, target, 64) != target) {
+        LOGF("[addon] HI/LO bundle-load request signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleBundleLoadRequest),
+                    &trampoline)) {
+        g_vehicleBundleLoadRequest =
+            reinterpret_cast<VehicleBundleLoadRequestFn>(trampoline);
+        LOGF("[addon] HI/LO bundle-load request trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] HI/LO bundle-load request trace installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
 void LogVehicleResourceQueue2Results(
     uint32_t hit, const VehicleResourceQueue2Snapshot& before)
 {
@@ -14456,6 +14519,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleContextTraceHooks(module);
         InstallVehicleContextBatchGuardHook(module);
         InstallVehicleResourcePairLifecycleTraceHooks(module);
+        InstallVehicleBundleLoadRequestTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
         return 0;
     }
