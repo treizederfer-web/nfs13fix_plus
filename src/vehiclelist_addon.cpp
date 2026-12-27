@@ -10332,14 +10332,15 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     // behavior; it only records whether the bundle contains the requested key
     // or whether the existing donor-key fallback supplies the resource.
     const AddonDefinition* vehicleDefinition = FindAddonDefinition(key);
+    uint32_t addonLookupHit = 0;
     const int originalResult = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
     if (vehicleDefinition) {
-        const uint32_t hit =
+        addonLookupHit =
             g_vehicleResourceQueue2KeyLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (hit <= 64) {
+        if (addonLookupHit <= 64) {
             LOGF("[addon][resource-key] hit=%u vehicle=%u key=%08X type=%08X lookup=addon result=%d",
-                 hit, vehicleDefinition->vehicleId, key, resourceType, originalResult);
+                 addonLookupHit, vehicleDefinition->vehicleId, key, resourceType, originalResult);
         }
     }
     if (originalResult)
@@ -10360,14 +10361,10 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     if (donorKey != key) {
         const int fallbackResult = g_vehicleResourceQueue2KeyLookup(
             self, donorKey, resourceType, outContext, allowInactive, mask, resourceIndex);
-        if (vehicleDefinition) {
-            const uint32_t hit =
-                g_vehicleResourceQueue2KeyLookupHits.load(std::memory_order_relaxed);
-            if (hit <= 64) {
-                LOGF("[addon][resource-key] hit=%u vehicle=%u key=%08X type=%08X lookup=donor donorKey=%08X result=%d",
-                     hit, vehicleDefinition->vehicleId, key, resourceType, donorKey,
-                     fallbackResult);
-            }
+        if (vehicleDefinition && addonLookupHit <= 64) {
+            LOGF("[addon][resource-key] hit=%u vehicle=%u key=%08X type=%08X lookup=donor donorKey=%08X result=%d",
+                 addonLookupHit, vehicleDefinition->vehicleId, key, resourceType, donorKey,
+                 fallbackResult);
         }
         return fallbackResult;
     }
