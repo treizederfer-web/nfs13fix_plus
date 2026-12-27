@@ -7933,6 +7933,19 @@ std::atomic<uint32_t> g_addonTrackedVehicleHandlingChildKeyLookupHits{0};
 using LocalisedTextRelocateFn = uint32_t* (__stdcall*)(int* base, uint32_t* object);
 LocalisedTextRelocateFn g_localisedTextRelocate = nullptr;
 std::atomic<uint32_t> g_localisedTextRelocateHits{0};
+
+// Native EasyDrive text lookup (IDA vtable slot +4). Its result is a pointer
+// to a record whose first field points at a UTF-16 string.
+using LocalisedTextLookupFn = uint32_t* (__thiscall*)(void* self, uint32_t stringId);
+LocalisedTextLookupFn g_localisedTextLookup = nullptr;
+std::mutex g_localisedTextLookupHookMutex;
+std::atomic<uintptr_t> g_localisedTextLookupTarget{0};
+std::atomic<uint32_t> g_localisedTextLookupHits{0};
+std::atomic<uint32_t> g_localisedTextLookupHookAttempts{0};
+
+using EasyDriveTextCompareFn = int (__cdecl*)(int left, int right);
+EasyDriveTextCompareFn g_easyDriveManufacturerNameCompare = nullptr;
+EasyDriveTextCompareFn g_easyDriveModelNameCompare = nullptr;
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 // Set while resolving the tracked ADDON's HandlingBehaviour or PhysicalDefinition.
 // Nested queue-2 key lookups can be attributed to their owning parent record.
@@ -13391,6 +13404,152 @@ void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
     }
 }
 
+bool IsExecutableAddress(uintptr_t address)
+{
+    MEMORY_BASIC_INFORMATION info{};
+    if (!address || !VirtualQuery(reinterpret_cast<const void*>(address),
+                                  &info, sizeof(info)))
+        return false;
+    if (info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+        return false;
+    const DWORD protection = info.Protect & 0xFFu;
+    return protection == PAGE_EXECUTE ||
+           protection == PAGE_EXECUTE_READ ||
+           protection == PAGE_EXECUTE_READWRITE ||
+           protection == PAGE_EXECUTE_WRITECOPY;
+}
+
+bool InstallLocalisedTextLookupFromPublishedResolver()
+{
+    if (g_localisedTextLookup)
+        return true;
+
+    std::lock_guard<std::mutex> lock(g_localisedTextLookupHookMutex);
+    if (g_localisedTextLookup)
+        return true;
+
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase || imageBase > std::numeric_limits<uintptr_t>::max() - 0x00D7F0F4u)
+        return false;
+
+    // IDA VA 0x0117F0F4 (image RVA 0x00D7F0F4), published by sub_80E6F0.
+    const uintptr_t resolverGlobal = imageBase + 0x00D7F0F4u;
+    uint32_t resolverObject32 = 0;
+    uint32_t vtable32 = 0;
+    uint32_t method32 = 0;
+    if (!ReadU32(resolverGlobal, resolverObject32) || !resolverObject32)
+        return false;
+    const uintptr_t resolverObject = static_cast<uintptr_t>(resolverObject32);
+    if (!ReadU32(resolverObject, vtable32) || !vtable32)
+        return false;
+    const uintptr_t vtable = static_cast<uintptr_t>(vtable32);
+    if (!ReadU32(vtable + sizeof(uint32_t), method32) || !method32)
+        return false;
+
+    const uintptr_t method = static_cast<uintptr_t>(method32);
+    if (!IsExecutableAddress(method)) {
+        const uint32_t attempts =
+            g_localisedTextLookupHookAttempts.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (attempts <= 8) {
+            LOGF("[addon][localised-text-lookup] resolver published but slot+4 is not executable object=%08X vtable=%08X method=%08X",
+                 resolverObject32, vtable32, method32);
+        }
+        return false;
+    }
+
+    lm_address_t trampoline = 0;
+    if (!LM_HookCode(static_cast<lm_address_t>(method),
+                     reinterpret_cast<lm_address_t>(&HookedLocalisedTextLookup),
+                     &trampoline)) {
+        LOGF("[addon][localised-text-lookup] hook install failed object=%08X vtable=%08X method=%08X",
+             resolverObject32, vtable32, method32);
+        return false;
+    }
+
+    g_localisedTextLookup =
+        reinterpret_cast<LocalisedTextLookupFn>(static_cast<uintptr_t>(trampoline));
+    g_localisedTextLookupTarget.store(method, std::memory_order_release);
+    LOGF("[addon][localised-text-lookup] native resolver hooked object=%08X vtable=%08X method=%08X trampoline=%08X",
+         resolverObject32, vtable32, method32, static_cast<uint32_t>(trampoline));
+    return true;
+}
+
+uint32_t* __fastcall HookedLocalisedTextLookup(
+    void* self, void* edx, uint32_t stringId)
+{
+    const addon_config::LocalizedTextLookupEntry* replacement =
+        addon_config::FindLocalizedTextLookupEntry(stringId);
+    if (replacement && replacement->text) {
+        const uint32_t hit =
+            g_localisedTextLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (hit <= 32) {
+            LOGF("[addon][localised-text-lookup] hit=%u id=%u text=%ls result=%08X",
+                 hit, stringId, replacement->text,
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(replacement)));
+        }
+        return reinterpret_cast<uint32_t*>(
+            const_cast<addon_config::LocalizedTextLookupEntry*>(replacement));
+    }
+
+    return g_localisedTextLookup
+        ? g_localisedTextLookup(self, stringId)
+        : nullptr;
+}
+
+int __cdecl HookedEasyDriveManufacturerNameCompare(int left, int right)
+{
+    InstallLocalisedTextLookupFromPublishedResolver();
+    return g_easyDriveManufacturerNameCompare
+        ? g_easyDriveManufacturerNameCompare(left, right) : 0;
+}
+
+int __cdecl HookedEasyDriveModelNameCompare(int left, int right)
+{
+    InstallLocalisedTextLookupFromPublishedResolver();
+    return g_easyDriveModelNameCompare
+        ? g_easyDriveModelNameCompare(left, right) : 0;
+}
+
+void InstallEasyDriveTextResolverComparatorHooks(const lm_module_t& module)
+{
+    const auto install = [&module](uintptr_t rva, const char* signature,
+                                   lm_address_t hook, void** destination,
+                                   const char* label) {
+        const lm_address_t target = static_cast<lm_address_t>(module.base + rva);
+        if (LM_SigScan(signature, target, 64) != target) {
+            LOGF("[addon][localised-text-lookup] %s comparator signature mismatch at %p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+            return;
+        }
+
+        lm_address_t trampoline = 0;
+        if (LM_HookCode(target, hook, &trampoline)) {
+            *destination =
+                reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline));
+            LOGF("[addon][localised-text-lookup] %s comparator hook installed target=%p trampoline=%p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+        } else {
+            LOGF("[addon][localised-text-lookup] %s comparator hook failed at %p",
+                 label, reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        }
+    };
+
+    // IDA VA 0x00801630 / 0x00801680: EasyDrive sort comparators that
+    // resolve model/manufacturer StringIds through resolver vtable slot +4.
+    install(0x00401630u,
+            "8B 0D F4 F0 17 01 8B 54 24 04 8B 01 8B 52 14 8B 40 04 56 52 FF D0",
+            reinterpret_cast<lm_address_t>(&HookedEasyDriveManufacturerNameCompare),
+            reinterpret_cast<void**>(&g_easyDriveManufacturerNameCompare),
+            "manufacturer-name");
+    install(0x00401680u,
+            "8B 0D F4 F0 17 01 8B 54 24 04 8B 01 8B 52 2C 8B 40 04 56 52 FF D0",
+            reinterpret_cast<lm_address_t>(&HookedEasyDriveModelNameCompare),
+            reinterpret_cast<void**>(&g_easyDriveModelNameCompare),
+            "model-name");
+}
+
 uint32_t* __stdcall HookedLocalisedTextRelocate(int* base, uint32_t* object)
 {
     if (!g_localisedTextRelocate)
@@ -13585,6 +13744,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     // Install before the main VehicleList hooks: language resources may be
     // materialized before the first EasyDrive/vehicle-list build.
     InstallLocalisedTextRelocateTraceHook(module);
+    InstallEasyDriveTextResolverComparatorHooks(module);
 
     if (!enableDiagnostics) {
         const lm_address_t coreVehicleFilterContainsTarget =
