@@ -122,6 +122,33 @@ bool IsAddonVehicleId(uint32_t vehicleId)
     return FindAddonDefinition(vehicleId) != nullptr;
 }
 
+bool IsAddonResourcePath(const char* path)
+{
+    if (!path || !*path)
+        return false;
+    for (const AddonDefinition& definition : g_addonDefinitions) {
+        char vehicleId[16]{};
+        std::snprintf(vehicleId, sizeof(vehicleId), "%u", definition.vehicleId);
+        const size_t idLength = std::strlen(vehicleId);
+        const char* match = path;
+        while ((match = std::strstr(match, vehicleId)) != nullptr) {
+            const bool leftBoundary = match == path ||
+                !((match[-1] >= '0' && match[-1] <= '9') ||
+                  (match[-1] >= 'A' && match[-1] <= 'Z') ||
+                  (match[-1] >= 'a' && match[-1] <= 'z'));
+            const char after = match[idLength];
+            const bool rightBoundary = after == '\0' ||
+                !((after >= '0' && after <= '9') ||
+                  (after >= 'A' && after <= 'Z') ||
+                  (after >= 'a' && after <= 'z'));
+            if (leftBoundary && rightBoundary)
+                return true;
+            ++match;
+        }
+    }
+    return false;
+}
+
 bool ValidateVehicleListStats(const AddonDefinition& definition)
 {
     const uint32_t mask = definition.vehicleListStatsMask;
@@ -7888,8 +7915,8 @@ using VehicleResourceRecordResolveFn =
 VehicleResourceRecordResolveFn g_vehicleResourceRecordResolve = nullptr;
 std::atomic<uint32_t> g_vehicleResourceRecordResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
-// Retain the exact record inserted for TEST CAR 2's HandlingBehaviour key so
-// component materialization can be traced even after the generic sample limit.
+// Retain the last configured ADDON's HandlingBehaviour record so component
+// materialization can be traced even after the generic sample limit.
 std::atomic<uintptr_t> g_addonTrackedVehicleHandlingRecord{0};
 std::atomic<uint32_t> g_addonTrackedVehicleHandlingResolveHits{0};
 std::atomic<uint32_t> g_addonTrackedVehicleRuntimeResolveProbeHits{0};
@@ -7898,8 +7925,8 @@ std::atomic<uint32_t> g_addonTrackedVehiclePhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 std::atomic<uint32_t> g_addonTrackedVehicleHandlingChildKeyLookupHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
-// Set only while resolving TEST CAR 2's HandlingBehaviour or PhysicalDefinition.
-// Nested queue-2 key lookups can then be attributed to their owning parent record.
+// Set while resolving the tracked ADDON's HandlingBehaviour or PhysicalDefinition.
+// Nested queue-2 key lookups can be attributed to their owning parent record.
 __declspec(thread) uintptr_t g_addonTrackedVehicleResolvingParentRecord = 0;
 
 using VehicleResourceEventPumpFn = int (__fastcall*)(void* self, void* edx);
@@ -9387,7 +9414,7 @@ VehicleResourceQueueSnapshot ReadVehicleResourceQueue3(uintptr_t manager)
         for (size_t i = 0; i < wordCount; ++i)
             ReadU32(static_cast<uintptr_t>(payload) + i * 4, words[i]);
 
-        // This is the type-10, 56-byte command observed for VEH_2000000001_HI.
+        // This identifies the type-10, 56-byte ADDON vehicle-resource command.
         if (payloadSize == 56 && words[0] == 10 && words[2] == 4 &&
             words[4] == 0x6B3D8137 && words[5] == 0x80000000) {
             snapshot.targetCommandFound = true;
@@ -10335,11 +10362,9 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
                  handlingHit, handlingDefinition->vehicleId, key, resourceType, originalResult);
         }
 
-        // Temporary one-shot runtime probe for U9X: the key lookup above only
-        // proves that a record exists. Read the record's four component buffers
-        // and compare the serialized HandlingBehaviour fields that V4 rewrote.
-        // This is restricted to the first four lookups of vehicle 2000000002;
-        // it adds no hook and does no per-frame work.
+        // Temporary one-shot runtime probe: the key lookup above only proves
+        // that a record exists. Read its component buffers and serialized
+        // HandlingBehaviour values. This adds no hook or per-frame work.
         if (handlingDefinition->vehicleId == LastAddonVehicleId() &&
             handlingHit <= 4 && originalResult > 0) {
             const uintptr_t record =
@@ -11231,7 +11256,7 @@ int __fastcall HookedVehicleResourceLookup(
 
     // Keep the lightweight probe focused on the ADDON's resource key; the
     // normal path still calls the original lookup without snapshot overhead.
-    if (!pathReadable || std::strstr(path, "2000000001") == nullptr)
+    if (!pathReadable || !IsAddonResourcePath(path))
         return g_vehicleResourceLookup(self, mode, outValue);
 
     uint32_t outBefore = 0;
@@ -13294,8 +13319,8 @@ void InstallVehicleContextTraceHooks(const lm_module_t& module)
 
 void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
 {
-    // This traces the resource-key lookup for "2000000001_VEHICLESOUND",
-    // then the ADDON HI/LO bundle state machine and its component resolver.
+    // This traces configured ADDON resource-key lookups, then the HI/LO
+    // bundle state machine and its component resolver.
     // The wrappers are path-filtered / thread-local, so unrelated resources
     // retain the original fast path in lightweight mode.
     const auto install = [&module](uintptr_t rva, const char* signature,
