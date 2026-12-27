@@ -8073,6 +8073,7 @@ std::atomic<uint32_t> g_vehicleResourceRecordResolveSuccesses{0};
 // component materialization can be traced even after the generic sample limit.
 std::atomic<uintptr_t> g_addonTestCar2HandlingRecord{0};
 std::atomic<uint32_t> g_addonTestCar2HandlingResolveHits{0};
+std::atomic<uint32_t> g_addonTestCar2RuntimeResolveProbeHits{0};
 std::atomic<uintptr_t> g_addonTestCar2PhysicalRecord{0};
 std::atomic<uint32_t> g_addonTestCar2PhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
@@ -10500,6 +10501,12 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     if (handlingDefinition) {
         const uint32_t handlingHit =
             g_vehicleHandlingResourceLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (handlingDefinition->vehicleId == kAddonTestSecondVehicleId &&
+            originalResult > 0) {
+            g_addonTestCar2HandlingRecord.store(
+                static_cast<uintptr_t>(static_cast<uint32_t>(originalResult)),
+                std::memory_order_release);
+        }
         if (handlingHit <= 64) {
             LOGF("[addon][handling-key] hit=%u vehicle=%u key=%08X type=%08X lookup=addon result=%d",
                  handlingHit, handlingDefinition->vehicleId, key, resourceType, originalResult);
@@ -10577,7 +10584,7 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
                                             static_cast<uintptr_t>(outputData) + kU9XProbeOffsets[i]),
                                         sizeof(float));
                         }
-                        LOGF("[addon][handling-runtime-values] hit=%u component=%u bytes=%u aero=%g mirror={%g,%g,%g} torque={%g,%g,%g} tangentDy={%g,%g,%g,%g,%g,%g} finalDrive={%g,%g}",
+                        LOGF("[addon][handling-lookup-values] hit=%u component=%u bytes=%u aero=%g mirror={%g,%g,%g} torque={%g,%g,%g} tangentDy={%g,%g,%g,%g,%g,%g} finalDrive={%g,%g}",
                              handlingHit, component, componentSize,
                              values[0], values[1], values[2], values[3],
                              values[4], values[7], values[10],
@@ -11892,6 +11899,47 @@ int __fastcall HookedVehicleResourcePrepare(
     return result;
 }
 
+void LogAddonTestCar2HandlingResolvedValues(uint32_t sample, uintptr_t record,
+                                                     char resolveResult)
+{
+    static constexpr uint32_t kProbeOffsets[] = {
+        0x0A4, 0x358, 0x35C, 0x360,
+        0x448, 0x460, 0x478, 0x490,
+        0x4A8, 0x4C0, 0x4D8, 0x4F0,
+        0x508, 0x548, 0x664
+    };
+    static constexpr uint32_t kProbeBytes = 0x668;
+
+    uint32_t componentSize = 0;
+    uint32_t outputData = 0;
+    const bool recordReadable = record && ReadableRange(record, 0x48);
+    const bool fieldsReadable = recordReadable &&
+        ReadU32(record + 0x08, componentSize) &&
+        ReadU32(record + 0x28, outputData);
+    const bool valuesReadable = fieldsReadable && outputData &&
+        componentSize >= kProbeBytes &&
+        ReadableRange(static_cast<uintptr_t>(outputData), kProbeBytes);
+
+    float values[sizeof(kProbeOffsets) / sizeof(kProbeOffsets[0])]{};
+    if (valuesReadable) {
+        for (size_t i = 0; i < sizeof(kProbeOffsets) / sizeof(kProbeOffsets[0]); ++i) {
+            std::memcpy(&values[i],
+                        reinterpret_cast<const void*>(
+                            static_cast<uintptr_t>(outputData) + kProbeOffsets[i]),
+                        sizeof(float));
+        }
+    }
+
+    LOGF("[addon][handling-resolved-values] sample=%u result=%u record=%08X recordRead=%u component0={size:%u,output:%08X,read:%u} aero=%g mirror={%g,%g,%g} torque={%g,%g,%g} tangentDy={%g,%g,%g,%g,%g,%g} finalDrive={%g,%g}",
+         sample, static_cast<unsigned>(static_cast<uint8_t>(resolveResult)),
+         static_cast<uint32_t>(record), static_cast<unsigned>(recordReadable),
+         componentSize, outputData, static_cast<unsigned>(valuesReadable),
+         values[0], values[1], values[2], values[3],
+         values[4], values[7], values[10],
+         values[5], values[6], values[8], values[9], values[11], values[12],
+         values[13], values[14]);
+}
+
 char __fastcall HookedVehicleResourceRecordResolve(
     void* self, void* edx, int resourceRecord, int* component,
     int arg4, void* fallbackManager, int arg6, int arg7, int arg8)
@@ -11899,9 +11947,32 @@ char __fastcall HookedVehicleResourceRecordResolve(
     if (!g_vehicleResourceRecordResolve)
         return 0;
 
+    const uintptr_t record =
+        static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
+    const uintptr_t trackedHandlingRecord =
+        g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
+    const bool isTrackedHandlingRecord =
+        trackedHandlingRecord != 0 && record == trackedHandlingRecord;
+
     if (!g_traceAddonResourceRecordResolve) {
-        return g_vehicleResourceRecordResolve(
+        if (!isTrackedHandlingRecord) {
+            return g_vehicleResourceRecordResolve(
+                self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+        }
+
+        // Target only the retained U9X HandlingBehaviour record. This branch is
+        // reached after the native resolver returns, so the sampled output buffer
+        // is the materialized component rather than the pre-resolution lookup view.
+        const char result = g_vehicleResourceRecordResolve(
             self, resourceRecord, component, arg4, fallbackManager, arg6, arg7, arg8);
+        if (result) {
+            const uint32_t sample =
+                g_addonTestCar2RuntimeResolveProbeHits.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+            if (sample == 1 || sample == 4 || sample == 16 || sample == 64)
+                LogAddonTestCar2HandlingResolvedValues(sample, record, result);
+        }
+        return result;
     }
 
     if (g_enableLoadPerformanceTrace.load(std::memory_order_relaxed)) {
@@ -11913,7 +11984,6 @@ char __fastcall HookedVehicleResourceRecordResolve(
         return result;
     }
 
-    const uintptr_t record = static_cast<uintptr_t>(static_cast<uint32_t>(resourceRecord));
     const uintptr_t addonTestCar2HandlingRecord =
         g_addonTestCar2HandlingRecord.load(std::memory_order_acquire);
     const bool isAddonTestCar2HandlingRecord =
@@ -13413,6 +13483,34 @@ void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
     }
 }
 
+void InstallVehicleResourceHandlingValueProbeHook(const lm_module_t& module)
+{
+    if (g_vehicleResourceRecordResolve)
+        return;
+
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleResourceRecordResolveRva);
+    if (LM_SigScan(kVehicleResourceRecordResolveSignature, target, 64) != target) {
+        LOGF("[addon] U9X post-resolve probe signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleResourceRecordResolve),
+                    &trampoline)) {
+        g_vehicleResourceRecordResolve =
+            reinterpret_cast<VehicleResourceRecordResolveFn>(trampoline);
+        LOGF("[addon] U9X post-resolve HandlingBehaviour probe installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] U9X post-resolve probe installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
 void InstallVehicleResourcePairLifecycleTraceHooks(const lm_module_t& module)
 {
     if (g_vehicleResourceRequest)
@@ -14353,6 +14451,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
         if (enableDescriptorLookupTrace || enableLoadPerformanceTrace)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
+        InstallVehicleResourceHandlingValueProbeHook(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
         InstallVehicleContextBatchGuardHook(module);
