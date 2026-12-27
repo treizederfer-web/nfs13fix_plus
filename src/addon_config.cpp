@@ -562,15 +562,17 @@ bool LoadFromMods() {
         std::string json;
         AddonDefinition definition;
         std::string error;
+        bool definitionValid = true;
         if (!ReadUtf8File(jsonPath, json)) {
             error = "could not read addon.json (missing, empty, or larger than 1 MiB)";
-            valid = false;
+            definitionValid = false;
         } else if (!ParseDefinition(json, folder, definition, error)) {
-            valid = false;
+            definitionValid = false;
         }
-        if (!valid) {
+        if (!definitionValid) {
             LOGF("[addon][json] invalid %ls\\addon.json: %s",
                  folderName.c_str(), error.c_str());
+            valid = false;
             continue;
         }
         DefinitionsStorage().push_back(std::move(definition));
