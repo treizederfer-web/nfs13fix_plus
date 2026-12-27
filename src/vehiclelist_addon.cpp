@@ -7937,7 +7937,7 @@ std::atomic<uint32_t> g_localisedTextRelocateHits{0};
 // Native EasyDrive text lookup (IDA vtable slot +4). Its result is a pointer
 // to a record whose first field points at a UTF-16 string.
 using LocalisedTextLookupFn = uint32_t* (__thiscall*)(void* self, uint32_t stringId);
-LocalisedTextLookupFn g_localisedTextLookup = nullptr;
+std::atomic<LocalisedTextLookupFn> g_localisedTextLookup{nullptr};
 std::mutex g_localisedTextLookupHookMutex;
 std::atomic<uintptr_t> g_localisedTextLookupTarget{0};
 std::atomic<uint32_t> g_localisedTextLookupHits{0};
@@ -13424,11 +13424,11 @@ bool IsExecutableAddress(uintptr_t address)
 
 bool InstallLocalisedTextLookupFromPublishedResolver()
 {
-    if (g_localisedTextLookup)
+    if (g_localisedTextLookup.load(std::memory_order_acquire))
         return true;
 
     std::lock_guard<std::mutex> lock(g_localisedTextLookupHookMutex);
-    if (g_localisedTextLookup)
+    if (g_localisedTextLookup.load(std::memory_order_relaxed))
         return true;
 
     const uintptr_t imageBase =
@@ -13470,8 +13470,9 @@ bool InstallLocalisedTextLookupFromPublishedResolver()
         return false;
     }
 
-    g_localisedTextLookup =
-        reinterpret_cast<LocalisedTextLookupFn>(static_cast<uintptr_t>(trampoline));
+    g_localisedTextLookup.store(
+        reinterpret_cast<LocalisedTextLookupFn>(static_cast<uintptr_t>(trampoline)),
+        std::memory_order_release);
     g_localisedTextLookupTarget.store(method, std::memory_order_release);
     LOGF("[addon][localised-text-lookup] native resolver hooked object=%08X vtable=%08X method=%08X trampoline=%08X",
          resolverObject32, vtable32, method32, static_cast<uint32_t>(trampoline));
@@ -13495,9 +13496,16 @@ uint32_t* __fastcall HookedLocalisedTextLookup(
             const_cast<addon_config::LocalizedTextLookupEntry*>(replacement));
     }
 
-    return g_localisedTextLookup
-        ? g_localisedTextLookup(self, stringId)
-        : nullptr;
+    LocalisedTextLookupFn original =
+        g_localisedTextLookup.load(std::memory_order_acquire);
+    if (!original) {
+        // The resolver function is detoured immediately before the installer
+        // publishes its trampoline. Serialize this rare first-call window so
+        // another thread cannot fall through to a null original function.
+        std::lock_guard<std::mutex> lock(g_localisedTextLookupHookMutex);
+        original = g_localisedTextLookup.load(std::memory_order_acquire);
+    }
+    return original ? original(self, stringId) : nullptr;
 }
 
 int __cdecl HookedEasyDriveManufacturerNameCompare(int left, int right)
