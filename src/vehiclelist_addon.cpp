@@ -47,7 +47,6 @@ constexpr uint32_t kDonorVehicleId = 435169;
 constexpr uint32_t kAddonTestVehicleId = 2000000001; // positive signed ID; append only if > final vanilla ID
 constexpr bool kEnableCarSwapDetailedTracing = false; // keep expensive per-tick diagnostics off by default
 constexpr bool kEnableCarSwapJackspotDiagnostics = false; // narrow Jack Spot path trace; no candidate-per-tick hook
-constexpr bool kEnableCarSwapAddonChildHooks = true; // bounded event/phase traces only; avoid per-candidate tracing
 constexpr uint32_t kAddonTestSecondVehicleId = 2000000002;
 constexpr uint32_t kAddonSecondVehicleNameStringId = 2366059;
 constexpr uint32_t kAddonSecondVehicleDescriptionStringId = 2366060;
