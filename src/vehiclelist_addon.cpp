@@ -80,6 +80,15 @@ const AddonDefinition* FindAddonDefinition(uint32_t vehicleId)
     return nullptr;
 }
 
+int32_t FindAddonDefinitionIndex(uint32_t vehicleId)
+{
+    for (uint32_t i = 0; i < kAddonDefinitionCount; ++i) {
+        if (kAddonDefinitions[i].vehicleId == vehicleId)
+            return static_cast<int32_t>(i);
+    }
+    return -1;
+}
+
 bool IsAddonVehicleId(uint32_t vehicleId)
 {
     return FindAddonDefinition(vehicleId) != nullptr;
@@ -2553,10 +2562,8 @@ uint8_t* __fastcall HookedManufacturerGroupInsert(
     const bool catalogVehicleSite =
         caller == imageBase + kManufacturerCatalogVehicleInsertReturnRva;
     const bool addonRelated =
-        parentKey == kAddonTestManufacturerId ||
-        childKey == kAddonTestManufacturerId ||
-        parentKey == kAddonTestVehicleId ||
-        childKey == kAddonTestVehicleId;
+        IsAddonManufacturerId(parentKey) || IsAddonManufacturerId(childKey) ||
+        IsAddonVehicleId(parentKey) || IsAddonVehicleId(childKey);
     const bool rootInitialization =
         catalogRootSite && parentKey == 0;
 
@@ -2725,7 +2732,7 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                          childNode) ||
                 !childNode ||
                 !ReadU32(static_cast<uintptr_t>(childNode), childKey) ||
-                childKey != kAddonTestManufacturerId)
+                !IsAddonManufacturerId(childKey))
                 continue;
 
             uint16_t makerChildCount = 0;
@@ -2745,7 +2752,7 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                             vehicleNode) &&
                     vehicleNode &&
                     ReadU32(static_cast<uintptr_t>(vehicleNode), vehicleKey) &&
-                    vehicleKey == kAddonTestVehicleId) {
+                    IsAddonVehicleId(vehicleKey)) {
                     addonBranchPresent = true;
                     break;
                 }
@@ -2834,7 +2841,7 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                              static_cast<uintptr_t>(i) * sizeof(uint32_t),
                          childNode) ||
                 !childNode || !ReadU32(static_cast<uintptr_t>(childNode), childKey) ||
-                childKey != kAddonTestManufacturerId)
+                !IsAddonManufacturerId(childKey))
                 continue;
 
             uint16_t makerChildCount = 0;
@@ -2854,7 +2861,7 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
                             vehicleNode) &&
                     vehicleNode &&
                     ReadU32(static_cast<uintptr_t>(vehicleNode), vehicleKey) &&
-                    vehicleKey == kAddonTestVehicleId) {
+                    IsAddonVehicleId(vehicleKey)) {
                     addonBranchPresent = true;
                     break;
                 }
@@ -4029,9 +4036,9 @@ uint8_t __fastcall HookedVehicleAvailabilityPredicate(
 // IDs of interest for the Solo candidate path: the custom vehicle and its maker.
 bool IsAddonSoloLookupId(uint32_t lookupId)
 {
-    return lookupId == kAddonTestVehicleId ||
-           lookupId == kAddonTestManufacturerId ||
-           lookupId == 435169; // donor Nissan R35 GT-R Egoist
+    return IsAddonVehicleId(lookupId) ||
+           IsAddonManufacturerId(lookupId) ||
+           lookupId == kDonorVehicleId;
 }
 
 // Passive trace of sub_301710. Its +0x214/+0x21C fields hold the sorted vehicle marker list.
@@ -4127,18 +4134,16 @@ uint32_t __fastcall HookedSoloManufacturerConfigLookup(void* self,
     if (!g_soloManufacturerConfigLookup)
         return 0;
 
-    const uintptr_t caller =
-        reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t originalResult =
         g_soloManufacturerConfigLookup(self, vehicleId, configIndex);
     uint32_t result = originalResult;
     uint32_t donorFallback = 0;
-    if (vehicleId == kAddonTestVehicleId && configIndex == 0 &&
-        originalResult == 0 &&
+    const AddonDefinition* definition = FindAddonDefinition(vehicleId);
+    if (definition && configIndex == 0 && originalResult == 0 &&
         g_enableAddonNOnlineFallback.load(std::memory_order_relaxed)) {
-        // The original lookup may clobber ECX; pass the saved object explicitly again.
         donorFallback =
-            g_soloManufacturerConfigLookup(self, kDonorVehicleId, 0);
+            g_soloManufacturerConfigLookup(self, definition->donorVehicleId, 0);
         if (donorFallback)
             result = donorFallback;
     }
@@ -5602,9 +5607,12 @@ bool AppendEasyDriveAddonVehicle(void* self, uintptr_t vehicleList,
 
 
 bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
-                                     uint32_t hit)
+                                     uint32_t hit, uint32_t vehicleId)
 {
     if (!self || !imageBase)
+        return false;
+    const AddonDefinition* definition = FindAddonDefinition(vehicleId);
+    if (!definition)
         return false;
 
     static std::mutex childMutex;
@@ -5634,7 +5642,7 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
         uint32_t manufacturerId = 0;
         if (!ReadU32(row + 0x10, manufacturerId))
             return false;
-        if (manufacturerId == kAddonTestManufacturerId) {
+        if (manufacturerId == definition->manufacturerId) {
             manufacturerRow = row;
             break;
         }
@@ -5665,7 +5673,7 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
         uint32_t vehicleId = 0;
         if (!ReadU32(row + 0x28, vehicleId))
             return false;
-        if (vehicleId == kAddonTestVehicleId) {
+        if (vehicleId == vehicleId) {
             modelRow = row;
             break;
         }
@@ -5698,7 +5706,7 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
         uint32_t selectionKey = 0;
         if (!ReadU32(child + 0x00, selectionKey))
             return false;
-        if (selectionKey == kAddonTestVehicleId) {
+        if (selectionKey == vehicleId) {
             const bool spatialWritten =
                 WriteU32Checked(child + 0x04, 0xFFFFFFFFu);
             const bool labelWritten =
@@ -5754,7 +5762,7 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
     const uintptr_t childRow =
         newChildArray + static_cast<uintptr_t>(childCount) * 12u;
     const uint32_t childWords[3] = {
-        kAddonTestVehicleId,
+        vehicleId,
         0xFFFFFFFFu,
         kAddonSwapCarStringId
     };
@@ -5777,7 +5785,7 @@ bool AppendEasyDriveAddonNoSpotChild(void* self, uintptr_t imageBase,
         LOGF("[addon][easy-drive-no-spot-child] result=ADDED hit=%u model=%08X child=%08X count=%u->%u capacity=%u->%u selection=%u spatial=-1 label=%u",
              hit, static_cast<uint32_t>(modelRow),
              static_cast<uint32_t>(childRow), childCount, newChildCount,
-             childCapacity, newCapacity, kAddonTestVehicleId,
+             childCapacity, newCapacity, vehicleId,
              kAddonSwapCarStringId);
     }
     return true;
@@ -5798,8 +5806,6 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
     if (!imageBase)
         return result;
 
-    // sub_83C220 returns the global VehicleList object (VehicleManager + 0x754).
-    // Do not derive it from self+0xDC: that is EasyDrive's separate context manager.
     using VehicleListAccessorFn = uintptr_t (__cdecl*)();
     using VehicleEntryFindFn = void* (__thiscall*)(void*, uint32_t);
     using VehicleResourcePairResolveFn =
@@ -5813,16 +5819,12 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
         imageBase + 0x00243B40); // sub_643B40
 
     const uintptr_t vehicleList = getVehicleList();
-    void* addonEntry = vehicleList
-        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList),
-                           kAddonTestVehicleId)
-        : nullptr;
+    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
+    void* addonEntry = nullptr;
     void* donorEntry = vehicleList
-        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList),
-                           kDonorVehicleId)
+        ? findVehicleEntry(reinterpret_cast<void*>(vehicleList), kDonorVehicleId)
         : nullptr;
 
-    const uintptr_t maxAddress = std::numeric_limits<uintptr_t>::max();
     uint32_t addonId = 0;
     uint32_t addonManufacturer = 0;
     uint32_t addonDescriptionString = 0;
@@ -5830,23 +5832,6 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
     uint32_t addonLookupKey = 0;
     uint32_t addonFlags = 0;
     uint32_t donorLookupKey = 0;
-    if (addonEntry) {
-        const uintptr_t entry = reinterpret_cast<uintptr_t>(addonEntry);
-        if (entry <= maxAddress - 0x68) {
-            ReadU32(entry + 0x00, addonId);
-            ReadU32(entry + 0x0C, addonDescriptionString);
-            ReadU32(entry + 0x10, addonModelString);
-            ReadU32(entry + 0x14, addonManufacturer);
-            ReadU32(entry + 0x2C, addonLookupKey);
-            ReadU32(entry + 0x64, addonFlags);
-        }
-    }
-    if (donorEntry) {
-        const uintptr_t entry = reinterpret_cast<uintptr_t>(donorEntry);
-        if (entry <= maxAddress - 0x30)
-            ReadU32(entry + 0x2C, donorLookupKey);
-    }
-
     uint32_t manager32 = 0;
     ReadU32(reinterpret_cast<uintptr_t>(self) + 0xDC, manager32);
     uintptr_t resourceContext = 0;
@@ -5859,31 +5844,62 @@ int __fastcall HookedEasyDriveSoloPopulate(void* self, void* edx)
         resourceContext = static_cast<uintptr_t>(manager32) + 0x2AB00;
         ReadU32(resourceContext + 0x6C, resourceDescriptor);
         ReadU32(resourceContext + 0x70, resourceOffset);
-        if (ReadableRange(resourceContext, 0x74) && addonEntry && addonLookupKey)
-            resolveResourcePair(reinterpret_cast<void*>(resourceContext),
-                                addonPair, addonLookupKey);
-        if (ReadableRange(resourceContext, 0x74) && donorEntry && donorLookupKey)
-            resolveResourcePair(reinterpret_cast<void*>(resourceContext),
-                                donorPair, donorLookupKey);
+        if (ReadableRange(resourceContext, 0x74) && donorEntry) {
+            uint32_t donorKey = 0;
+            if (ReadU32(reinterpret_cast<uintptr_t>(donorEntry) + 0x2C, donorKey) &&
+                donorKey)
+                resolveResourcePair(reinterpret_cast<void*>(resourceContext),
+                                    donorPair, donorKey);
+        }
     }
 
     bool easyDriveEntryReady = false;
     bool easyDriveEntryAdded = false;
-    if (g_addonTestRowReady.load(std::memory_order_acquire) &&
-        addonEntry && addonPair[0]) {
-        easyDriveEntryReady = AppendEasyDriveAddonVehicle(
-            self, vehicleList, imageBase,
-            reinterpret_cast<uintptr_t>(addonEntry), addonPair,
-            hit, easyDriveEntryAdded);
-        if (hit <= 64) {
-            LOGF("[addon][easy-drive-inject] hit=%u ready=%u added=%u addonId=%u maker=%08X",
-                 hit, easyDriveEntryReady ? 1u : 0u,
-                 easyDriveEntryAdded ? 1u : 0u,
-                 addonId, addonManufacturer);
+    const bool addonRowsReady =
+        g_addonTestRowReady.load(std::memory_order_acquire);
+    if (addonRowsReady && vehicleList && ReadableRange(resourceContext, 0x74)) {
+        for (uint32_t addonIndex = 0; addonIndex < kAddonDefinitionCount; ++addonIndex) {
+            const AddonDefinition& definition = kAddonDefinitions[addonIndex];
+            void* entry = findVehicleEntry(
+                reinterpret_cast<void*>(vehicleList), definition.vehicleId);
+            if (!entry || !ReadableRange(reinterpret_cast<uintptr_t>(entry), 0x68))
+                continue;
+
+            uint32_t resourceKey = 0;
+            uint32_t pair[2]{};
+            if (!ReadU32(reinterpret_cast<uintptr_t>(entry) + 0x2C, resourceKey) ||
+                !resourceKey)
+                continue;
+            resolveResourcePair(reinterpret_cast<void*>(resourceContext), pair, resourceKey);
+            if (!pair[0])
+                continue;
+
+            bool entryAdded = false;
+            const bool entryReady = AppendEasyDriveAddonVehicle(
+                self, vehicleList, imageBase,
+                reinterpret_cast<uintptr_t>(entry), pair, hit, entryAdded);
+            if (entryReady)
+                AppendEasyDriveAddonNoSpotChild(
+                    self, imageBase, hit, definition.vehicleId);
+
+            if (addonIndex == 0) {
+                addonEntry = entry;
+                addonPair[0] = pair[0];
+                addonPair[1] = pair[1];
+                addonId = definition.vehicleId;
+                addonManufacturer = definition.manufacturerId;
+                ReadU32(reinterpret_cast<uintptr_t>(entry) + 0x0C,
+                        addonDescriptionString);
+                ReadU32(reinterpret_cast<uintptr_t>(entry) + 0x10,
+                        addonModelString);
+                addonLookupKey = resourceKey;
+                ReadU32(reinterpret_cast<uintptr_t>(entry) + 0x64, addonFlags);
+                easyDriveEntryReady = entryReady;
+                easyDriveEntryAdded = entryAdded;
+            }
         }
-        if (easyDriveEntryReady)
-            AppendEasyDriveAddonNoSpotChild(self, imageBase, hit);
     }
+
     // The ADDON row and direct SWAP CAR child above are functional. The rest
     // of this wrapper is a one-off RE snapshot of donor/source metadata.
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
