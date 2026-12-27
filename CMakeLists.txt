@@ -49,6 +49,7 @@ add_library(nfs13fix SHARED
     src/modloader.cpp
     src/volume.cpp
     src/vehiclelist_addon.cpp
+    src/addon_config.cpp
     src/vehicle_resource_insert_trace.cpp
     src/vehiclelist_membership_trace.cpp
     src/carselect_trace.cpp
