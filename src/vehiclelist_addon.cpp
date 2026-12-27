@@ -10504,6 +10504,92 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
             LOGF("[addon][handling-key] hit=%u vehicle=%u key=%08X type=%08X lookup=addon result=%d",
                  handlingHit, handlingDefinition->vehicleId, key, resourceType, originalResult);
         }
+
+        // Temporary one-shot runtime probe for U9X: the key lookup above only
+        // proves that a record exists. Read the record's four component buffers
+        // and compare the serialized HandlingBehaviour fields that V4 rewrote.
+        // This is restricted to the first four lookups of vehicle 2000000002;
+        // it adds no hook and does no per-frame work.
+        if (handlingDefinition->vehicleId == kAddonTestSecondVehicleId &&
+            handlingHit <= 4 && originalResult > 0) {
+            const uintptr_t record =
+                static_cast<uintptr_t>(static_cast<uint32_t>(originalResult));
+            if (ReadableRange(record, 0x48)) {
+                uint32_t recordKey = 0;
+                uint32_t recordType = 0;
+                uint32_t descriptor = 0;
+                uint32_t tail = 0;
+                uint32_t outContextValue = 0;
+                uint32_t resourceIndexValue = 0xFFFFFFFFu;
+                ReadU32(record, recordKey);
+                ReadU32(record + 4, recordType);
+                ReadU32(record + 0x38, descriptor);
+                ReadU32(record + 0x3C, tail);
+                if (outContext)
+                    ReadU32(reinterpret_cast<uintptr_t>(outContext), outContextValue);
+                if (resourceIndex)
+                    ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resourceIndexValue);
+
+                LOGF("[addon][handling-runtime-record] hit=%u result=%08X record={key:%08X,type:%08X,descriptor:%08X,tail:%08X} outputs={context:%08X,index:%u} match={key:%u,type:%u}",
+                     handlingHit, static_cast<uint32_t>(record), recordKey, recordType,
+                     descriptor, tail, outContextValue, resourceIndexValue,
+                     static_cast<unsigned>(recordKey == key),
+                     static_cast<unsigned>(recordType == resourceType));
+
+                static constexpr uint32_t kU9XProbeOffsets[] = {
+                    0x0A4, 0x358, 0x35C, 0x360,
+                    0x448, 0x460, 0x478, 0x490,
+                    0x4A8, 0x4C0, 0x4D8, 0x4F0,
+                    0x508, 0x548, 0x664
+                };
+                static constexpr uint32_t kU9XProbeBytes = 0x668;
+                for (uint32_t component = 0; component < 4; ++component) {
+                    uint32_t componentSize = 0;
+                    uint32_t sourceData = 0;
+                    uint32_t outputData = 0;
+                    uint16_t outputSlot = 0;
+                    ReadU32(record + 0x08 + component * 4, componentSize);
+                    ReadU32(record + 0x18 + component * 4, sourceData);
+                    ReadU32(record + 0x28 + component * 4, outputData);
+                    ReadU16(record + 0x40 + component * 2, outputSlot);
+
+                    uint32_t header[4]{};
+                    bool headerReadable = false;
+                    if (outputData && componentSize >= sizeof(header) &&
+                        ReadableRange(static_cast<uintptr_t>(outputData), sizeof(header))) {
+                        std::memcpy(header,
+                                    reinterpret_cast<const void*>(static_cast<uintptr_t>(outputData)),
+                                    sizeof(header));
+                        headerReadable = true;
+                    }
+
+                    LOGF("[addon][handling-runtime-component] hit=%u component=%u size=%u source=%08X output=%08X slot=%u headerRead=%u header={%08X,%08X,%08X,%08X}",
+                         handlingHit, component, componentSize, sourceData, outputData,
+                         outputSlot, static_cast<unsigned>(headerReadable),
+                         header[0], header[1], header[2], header[3]);
+
+                    if (outputData && componentSize >= kU9XProbeBytes &&
+                        ReadableRange(static_cast<uintptr_t>(outputData), kU9XProbeBytes)) {
+                        float values[sizeof(kU9XProbeOffsets) / sizeof(kU9XProbeOffsets[0])]{};
+                        for (size_t i = 0; i < sizeof(kU9XProbeOffsets) / sizeof(kU9XProbeOffsets[0]); ++i) {
+                            std::memcpy(&values[i],
+                                        reinterpret_cast<const void*>(
+                                            static_cast<uintptr_t>(outputData) + kU9XProbeOffsets[i]),
+                                        sizeof(float));
+                        }
+                        LOGF("[addon][handling-runtime-values] hit=%u component=%u bytes=%u aero=%g mirror={%g,%g,%g} torque={%g,%g,%g} tangentDy={%g,%g,%g,%g,%g,%g} finalDrive={%g,%g}",
+                             handlingHit, component, componentSize,
+                             values[0], values[1], values[2], values[3],
+                             values[4], values[7], values[10],
+                             values[5], values[6], values[8], values[9], values[11], values[12],
+                             values[13], values[14]);
+                    }
+                }
+            } else {
+                LOGF("[addon][handling-runtime-record] hit=%u result=%08X recordReadable=0",
+                     handlingHit, static_cast<uint32_t>(record));
+            }
+        }
     }
 
     if (originalResult)
