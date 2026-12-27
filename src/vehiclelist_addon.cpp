@@ -73,6 +73,12 @@ uint32_t LastAddonVehicleId() {
 uint32_t PrimaryAddonDonorVehicleId() {
     return g_addonDefinitions.empty() ? 0u : g_addonDefinitions.front().donorVehicleId;
 }
+uint32_t PrimaryCustomManufacturerId() {
+    for (const AddonDefinition& definition : g_addonDefinitions)
+        if (!definition.manufacturerName.empty())
+            return definition.manufacturerId;
+    return 0u;
+}
 bool IsConfiguredAddonDonor(uint32_t id) {
     for (const AddonDefinition& definition : g_addonDefinitions)
         if (definition.donorVehicleId == id)
@@ -2459,7 +2465,7 @@ void* __fastcall HookedManufacturerFindById(void* self, void* edx, uint32_t manu
         return g_manufacturerFindById(self, manufacturerId);
 
     void* result = g_manufacturerFindById(self, manufacturerId);
-    if (manufacturerId == PrimaryCustomManufacturerId()) {
+    if (IsAddonManufacturerId(manufacturerId)) {
         const uint32_t hit = g_testManufacturerLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t array = 0, count = 0, returnedId = 0, returnedName = 0;
         ReadU32(reinterpret_cast<uintptr_t>(self) + 0x00, array);
@@ -2483,7 +2489,7 @@ int32_t __fastcall HookedManufacturerFindIndexById(void* self, void* edx,
         return g_manufacturerFindIndexById(self, manufacturerId);
 
     const int32_t result = g_manufacturerFindIndexById(self, manufacturerId);
-    if (manufacturerId == PrimaryCustomManufacturerId()) {
+    if (IsAddonManufacturerId(manufacturerId)) {
         const uint32_t hit =
             g_testManufacturerIndexHits.fetch_add(1, std::memory_order_relaxed) + 1;
         uint32_t count = 0;
@@ -2711,10 +2717,10 @@ char __fastcall HookedManufacturerGroupQuery(void* self, void* edx)
             uint32_t entryKey = 0;
             if (!ReadU32(entries + static_cast<uintptr_t>(i) * 8, entryKey))
                 break;
-            if (entryKey == PrimaryCustomManufacturerId()) {
+            if (IsAddonManufacturerId(entryKey)) {
                 makerFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
                                     makerFlag);
-            } else if (entryKey == PrimaryAddonVehicleId()) {
+            } else if (IsAddonVehicleId(entryKey)) {
                 vehicleFound = ReadU8(entries + static_cast<uintptr_t>(i) * 8 + 4,
                                       vehicleFlag);
             }
@@ -2981,8 +2987,8 @@ char __fastcall HookedManufacturerGroupRecursiveQuery(
         }
     }
 
-    if (nodeKey == PrimaryCustomManufacturerId() ||
-        nodeKey == PrimaryAddonVehicleId() ||
+    if (IsAddonManufacturerId(nodeKey) ||
+        IsAddonVehicleId(nodeKey) ||
         categoryNode || outermost) {
         const uint32_t hit =
             g_manufacturerGroupRecursiveQueryHits.fetch_add(
@@ -3211,7 +3217,7 @@ int __fastcall HookedManufacturerGroupSelect(
 
     const uint32_t hit =
         g_manufacturerGroupSelectHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128 || key == PrimaryCustomManufacturerId() ||
+    if (hit <= 128 || IsAddonManufacturerId(key) ||
         IsAddonVehicleId(key)) {
         LOGF("[addon][manufacturer-select] hit=%u caller=%08X self=%p key=%08X context=%08X callback=%08X root=%08X->%08X before={count:%u capacity:%u entries:%08X found:%u flag:%u} after={count:%u capacity:%u entries:%08X found:%u flag:%u} result=%d",
              hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress())),
@@ -3237,14 +3243,14 @@ int __cdecl HookedManufacturerScalarCallback(int value)
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const uint32_t hit =
         g_manufacturerScalarCallbackHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128 || static_cast<uint32_t>(value) == PrimaryCustomManufacturerId() ||
+    if (hit <= 128 || IsAddonManufacturerId(static_cast<uint32_t>(value)) ||
         IsAddonVehicleId(static_cast<uint32_t>(value))) {
         LOGF("[addon][manufacturer-scalar-callback] phase=before hit=%u value=%08X caller=%08X",
              hit, static_cast<uint32_t>(value), static_cast<uint32_t>(caller));
     }
 
     const int result = g_manufacturerScalarCallback(value);
-    if (hit <= 128 || static_cast<uint32_t>(value) == PrimaryCustomManufacturerId() ||
+    if (hit <= 128 || IsAddonManufacturerId(static_cast<uint32_t>(value)) ||
         IsAddonVehicleId(static_cast<uint32_t>(value))) {
         LOGF("[addon][manufacturer-scalar-callback] phase=after hit=%u value=%08X result=%d caller=%08X",
              hit, static_cast<uint32_t>(value), result,
@@ -3557,7 +3563,7 @@ ManufacturerOutputListSnapshot CaptureManufacturerOutputList(void* self)
         if (IsAddonVehicleId(id)) {
             snapshot.addonVehicleIndex = i;
             snapshot.addonVehicleFlag = flag;
-        } else if (id == PrimaryCustomManufacturerId()) {
+        } else if (IsAddonManufacturerId(id)) {
             snapshot.addonManufacturerIndex = i;
             snapshot.addonManufacturerFlag = flag;
         } else if (id == PrimaryAddonDonorVehicleId()) {
@@ -3659,29 +3665,18 @@ int __fastcall HookedManufacturerSecondaryCatalogBuild(
             static_cast<uintptr_t>(vehicleFilterArray),
             static_cast<size_t>(vehicleFilterCount) * 8);
         if (filterArrayReadable) {
-            uint32_t low = 0;
-            uint32_t high = vehicleFilterCount;
-            while (low < high) {
-                const uint32_t middle = low + (high - low) / 2;
+            for (uint32_t i = 0; i < vehicleFilterCount; ++i) {
                 uint32_t candidateId = 0;
                 if (!ReadU32(static_cast<uintptr_t>(vehicleFilterArray) +
-                                 static_cast<uintptr_t>(middle) * 8,
+                                 static_cast<uintptr_t>(i) * 8,
                              candidateId)) {
                     filterArrayReadable = false;
                     break;
                 }
-                if (candidateId < PrimaryAddonVehicleId())
-                    low = middle + 1;
-                else
-                    high = middle;
-            }
-            if (filterArrayReadable && low < vehicleFilterCount) {
-                uint32_t candidateId = 0;
-                filterAddonFound =
-                    ReadU32(static_cast<uintptr_t>(vehicleFilterArray) +
-                                static_cast<uintptr_t>(low) * 8,
-                            candidateId) &&
-                    candidateId == PrimaryAddonVehicleId();
+                if (IsAddonVehicleId(candidateId)) {
+                    filterAddonFound = true;
+                    break;
+                }
             }
         }
     }
@@ -7018,8 +7013,8 @@ char __fastcall HookedEasyDriveModelStateInit(void* self, void* edx, int vehicle
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveModelStateInit(self, vehicleId);
     const char result = g_easyDriveModelStateInit(self, vehicleId);
-    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
-        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
+    if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) &&
+        !IsConfiguredAddonDonor(static_cast<uint32_t>(vehicleId))) return result;
     const uintptr_t obj = reinterpret_cast<uintptr_t>(self);
     uint32_t parent=0, stored=0, a=0, b=0, c0=0;
     ReadU32(obj+0x04,parent); ReadU32(obj+9011u*4u,stored);
@@ -7037,8 +7032,8 @@ char __fastcall HookedEasyDriveModelStateResolve(void* self, void* edx, int vehi
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveModelStateResolve(self, vehicleId);
     const char result=g_easyDriveModelStateResolve(self,vehicleId);
-    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
-        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
+    if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) &&
+        !IsConfiguredAddonDonor(static_cast<uint32_t>(vehicleId))) return result;
     uint32_t stored=0; ReadU32(reinterpret_cast<uintptr_t>(self)+9011u*4u,stored);
     const uint32_t hit=g_easyDriveModelStateResolveHits.fetch_add(1,std::memory_order_relaxed)+1;
     LOGF("[addon][easy-drive-model-state-resolve] hit=%u self=%08X requestedVehicle=%u storedVehicle=%u result=%u",
@@ -7055,8 +7050,8 @@ int __fastcall HookedEasyDriveResourceRecordFind(
     if (!g_enableDiagnostics.load(std::memory_order_relaxed))
         return g_easyDriveResourceRecordFind(self, vehicleId, resourceId, outSlot, outGroup);
     const int result=g_easyDriveResourceRecordFind(self,vehicleId,resourceId,outSlot,outGroup);
-    if (static_cast<uint32_t>(vehicleId)!=PrimaryAddonVehicleId() &&
-        static_cast<uint32_t>(vehicleId)!=PrimaryAddonDonorVehicleId()) return result;
+    if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) &&
+        !IsConfiguredAddonDonor(static_cast<uint32_t>(vehicleId))) return result;
     uint32_t slot=UINT32_MAX,group=UINT32_MAX;
     const bool slotRead=outSlot && ReadU32(reinterpret_cast<uintptr_t>(outSlot),slot);
     const bool groupRead=outGroup && ReadU32(reinterpret_cast<uintptr_t>(outGroup),group);
@@ -7423,7 +7418,7 @@ unsigned int __fastcall HookedEasyDriveManufacturerListBuild(void* self, void* e
                 !ReadU32(makerRow + 0x08, modelArray32))
                 continue;
 
-            if (manufacturerId == PrimaryCustomManufacturerId()) {
+            if (IsAddonManufacturerId(manufacturerId)) {
                 addonManufacturerIndex = i;
                 ReadU32(makerRow + 0x14, addonManufacturerNameString);
                 addonManufacturerModelCount = modelCount;
@@ -10463,12 +10458,9 @@ int __fastcall HookedVehicleBundleLoadRequest(
 
     const int result = g_vehicleBundleLoadRequest(self, vehicleId, highDetail);
     const bool tracked =
-        vehicleId == PrimaryAddonVehicleId() ||
-        vehicleId == LastAddonVehicleId() ||
-        IsConfiguredAddonDonor(vehicleId) ||
-        vehicleId == PrimaryAddonVehicleId() + 23u ||
-        vehicleId == LastAddonVehicleId() + 23u ||
-        IsConfiguredAddonDonor(vehicleId) + 23u;
+        IsAddonVehicleId(vehicleId) ||
+        FindAddonHandlingResourceDefinition(vehicleId) != nullptr ||
+        IsConfiguredAddonDonor(vehicleId);
     if (tracked) {
         const uint32_t hit =
             g_vehicleBundleLoadRequestTraceHits.fetch_add(
