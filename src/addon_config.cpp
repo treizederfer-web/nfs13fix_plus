@@ -1,8 +1,10 @@
 #include "addon_config.h"
+#include "log.h"
 
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -403,6 +405,13 @@ bool ParseDefinition(const std::string& json, const std::wstring& folder,
         error = "model/manufacturerName/description contains an embedded NUL";
         return false;
     }
+    std::wstring checkedText;
+    if (!Utf8ToWide(definition.model, checkedText) ||
+        !Utf8ToWide(definition.description, checkedText) ||
+        !Utf8ToWide(definition.manufacturerName, checkedText)) {
+        error = "model/manufacturerName/description is not valid UTF-8";
+        return false;
+    }
     definition.folder = folder;
 
     if (const JsonValue* year = Field(root, "year")) {
@@ -553,11 +562,8 @@ bool LoadFromMods() {
             valid = false;
         }
         if (!valid) {
-            std::string folderUtf8;
-            WideCharToMultiByte(CP_UTF8, 0, folderName.c_str(), -1,
-                                nullptr, 0, nullptr, nullptr);
-            LOGF("[addon][json] invalid addon definition in folder (details=%s)",
-                 error.c_str());
+            LOGF("[addon][json] invalid %ls\\addon.json: %s",
+                 folderName.c_str(), error.c_str());
             continue;
         }
         g_definitions.push_back(std::move(definition));
