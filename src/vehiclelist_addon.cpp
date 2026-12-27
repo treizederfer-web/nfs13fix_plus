@@ -7924,6 +7924,10 @@ std::atomic<uintptr_t> g_addonTrackedVehiclePhysicalRecord{0};
 std::atomic<uint32_t> g_addonTrackedVehiclePhysicalResolveHits{0};
 std::atomic<uint32_t> g_vehicleResourceRecordResolveFailures{0};
 std::atomic<uint32_t> g_addonTrackedVehicleHandlingChildKeyLookupHits{0};
+
+using LocalisedTextRelocateFn = uint32_t* (__stdcall*)(int* base, uint32_t* object);
+LocalisedTextRelocateFn g_localisedTextRelocate = nullptr;
+std::atomic<uint32_t> g_localisedTextRelocateHits{0};
 __declspec(thread) bool g_traceAddonResourceRecordResolve = false;
 // Set while resolving the tracked ADDON's HandlingBehaviour or PhysicalDefinition.
 // Nested queue-2 key lookups can be attributed to their owning parent record.
@@ -13382,6 +13386,68 @@ void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
     }
 }
 
+uint32_t* __stdcall HookedLocalisedTextRelocate(int* base, uint32_t* object)
+{
+    if (!g_localisedTextRelocate)
+        return object;
+
+    uint32_t* result = g_localisedTextRelocate(base, object);
+    const uint32_t hit =
+        g_localisedTextRelocateHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hit > 64 || !base || !object)
+        return result;
+
+    const uintptr_t baseAddress = reinterpret_cast<uintptr_t>(base);
+    const uintptr_t objectAddress = reinterpret_cast<uintptr_t>(object);
+    uint32_t baseValue = 0;
+    uint32_t words[21]{};
+    const bool baseReadable = ReadU32(baseAddress, baseValue);
+    const bool objectReadable = ReadableRange(objectAddress, 0x54);
+    if (objectReadable) {
+        for (uint32_t i = 0; i < 21; ++i)
+            ReadU32(objectAddress + static_cast<uintptr_t>(i) * sizeof(uint32_t), words[i]);
+    }
+
+    LOGF("[addon][localised-text-relocate] hit=%u base=%08X baseReadable=%u object=%08X objectReadable=%u words0_7={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} words16_20={%08X,%08X,%08X,%08X,%08X}",
+         hit, baseValue, baseReadable ? 1u : 0u,
+         static_cast<uint32_t>(objectAddress), objectReadable ? 1u : 0u,
+         words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7],
+         words[16], words[17], words[18], words[19], words[20]);
+    return result;
+}
+
+void InstallLocalisedTextRelocateTraceHook(const lm_module_t& module)
+{
+    if (g_localisedTextRelocate)
+        return;
+
+    // IDA VA 0x004380E0: LocalisedText type's post-load pointer rebasing routine.
+    constexpr uintptr_t kLocalisedTextRelocateRva = 0x003380E0;
+    constexpr const char* kSignature =
+        "8B 44 24 04 8B 08 8B 44 24 08 01 48 10 01 48 14 01 48 40 01 48 44 01 48 50 C2 08 00";
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kLocalisedTextRelocateRva);
+    if (LM_SigScan(kSignature, target, 64) != target) {
+        LOGF("[addon][localised-text-relocate] signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedLocalisedTextRelocate),
+                    &trampoline)) {
+        g_localisedTextRelocate =
+            reinterpret_cast<LocalisedTextRelocateFn>(trampoline);
+        LOGF("[addon][localised-text-relocate] passive trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon][localised-text-relocate] hook installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
 void InstallVehicleResourceHandlingValueProbeHook(const lm_module_t& module)
 {
     if (g_vehicleResourceRecordResolve)
@@ -13510,6 +13576,10 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         LOGF("[addon] VehicleList loader signature was not found after 60 seconds; hook disabled");
         return 0;
     }
+
+    // Install before the main VehicleList hooks: language resources may be
+    // materialized before the first EasyDrive/vehicle-list build.
+    InstallLocalisedTextRelocateTraceHook(module);
 
     if (!enableDiagnostics) {
         const lm_address_t coreVehicleFilterContainsTarget =
