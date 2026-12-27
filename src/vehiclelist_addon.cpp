@@ -46,8 +46,8 @@ constexpr uintptr_t kGameAllocatorRva = 0x008C7230;  // sub_CC7230, thread-safe 
 constexpr uint32_t kDonorVehicleId = 435169;
 constexpr uint32_t kAddonTestVehicleId = 2000000001; // positive signed ID; append only if > final vanilla ID
 constexpr bool kEnableCarSwapDetailedTracing = false; // keep expensive per-tick diagnostics off by default
-constexpr bool kEnableCarSwapJackspotDiagnostics = true; // narrow Jack Spot path trace; no candidate-per-tick hook
-constexpr bool kEnableCarSwapActionTrace = true; // bounded event/phase traces only; avoid per-candidate tracing
+constexpr bool kEnableCarSwapJackspotDiagnostics = false; // narrow Jack Spot path trace; no candidate-per-tick hook
+constexpr bool kEnableCarSwapAddonChildHooks = true; // bounded event/phase traces only; avoid per-candidate tracing
 constexpr uint32_t kAddonTestSecondVehicleId = 2000000002;
 constexpr uint32_t kAddonSecondVehicleNameStringId = 2366059;
 constexpr uint32_t kAddonSecondVehicleDescriptionStringId = 2366060;
@@ -6261,49 +6261,16 @@ void __fastcall HookedEasyDriveSelectedChildActivate(void* self, void* edx)
 char __fastcall HookedCarSwapEventDispatch(
     void* self, void* edx, const char* eventName, int payload)
 {
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     char safeName[80]{};
     CopyCarSwapEventName(eventName, safeName, sizeof(safeName));
-    const uint32_t hit =
-        g_carSwapEventDispatchHits.fetch_add(1, std::memory_order_relaxed) + 1;
-
-    // EasyDrive has already published the ADDON vehicle ID through sub_73B7D0.
-    // The native OnJumpToJackspot handler then calls sub_6FA850 and blindly
-    // dereferences the missing Jack Spot record. For this one no-spot target,
-    // consume that event and let the CarSwap HSM process the published key.
-    uint32_t targetKey = 0, targetKeyMirror = 0;
-    ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
-    if (hit <= 512) {
-        LOGF("[addon][carswap-event-dispatch] phase=before hit=%u self=%08X event=%s payload=%08X target={%08X,%08X} caller=%08X",
-             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-             safeName, static_cast<uint32_t>(payload),
-             targetKey, targetKeyMirror, static_cast<uint32_t>(caller));
+    if (std::strcmp(safeName, "OnJumpToJackspot") == 0) {
+        uint32_t targetKey = 0, targetKeyMirror = 0;
+        ReadCarSwapRuntimeGlobals(targetKey, targetKeyMirror);
+        if (IsAddonVehicleId(targetKey) || IsAddonVehicleId(targetKeyMirror))
+            return 1;
     }
-    if (std::strcmp(safeName, "OnJumpToJackspot") == 0 &&
-        (targetKey == kAddonTestVehicleId ||
-         targetKeyMirror == kAddonTestVehicleId)) {
-        if (hit <= 512) {
-            LOGF("[addon][carswap-event-dispatch] action=BLOCK_NO_SPOT hit=%u self=%08X event=%s target={%08X,%08X} payload=%08X caller=%08X",
-                 hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-                 safeName, targetKey, targetKeyMirror,
-                 static_cast<uint32_t>(payload), static_cast<uint32_t>(caller));
-        }
-        return 1;
-    }
-
-    const char result = g_carSwapEventDispatch
+    return g_carSwapEventDispatch
         ? g_carSwapEventDispatch(self, eventName, payload) : 0;
-    uint32_t targetAfter = 0, mirrorAfter = 0;
-    ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-    if (hit <= 512) {
-        LOGF("[addon][carswap-event-dispatch] phase=after hit=%u self=%08X event=%s eventPtr=%08X payload=%08X result=%u target={%08X,%08X} caller=%08X",
-             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-             safeName, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eventName)),
-             static_cast<uint32_t>(payload),
-             static_cast<unsigned>(static_cast<uint8_t>(result)),
-             targetAfter, mirrorAfter, static_cast<uint32_t>(caller));
-    }
-    return result;
 }
 
 int __fastcall HookedCarSwapAlternateTarget(void* self, void* edx)
@@ -6799,26 +6766,15 @@ int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
 
 int __fastcall HookedCarSwapTransitionBegin(void* self, void* edx)
 {
-    const int result = g_carSwapTransitionBegin
-        ? g_carSwapTransitionBegin(self) : 0;
-
-    const uintptr_t hsmObject =
-        g_addonCarSwapHsmObject.load(std::memory_order_acquire);
-    const int32_t candidateIndex =
-        g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
+    const int result = g_carSwapTransitionBegin ? g_carSwapTransitionBegin(self) : 0;
+    const uintptr_t hsmObject = g_addonCarSwapHsmObject.load(std::memory_order_acquire);
+    const int32_t candidateIndex = g_addonCarSwapCandidateIndices[0].load(std::memory_order_acquire);
     if (hsmObject == reinterpret_cast<uintptr_t>(self) &&
         candidateIndex >= 0 && candidateIndex < 240) {
         uint32_t selectedIndex = 0xFFFFFFFFu;
         if (ReadU32(hsmObject + 38536, selectedIndex) &&
-            selectedIndex == static_cast<uint32_t>(candidateIndex)) {
-            // The selection branch temporarily copies row+0x68 (zero) here.
-            // Keep both spatial keys at zero in the candidate so phase 3 uses
-            // the embedded transforms, then set the separate HSM no-spot sentinel.
-            if (WriteU32Checked(hsmObject + 38584, 0xFFFFFFFFu)) {
-                LOGF("[addon][carswap-addon-candidate] action=transition-begin index=%d rowSpatialKeys={0,0} hsmSpotKey=-1",
-                     candidateIndex);
-            }
-        }
+            selectedIndex == static_cast<uint32_t>(candidateIndex))
+            WriteU32Checked(hsmObject + 38584, 0xFFFFFFFFu);
     }
     return result;
 }
@@ -6882,45 +6838,9 @@ void __fastcall HookedCarSwapCandidateCleanup(void* self, void* edx,
 bool __fastcall HookedCarSwapUsedSpotBefore(void* self, void* edx,
                                             void* spotRecord)
 {
-    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    uint32_t targetKey = 0, targetMirror = 0;
-    ReadCarSwapRuntimeGlobals(targetKey, targetMirror);
-    if (!spotRecord) {
-        const uint32_t hit =
-            g_carSwapUsedSpotBeforeNullHits.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (hit <= 64)
-            LOGF("[addon][carswap-used-spot-before] phase=null hit=%u self=%08X target={%08X,%08X} result=FALSE caller=%08X",
-                 hit, static_cast<uint32_t>(object), targetKey, targetMirror,
-                 static_cast<uint32_t>(caller));
+    if (!spotRecord)
         return false;
-    }
-
-    const uintptr_t record = reinterpret_cast<uintptr_t>(spotRecord);
-    uint32_t words[4]{};
-    const bool recordReadable = ReadableRange(record, sizeof(words));
-    if (recordReadable) {
-        for (uint32_t i = 0; i < 4; ++i)
-            ReadU32(record + i * sizeof(uint32_t), words[i]);
-    }
-    const uint32_t hit =
-        g_carSwapUsedSpotBeforeTraceHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 128) {
-        LOGF("[addon][carswap-used-spot-before] phase=before hit=%u self=%08X record=%08X readable=%u words={%08X,%08X,%08X,%08X} target={%08X,%08X} caller=%08X",
-             hit, static_cast<uint32_t>(object), static_cast<uint32_t>(record),
-             recordReadable ? 1u : 0u, words[0], words[1], words[2], words[3],
-             targetKey, targetMirror, static_cast<uint32_t>(caller));
-    }
-
-    const bool result = g_carSwapUsedSpotBefore
-        ? g_carSwapUsedSpotBefore(self, spotRecord) : false;
-    if (hit <= 128) {
-        uint32_t targetAfter = 0, mirrorAfter = 0;
-        ReadCarSwapRuntimeGlobals(targetAfter, mirrorAfter);
-        LOGF("[addon][carswap-used-spot-before] phase=after hit=%u result=%u target={%08X,%08X}",
-             hit, result ? 1u : 0u, targetAfter, mirrorAfter);
-    }
-    return result;
+    return g_carSwapUsedSpotBefore ? g_carSwapUsedSpotBefore(self, spotRecord) : false;
 }
 
 void __fastcall HookedEasyDriveSetDestination(void* self, void* edx, int argument)
@@ -6945,21 +6865,8 @@ void __fastcall HookedEasyDriveSetDestination(void* self, void* edx, int argumen
 
 int __cdecl HookedCarSwapTargetSet(int targetKey)
 {
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    uint32_t beforeKey = 0, beforeMirror = 0;
-    ReadCarSwapRuntimeGlobals(beforeKey, beforeMirror);
     const int result = g_carSwapTargetSet ? g_carSwapTargetSet(targetKey) : targetKey;
     ArmAddonCarSwapCandidate(static_cast<uint32_t>(targetKey));
-    uint32_t afterKey = 0, afterMirror = 0;
-    ReadCarSwapRuntimeGlobals(afterKey, afterMirror);
-    const uint32_t hit =
-        g_carSwapTargetSetHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 256) {
-        LOGF("[addon][carswap-target-set] hit=%u input=%08X before={key:%08X,mirror:%08X} after={key:%08X,mirror:%08X} result=%08X caller=%08X",
-             hit, static_cast<uint32_t>(targetKey), beforeKey, beforeMirror,
-             afterKey, afterMirror, static_cast<uint32_t>(result),
-             static_cast<uint32_t>(caller));
-    }
     return result;
 }
 
@@ -8213,75 +8120,15 @@ int __fastcall HookedVehicleResourceRequest(void* self, void* edx,
 {
     if (!g_vehicleResourceRequest)
         return 0;
-
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    const bool trace = slot == 0 ||
-                       vehicleId == static_cast<int32_t>(kAddonTestVehicleId);
     if (slot >= 0 && slot < 16) {
-        const uintptr_t slotPairAddress =
-            object + 0x428 + static_cast<uintptr_t>(slot) * 8;
-        if (IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) && resourceManager) {
-            g_addonVehiclePairAddresses[slot].store(
-                slotPairAddress, std::memory_order_relaxed);
-            if (vehicleId == static_cast<int32_t>(kAddonTestVehicleId)) {
-                g_addonTestResourceManager.store(
-                    reinterpret_cast<uintptr_t>(resourceManager), std::memory_order_relaxed);
-                g_addonTestPairAddress.store(slotPairAddress, std::memory_order_relaxed);
-            }
-        } else if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId))) {
+        const uintptr_t slotPairAddress = reinterpret_cast<uintptr_t>(self) +
+            0x428 + static_cast<uintptr_t>(slot) * 8;
+        if (IsAddonVehicleId(static_cast<uint32_t>(vehicleId)) && resourceManager)
+            g_addonVehiclePairAddresses[slot].store(slotPairAddress, std::memory_order_relaxed);
+        else if (!IsAddonVehicleId(static_cast<uint32_t>(vehicleId)))
             g_addonVehiclePairAddresses[slot].store(0, std::memory_order_relaxed);
-        }
     }
-    const uint32_t hit = trace
-        ? g_vehicleResourceRequestHits.fetch_add(1, std::memory_order_relaxed) + 1
-        : 0;
-
-    uint32_t rootBefore = 0;
-    uint32_t pairObjectBefore = 0;
-    uint32_t pairOffsetBefore = 0;
-    uint32_t rootAfter = 0;
-    uint32_t pairObjectAfter = 0;
-    uint32_t pairOffsetAfter = 0;
-    const bool rootReadBefore = ReadU32(object + 0x28, rootBefore);
-    bool pairReadBefore = false;
-    bool rootReadAfter = false;
-    bool pairReadAfter = false;
-    uintptr_t pairAddress = 0;
-
-    if (slot >= 0 && slot < 16) {
-        pairAddress = object + 0x428 + static_cast<uintptr_t>(slot) * 8;
-        pairReadBefore =
-            ReadU32(pairAddress, pairObjectBefore) &&
-            ReadU32(pairAddress + 4, pairOffsetBefore);
-    }
-
-    if (trace && hit <= 128) {
-        LOGF("[addon][vehicle-resource-request] phase=before hit=%u mode=%d vehicleId=%d slot=%d arg5=%d self=%p manager=%p root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
-             hit, mode, vehicleId, slot, arg5, self, resourceManager,
-             rootBefore, static_cast<unsigned>(rootReadBefore),
-             pairObjectBefore, pairOffsetBefore,
-             static_cast<unsigned>(pairReadBefore),
-             static_cast<uint32_t>(caller));
-    }
-
-    const int result =
-        g_vehicleResourceRequest(self, mode, vehicleId, slot, arg5, resourceManager);
-
-    rootReadAfter = ReadU32(object + 0x28, rootAfter);
-    if (pairAddress) {
-        pairReadAfter =
-            ReadU32(pairAddress, pairObjectAfter) &&
-            ReadU32(pairAddress + 4, pairOffsetAfter);
-    }
-    if (trace && hit <= 128) {
-        LOGF("[addon][vehicle-resource-request] phase=after hit=%u result=%d root=%08X rootRead=%u pair={%08X,%08X} pairRead=%u caller=%08X",
-             hit, result, rootAfter, static_cast<unsigned>(rootReadAfter),
-             pairObjectAfter, pairOffsetAfter,
-             static_cast<unsigned>(pairReadAfter),
-             static_cast<uint32_t>(caller));
-    }
-    return result;
+    return g_vehicleResourceRequest(self, mode, vehicleId, slot, arg5, resourceManager);
 }
 
 int __fastcall HookedVehicleContextBatchUpdate(
@@ -10425,76 +10272,27 @@ int __fastcall HookedVehicleResourceQueue2KeyLookup(
     (void)edx;
     if (!g_vehicleResourceQueue2KeyLookup)
         return 0;
-
-    const bool performanceTrace =
-        g_enableLoadPerformanceTrace.load(std::memory_order_relaxed) &&
-        g_traceAddonQueue2ResourceLookup;
-    const uint64_t performanceStart = performanceTrace ? LoadPerfCounter() : 0;
-    const int primaryResult = g_vehicleResourceQueue2KeyLookup(
+    int result = g_vehicleResourceQueue2KeyLookup(
         self, key, resourceType, outContext, allowInactive, mask, resourceIndex);
-    int result = primaryResult;
-    uint32_t lookupKey = key;
-    bool resourceFallbackTried = false;
-
-    // ADDON model records are still keyed by the donor vehicle ID. The
-    // vehicle and competitor sound resources use separate CRC32 keys generated
-    // from "<vehicle-id>_VEHICLESOUND" and "<vehicle-id>_COMPETITORSOUND".
-    // Resolve either key through that ADDON definition's donor, without
-    // hardcoding a particular ADDON vehicle ID or sound hash.
-    if (!result && g_traceAddonQueue2ResourceLookup) {
-        if (key == kAddonTestVehicleId) {
-            resourceFallbackTried = true;
-            lookupKey = kDonorVehicleId;
-        } else if (resourceType == 0) {
-            const AddonDefinition* soundDefinition =
-                FindAddonDefinitionBySoundKey(key);
-            const AddonDefinition* competitorSoundDefinition =
-                soundDefinition ? nullptr :
-                    FindAddonDefinitionByCompetitorSoundKey(key);
-            if (soundDefinition) {
-                resourceFallbackTried = true;
-                lookupKey = VehicleSoundKey(soundDefinition->donorVehicleId);
-            } else if (competitorSoundDefinition) {
-                resourceFallbackTried = true;
-                lookupKey =
-                    CompetitorSoundKey(competitorSoundDefinition->donorVehicleId);
-            }
-        }
-        if (resourceFallbackTried) {
-            result = g_vehicleResourceQueue2KeyLookup(
-                self, lookupKey, resourceType, outContext, allowInactive,
-                mask, resourceIndex);
-        }
-    }
-
-    if (performanceTrace) {
-        RecordAddonLoadPerf("queue2-key-lookup", g_perfQueue2Lookup,
-                            LoadPerfElapsedUs(performanceStart));
+    if (result)
         return result;
-    }
 
-    if (g_traceAddonQueue2ResourceLookup) {
-        const uint32_t hit =
-            g_vehicleResourceQueue2KeyLookupHits.fetch_add(
-                1, std::memory_order_relaxed) + 1;
-        uint32_t resolvedContext = 0;
-        uint32_t resolvedIndex = 0xFFFFFFFF;
-        const bool contextRead = outContext &&
-            ReadU32(reinterpret_cast<uintptr_t>(outContext), resolvedContext);
-        const bool indexRead = resourceIndex &&
-            ReadU32(reinterpret_cast<uintptr_t>(resourceIndex), resolvedIndex);
-        LOGF("[addon][vehicle-resource-queue2-key-lookup] hit=%u slotContext=%08X key=%08X lookupKey=%08X type=%08X resourceFallbackTried=%u primaryResult=%08X allowInactive=%u mask=%02X outPtr=%08X out={%08X,read:%u} indexPtr=%08X index={%08X,read:%u} result=%08X",
-             hit, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)),
-             key, lookupKey, resourceType,
-             resourceFallbackTried ? 1u : 0u,
-             static_cast<uint32_t>(primaryResult),
-             static_cast<unsigned>(static_cast<uint8_t>(allowInactive)),
-             static_cast<unsigned>(mask),
-             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(outContext)),
-             resolvedContext, contextRead ? 1u : 0u,
-             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(resourceIndex)),
-             resolvedIndex, indexRead ? 1u : 0u,
-             static_cast<uint32_t>(result));
+    uint32_t donorKey = key;
+    const AddonDefinition* vehicleDefinition = FindAddonDefinition(key);
+    if (vehicleDefinition) {
+        donorKey = vehicleDefinition->donorVehicleId;
+    } else if (resourceType == 0) {
+        const AddonDefinition* soundDefinition = FindAddonDefinitionBySoundKey(key);
+        const AddonDefinition* competitorSoundDefinition =
+            soundDefinition ? nullptr : FindAddonDefinitionByCompetitorSoundKey(key);
+        if (soundDefinition)
+            donorKey = VehicleSoundKey(soundDefinition->donorVehicleId);
+        else if (competitorSoundDefinition)
+            donorKey = CompetitorSoundKey(competitorSoundDefinition->donorVehicleId);
+    }
+    if (donorKey != key) {
+        result = g_vehicleResourceQueue2KeyLookup(
+            self, donorKey, resourceType, outContext, allowInactive, mask, resourceIndex);
     }
     return result;
 }
@@ -13271,158 +13069,49 @@ void InstallVehicleResourceTargetTraceHooks(const lm_module_t& module)
 
 void InstallVehicleResourcePairLifecycleTraceHooks(const lm_module_t& module)
 {
-    // Observe the existing per-slot resource request and its asynchronous
-    // manager finalization without enabling the broader context diagnostics.
-    // The request wrapper filters output to slot 0 / the ADDON test vehicle;
-    // the finalizer wrapper follows only the manager captured by that request.
-    if (!g_vehicleResourceRequest) {
-        const lm_address_t target =
-            static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
-        if (LM_SigScan(kVehicleResourceRequestSignature, target, 64) == target) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(target,
-                            reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest),
-                            &trampoline)) {
-                g_vehicleResourceRequest =
-                    reinterpret_cast<VehicleResourceRequestFn>(trampoline);
-                LOGF("[addon] lightweight vehicle resource-request trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] lightweight vehicle resource-request trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-            }
-        } else {
-            LOGF("[addon] lightweight vehicle resource-request signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-        }
+    if (g_vehicleResourceRequest)
+        return;
+    const lm_address_t target = static_cast<lm_address_t>(module.base + kVehicleResourceRequestRva);
+    if (LM_SigScan(kVehicleResourceRequestSignature, target, 64) != target) {
+        LOGF("[addon] vehicle resource-request signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
     }
-
-    if (!g_vehicleResourceManagerFinalize) {
-        const lm_address_t target =
-            static_cast<lm_address_t>(module.base + kVehicleResourceManagerFinalizeRva);
-        if (LM_SigScan(kVehicleResourceManagerFinalizeSignature, target, 64) == target) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(target,
-                            reinterpret_cast<lm_address_t>(&HookedVehicleResourceManagerFinalize),
-                            &trampoline)) {
-                g_vehicleResourceManagerFinalize =
-                    reinterpret_cast<VehicleResourceManagerFinalizeFn>(trampoline);
-                LOGF("[addon] lightweight vehicle resource-manager-finalize trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] lightweight vehicle resource-manager-finalize trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-            }
-        } else {
-            LOGF("[addon] lightweight vehicle resource-manager-finalize signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-        }
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target, reinterpret_cast<lm_address_t>(&HookedVehicleResourceRequest), &trampoline)) {
+        g_vehicleResourceRequest = reinterpret_cast<VehicleResourceRequestFn>(trampoline);
+        LOGF("[addon] ADDON slot-tracking request hook installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] ADDON slot-tracking request hook installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
     }
 }
 
 void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
 {
-    // Keep only the targeted ADDON work-event instrumentation enabled in the
-    // lightweight path. The broader queue/event probes remain diagnostics-only.
-    const lm_address_t vehicleResourceRingAEnqueueTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceRingAEnqueueRva);
-    if (LM_SigScan(kVehicleResourceRingAEnqueueSignature,
-                   vehicleResourceRingAEnqueueTarget, 64) ==
-        vehicleResourceRingAEnqueueTarget) {
-        lm_address_t vehicleResourceRingAEnqueueTrampoline = 0;
-        if (LM_HookCode(vehicleResourceRingAEnqueueTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceRingAEnqueue),
-                        &vehicleResourceRingAEnqueueTrampoline)) {
-            g_vehicleResourceRingAEnqueue =
-                reinterpret_cast<VehicleResourceRingAEnqueueFn>(
-                    vehicleResourceRingAEnqueueTrampoline);
-            LOGF("[addon] vehicle resource ring-A enqueue probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource ring-A enqueue probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource ring-A enqueue signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceRingAEnqueueTarget)));
+    if (g_vehicleResourceQueue2KeyLookup)
+        return;
+    const lm_address_t target = static_cast<lm_address_t>(module.base + kVehicleResourceQueue2KeyLookupRva);
+    if (LM_SigScan(kVehicleResourceQueue2KeyLookupSignature, target, 64) != target) {
+        LOGF("[addon] ADDON resource-key fallback signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
     }
-
-
-    const lm_address_t vehicleResourceNameHashTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceNameHashRva);
-    if (LM_SigScan(kVehicleResourceNameHashSignature,
-                   vehicleResourceNameHashTarget, 64) ==
-        vehicleResourceNameHashTarget) {
-        lm_address_t vehicleResourceNameHashTrampoline = 0;
-        if (LM_HookCode(vehicleResourceNameHashTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceNameHash),
-                        &vehicleResourceNameHashTrampoline)) {
-            g_vehicleResourceNameHash =
-                reinterpret_cast<VehicleResourceNameHashFn>(
-                    vehicleResourceNameHashTrampoline);
-            LOGF("[addon] targeted resource-name CRC32 trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTrampoline)));
-        } else {
-            LOGF("[addon] targeted resource-name CRC32 trace failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)));
-        }
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2KeyLookup),
+                    &trampoline)) {
+        g_vehicleResourceQueue2KeyLookup =
+            reinterpret_cast<VehicleResourceQueue2KeyLookupFn>(trampoline);
+        LOGF("[addon] ADDON resource-key donor fallback installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
     } else {
-        LOGF("[addon] targeted resource-name CRC32 signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceNameHashTarget)));
+        LOGF("[addon] ADDON resource-key donor fallback installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
     }
-
-    const lm_address_t vehicleResourceQueue2KeyLookupTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2KeyLookupRva);
-    if (LM_SigScan(kVehicleResourceQueue2KeyLookupSignature,
-                   vehicleResourceQueue2KeyLookupTarget, 64) ==
-        vehicleResourceQueue2KeyLookupTarget) {
-        lm_address_t vehicleResourceQueue2KeyLookupTrampoline = 0;
-        if (LM_HookCode(vehicleResourceQueue2KeyLookupTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2KeyLookup),
-                        &vehicleResourceQueue2KeyLookupTrampoline)) {
-            g_vehicleResourceQueue2KeyLookup =
-                reinterpret_cast<VehicleResourceQueue2KeyLookupFn>(
-                    vehicleResourceQueue2KeyLookupTrampoline);
-            LOGF("[addon] vehicle resource-queue2-key-lookup probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-queue2-key-lookup probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-queue2-key-lookup probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2KeyLookupTarget)));
-    }
-
-    const lm_address_t vehicleResourceQueue2ConsumeTarget =
-        static_cast<lm_address_t>(module.base + kVehicleResourceQueue2ConsumeRva);
-    if (LM_SigScan(kVehicleResourceQueue2ConsumeSignature,
-                   vehicleResourceQueue2ConsumeTarget, 64) ==
-        vehicleResourceQueue2ConsumeTarget) {
-        lm_address_t vehicleResourceQueue2ConsumeTrampoline = 0;
-        if (LM_HookCode(vehicleResourceQueue2ConsumeTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleResourceQueue2Consume),
-                        &vehicleResourceQueue2ConsumeTrampoline)) {
-            g_vehicleResourceQueue2Consume =
-                reinterpret_cast<VehicleResourceQueue2ConsumeFn>(
-                    vehicleResourceQueue2ConsumeTrampoline);
-            LOGF("[addon] vehicle resource-queue2-consume probe installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTrampoline)));
-        } else {
-            LOGF("[addon] vehicle resource-queue2-consume probe installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
-        }
-    } else {
-        LOGF("[addon] vehicle resource-queue2-consume probe signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleResourceQueue2ConsumeTarget)));
-    }
-
 }
 
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
@@ -13510,203 +13199,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         // Keep the next availability gate observable in lightweight mode.
         // The addon-specific hook logs only when the test vehicle is queried,
         // while the caller-filtered path captures the actual Change Car selection.
-        const lm_address_t coreVehicleFilterAvailableTarget =
-            static_cast<lm_address_t>(module.base + kVehicleFilterIsVehicleAvailableRva);
-        if (LM_SigScan(kVehicleFilterIsVehicleAvailableSignature,
-                       coreVehicleFilterAvailableTarget, 66) ==
-            coreVehicleFilterAvailableTarget) {
-            lm_address_t coreVehicleFilterAvailableTrampoline = 0;
-            if (LM_HookCode(coreVehicleFilterAvailableTarget,
-                            reinterpret_cast<lm_address_t>(&HookedVehicleFilterIsAvailable),
-                            &coreVehicleFilterAvailableTrampoline)) {
-                g_vehicleFilterIsAvailable =
-                    reinterpret_cast<VehicleFilterIsAvailableFn>(
-                        coreVehicleFilterAvailableTrampoline);
-                LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTrampoline)));
-            } else {
-                LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)));
-            }
-        } else {
-            LOGF("[addon] VehicleFilter IsVehicleAvailable lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleFilterAvailableTarget)));
-        }
-
-        // Keep the actual EasyDrive Change Car path observable without enabling
-        // the broad diagnostic mode. These hooks are read-only and bounded.
-        const lm_address_t changeCarActionTarget =
-            static_cast<lm_address_t>(module.base + kChangeCarActionRva);
-        if (LM_SigScan(kChangeCarActionSignature, changeCarActionTarget, 64) ==
-            changeCarActionTarget) {
-            lm_address_t changeCarActionTrampoline = 0;
-            if (LM_HookCode(changeCarActionTarget,
-                            reinterpret_cast<lm_address_t>(&HookedChangeCarAction),
-                            &changeCarActionTrampoline)) {
-                g_changeCarAction =
-                    reinterpret_cast<ChangeCarActionFn>(changeCarActionTrampoline);
-                LOGF("[addon] Change Car action lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTrampoline)));
-            } else {
-                LOGF("[addon] Change Car action lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)));
-            }
-        } else {
-            LOGF("[addon] Change Car action lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarActionTarget)));
-        }
-
-        const lm_address_t changeCarSelectionTarget =
-            static_cast<lm_address_t>(module.base + kChangeCarSelectionRva);
-        if (LM_SigScan(kChangeCarSelectionSignature, changeCarSelectionTarget, 64) ==
-            changeCarSelectionTarget) {
-            lm_address_t changeCarSelectionTrampoline = 0;
-            if (LM_HookCode(changeCarSelectionTarget,
-                            reinterpret_cast<lm_address_t>(&HookedChangeCarSelection),
-                            &changeCarSelectionTrampoline)) {
-                g_changeCarSelection =
-                    reinterpret_cast<ChangeCarSelectionFn>(changeCarSelectionTrampoline);
-                LOGF("[addon] Change Car selection lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTrampoline)));
-            } else {
-                LOGF("[addon] Change Car selection lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
-            }
-        } else {
-            LOGF("[addon] Change Car selection lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarSelectionTarget)));
-        }
-
-        const lm_address_t changeCarCandidateValueTarget =
-            static_cast<lm_address_t>(module.base + kChangeCarCandidateValueRva);
-        if (LM_SigScan(kChangeCarCandidateValueSignature,
-                       changeCarCandidateValueTarget, 64) == changeCarCandidateValueTarget) {
-            lm_address_t changeCarCandidateValueTrampoline = 0;
-            if (LM_HookCode(changeCarCandidateValueTarget,
-                            reinterpret_cast<lm_address_t>(&HookedChangeCarCandidateValue),
-                            &changeCarCandidateValueTrampoline)) {
-                g_changeCarCandidateValue =
-                    reinterpret_cast<ChangeCarCandidateValueFn>(changeCarCandidateValueTrampoline);
-                LOGF("[addon] Change Car candidate-value lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTrampoline)));
-            } else {
-                LOGF("[addon] Change Car candidate-value lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
-            }
-        } else {
-            LOGF("[addon] Change Car candidate-value lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(changeCarCandidateValueTarget)));
-        }
-
-        const lm_address_t vehicleMenuRefreshTarget =
-            static_cast<lm_address_t>(module.base + kVehicleMenuRefreshRva);
-        if (LM_SigScan(kVehicleMenuRefreshSignature, vehicleMenuRefreshTarget, 64) ==
-            vehicleMenuRefreshTarget) {
-            lm_address_t vehicleMenuRefreshTrampoline = 0;
-            if (LM_HookCode(vehicleMenuRefreshTarget,
-                            reinterpret_cast<lm_address_t>(&HookedVehicleMenuRefresh),
-                            &vehicleMenuRefreshTrampoline)) {
-                g_vehicleMenuRefresh =
-                    reinterpret_cast<VehicleMenuRefreshFn>(vehicleMenuRefreshTrampoline);
-                LOGF("[addon] Vehicle menu-refresh lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTrampoline)));
-            } else {
-                LOGF("[addon] Vehicle menu-refresh lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
-            }
-        } else {
-            LOGF("[addon] Vehicle menu-refresh lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleMenuRefreshTarget)));
-        }
-
-        const lm_address_t vehicleMenuRefreshBindingTarget =
-            static_cast<lm_address_t>(module.base + kVehicleMenuRefreshBindingRva);
-        if (LM_SigScan(kVehicleMenuRefreshBindingSignature,
-                       vehicleMenuRefreshBindingTarget, 64) ==
-            vehicleMenuRefreshBindingTarget) {
-            lm_address_t vehicleMenuRefreshBindingTrampoline = 0;
-            if (LM_HookCode(
-                    vehicleMenuRefreshBindingTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedVehicleMenuRefreshBinding),
-                    &vehicleMenuRefreshBindingTrampoline)) {
-                g_vehicleMenuRefreshBinding =
-                    reinterpret_cast<VehicleMenuRefreshBindingFn>(
-                        vehicleMenuRefreshBindingTrampoline);
-                LOGF("[addon] Vehicle menu-refresh Scaleform-binding trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleMenuRefreshBindingTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleMenuRefreshBindingTrampoline)));
-            } else {
-                LOGF("[addon] Vehicle menu-refresh Scaleform-binding trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleMenuRefreshBindingTarget)));
-            }
-        } else {
-            LOGF("[addon] Vehicle menu-refresh Scaleform-binding signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     vehicleMenuRefreshBindingTarget)));
-        }
-
-        // Trace the next catalogue stage: resolving the ADDON's manufacturer row.
-        // These wrappers only observe lookups for the reserved test manufacturer.
-        const lm_address_t coreManufacturerFindByIdTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerFindByIdRva);
-        if (LM_SigScan(kManufacturerFindByIdSignature,
-                       coreManufacturerFindByIdTarget, 64) ==
-            coreManufacturerFindByIdTarget) {
-            lm_address_t coreManufacturerFindByIdTrampoline = 0;
-            if (LM_HookCode(coreManufacturerFindByIdTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerFindById),
-                            &coreManufacturerFindByIdTrampoline)) {
-                g_manufacturerFindById =
-                    reinterpret_cast<ManufacturerFindByIdFn>(
-                        coreManufacturerFindByIdTrampoline);
-                LOGF("[addon] ManufacturerList FindById lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerList FindById lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerList FindById lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindByIdTarget)));
-        }
-
-        const lm_address_t coreManufacturerFindIndexByIdTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerFindIndexByIdRva);
-        if (LM_SigScan(kManufacturerFindIndexByIdSignature,
-                       coreManufacturerFindIndexByIdTarget, 64) ==
-            coreManufacturerFindIndexByIdTarget) {
-            lm_address_t coreManufacturerFindIndexByIdTrampoline = 0;
-            if (LM_HookCode(coreManufacturerFindIndexByIdTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerFindIndexById),
-                            &coreManufacturerFindIndexByIdTrampoline)) {
-                g_manufacturerFindIndexById =
-                    reinterpret_cast<ManufacturerFindIndexByIdFn>(
-                        coreManufacturerFindIndexByIdTrampoline);
-                LOGF("[addon] ManufacturerList FindIndexById lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerList FindIndexById lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerList FindIndexById lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerFindIndexByIdTarget)));
-        }
-
-        // Reuse the established ManufacturerGroup Update-A/B hooks and exact
-        // signatures in lightweight mode. Do not install a second detour on the
-        // same two functions with alternate wrappers.
         const lm_address_t coreManufacturerGroupUpdateATarget =
             static_cast<lm_address_t>(module.base + kManufacturerGroupUpdateARva);
         if (LM_SigScan(kManufacturerGroupUpdateASignature,
@@ -13758,32 +13250,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         // Observe the final native catalogue predicate in lightweight mode.
         // This is the third condition after dirty20 and state+0xE8; its result
         // determines whether Update-A/B actually call sub_305C90.
-        const lm_address_t coreManufacturerGroupGateTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupGateContainsRva);
-        if (LM_SigScan(kManufacturerGroupGateContainsSignature,
-                       coreManufacturerGroupGateTarget, 64) ==
-            coreManufacturerGroupGateTarget) {
-            lm_address_t coreManufacturerGroupGateTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupGateTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupGateContains),
-                            &coreManufacturerGroupGateTrampoline)) {
-                g_manufacturerGroupGateContains =
-                    reinterpret_cast<ManufacturerGroupGateContainsFn>(
-                        coreManufacturerGroupGateTrampoline);
-                LOGF("[addon] ManufacturerGroup gate lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup gate lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup gate lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupGateTarget)));
-        }
-
-        // Trace the native parent->child hierarchy gate used by sub_305C90.
-        // This records only the ADDON row and the single root/category setup.
         const lm_address_t coreManufacturerGroupInsertTarget =
             static_cast<lm_address_t>(module.base + kManufacturerGroupInsertRva);
         if (LM_SigScan(kManufacturerGroupInsertSignature,
@@ -13811,32 +13277,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         // Observe the actual EasyDrive-menu query against the manufacturer
         // hierarchy. If it asks for the ADDON keys, log the result returned by
         // the native recursive availability test.
-        const lm_address_t coreManufacturerGroupQueryTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupQueryRva);
-        if (LM_SigScan(kManufacturerGroupQuerySignature,
-                       coreManufacturerGroupQueryTarget, 64) ==
-            coreManufacturerGroupQueryTarget) {
-            lm_address_t coreManufacturerGroupQueryTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupQueryTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupQuery),
-                            &coreManufacturerGroupQueryTrampoline)) {
-                g_manufacturerGroupQuery =
-                    reinterpret_cast<ManufacturerGroupQueryFn>(
-                        coreManufacturerGroupQueryTrampoline);
-                LOGF("[addon] ManufacturerGroup menu-query lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup menu-query lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup menu-query lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupQueryTarget)));
-        }
-
-        // Observe leaf checks in the recursive hierarchy evaluator. This
-        // catches reads made by consumers other than the sub_300CA0 wrapper.
         const lm_address_t coreManufacturerGroupRecursiveQueryTarget =
             static_cast<lm_address_t>(
                 module.base + kManufacturerGroupRecursiveQueryRva);
@@ -13871,545 +13311,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         // Trace the common hierarchy-node selection path used by the
         // manufacturer/vehicle UI callbacks. This is separate from the
         // recursive root query above and records the actual selected key.
-        const lm_address_t coreManufacturerGroupSelectTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupSelectRva);
-        if (LM_SigScan(kManufacturerGroupSelectSignature,
-                       coreManufacturerGroupSelectTarget, 64) ==
-            coreManufacturerGroupSelectTarget) {
-            lm_address_t coreManufacturerGroupSelectTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupSelectTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupSelect),
-                            &coreManufacturerGroupSelectTrampoline)) {
-                g_manufacturerGroupSelect =
-                    reinterpret_cast<ManufacturerGroupSelectFn>(
-                        coreManufacturerGroupSelectTrampoline);
-                LOGF("[addon] ManufacturerGroup selection-path lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup selection-path lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup selection-path lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupSelectTarget)));
-        }
-
-        // Observe the two EasyDrive UI adapters that lead into the native
-        // manufacturer/vehicle hierarchy selection path. These hooks only
-        // record their incoming values and preserve the original behavior.
-        const lm_address_t coreManufacturerScalarCallbackTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerScalarCallbackRva);
-        if (LM_SigScan(kManufacturerScalarCallbackSignature,
-                       coreManufacturerScalarCallbackTarget, 64) ==
-            coreManufacturerScalarCallbackTarget) {
-            lm_address_t coreManufacturerScalarCallbackTrampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerScalarCallbackTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerScalarCallback),
-                    &coreManufacturerScalarCallbackTrampoline)) {
-                g_manufacturerScalarCallback =
-                    reinterpret_cast<ManufacturerScalarCallbackFn>(
-                        coreManufacturerScalarCallbackTrampoline);
-                LOGF("[addon] Manufacturer scalar UI-callback trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarCallbackTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarCallbackTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer scalar UI-callback trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarCallbackTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer scalar UI-callback signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerScalarCallbackTarget)));
-        }
-
-        const lm_address_t coreManufacturerScalarSelectBranchTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerScalarSelectBranchRva);
-        if (LM_SigScan(kManufacturerScalarSelectBranchSignature,
-                       coreManufacturerScalarSelectBranchTarget, 64) ==
-            coreManufacturerScalarSelectBranchTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerScalarSelectBranchTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerScalarSelectBranch),
-                    &trampoline)) {
-                g_manufacturerScalarSelectBranch =
-                    reinterpret_cast<ManufacturerScalarSelectBranchFn>(
-                        trampoline);
-                LOGF("[addon] Manufacturer scalar selection-branch trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarSelectBranchTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         trampoline)));
-            } else {
-                LOGF("[addon] Manufacturer scalar selection-branch trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarSelectBranchTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer scalar selection-branch signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerScalarSelectBranchTarget)));
-        }
-
-        const lm_address_t coreManufacturerScalarFallbackTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerScalarFallbackRva);
-        if (LM_SigScan(kManufacturerScalarFallbackSignature,
-                       coreManufacturerScalarFallbackTarget, 64) ==
-            coreManufacturerScalarFallbackTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerScalarFallbackTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerScalarFallback),
-                    &trampoline)) {
-                g_manufacturerScalarFallback =
-                    reinterpret_cast<ManufacturerScalarFallbackFn>(
-                        trampoline);
-                LOGF("[addon] Manufacturer scalar fallback-branch trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarFallbackTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         trampoline)));
-            } else {
-                LOGF("[addon] Manufacturer scalar fallback-branch trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarFallbackTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer scalar fallback-branch signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerScalarFallbackTarget)));
-        }
-
-        const lm_address_t coreManufacturerSoloModeGateTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerSoloModeGateRva);
-        if (LM_SigScan(kManufacturerSoloModeGateSignature,
-                       coreManufacturerSoloModeGateTarget, 64) ==
-            coreManufacturerSoloModeGateTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerSoloModeGateTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerSoloModeGate),
-                    &trampoline)) {
-                g_manufacturerSoloModeGate =
-                    reinterpret_cast<ManufacturerSoloModeGateFn>(trampoline);
-                LOGF("[addon] Manufacturer Solo-mode gate trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerSoloModeGateTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         trampoline)));
-            } else {
-                LOGF("[addon] Manufacturer Solo-mode gate trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerSoloModeGateTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer Solo-mode gate signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerSoloModeGateTarget)));
-        }
-
-        const lm_address_t coreManufacturerScalarLookupTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerScalarLookupRva);
-        if (LM_SigScan(kManufacturerScalarLookupSignature,
-                       coreManufacturerScalarLookupTarget, 64) ==
-            coreManufacturerScalarLookupTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerScalarLookupTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerScalarLookup),
-                    &trampoline)) {
-                g_manufacturerScalarLookup =
-                    reinterpret_cast<ManufacturerScalarLookupFn>(trampoline);
-                LOGF("[addon] Manufacturer scalar lookup trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarLookupTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         trampoline)));
-            } else {
-                LOGF("[addon] Manufacturer scalar lookup trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerScalarLookupTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer scalar lookup signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerScalarLookupTarget)));
-        }
-
-        const lm_address_t coreManufacturerPairCallbackTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerPairCallbackRva);
-        if (LM_SigScan(kManufacturerPairCallbackSignature,
-                       coreManufacturerPairCallbackTarget, 64) ==
-            coreManufacturerPairCallbackTarget) {
-            lm_address_t coreManufacturerPairCallbackTrampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerPairCallbackTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerPairCallback),
-                    &coreManufacturerPairCallbackTrampoline)) {
-                g_manufacturerPairCallback =
-                    reinterpret_cast<ManufacturerPairCallbackFn>(
-                        coreManufacturerPairCallbackTrampoline);
-                LOGF("[addon] Manufacturer pair UI-callback trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerPairCallbackTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerPairCallbackTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer pair UI-callback trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerPairCallbackTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer pair UI-callback signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerPairCallbackTarget)));
-        }
-
-        // Trace the parallel category-based menu builder. Its source array
-        // is not the VehicleList table; log its count and whether the ADDON ID
-        // is present before it populates the secondary category hierarchy.
-        const lm_address_t coreManufacturerSecondaryCatalogBuildTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerSecondaryCatalogBuildRva);
-        if (LM_SigScan(kManufacturerSecondaryCatalogBuildSignature,
-                       coreManufacturerSecondaryCatalogBuildTarget, 64) ==
-            coreManufacturerSecondaryCatalogBuildTarget) {
-            lm_address_t coreManufacturerSecondaryCatalogBuildTrampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerSecondaryCatalogBuildTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerSecondaryCatalogBuild),
-                    &coreManufacturerSecondaryCatalogBuildTrampoline)) {
-                g_manufacturerSecondaryCatalogBuild =
-                    reinterpret_cast<ManufacturerSecondaryCatalogBuildFn>(
-                        coreManufacturerSecondaryCatalogBuildTrampoline);
-                LOGF("[addon] Secondary category catalogue lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerSecondaryCatalogBuildTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerSecondaryCatalogBuildTrampoline)));
-            } else {
-                LOGF("[addon] Secondary category catalogue lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerSecondaryCatalogBuildTarget)));
-            }
-        } else {
-            LOGF("[addon] Secondary category catalogue lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerSecondaryCatalogBuildTarget)));
-        }
-
-        // Observe which entries sub_3029D0 activates from the current
-        // resource-derived key set. This distinguishes a successful hierarchy
-        // insertion from a key that never becomes active/visible in Solo.
-        const lm_address_t coreManufacturerGroupMarkTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupMarkRva);
-        if (LM_SigScan(kManufacturerGroupMarkSignature,
-                       coreManufacturerGroupMarkTarget, 64) ==
-            coreManufacturerGroupMarkTarget) {
-            lm_address_t coreManufacturerGroupMarkTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupMarkTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupMark),
-                            &coreManufacturerGroupMarkTrampoline)) {
-                g_manufacturerGroupMark =
-                    reinterpret_cast<ManufacturerGroupMarkFn>(
-                        coreManufacturerGroupMarkTrampoline);
-                LOGF("[addon] ManufacturerGroup active-key marker lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup active-key marker lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup active-key marker lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupMarkTarget)));
-        }
-
-        // Trace the exact native resource predicates that reject records
-        // before sub_3029D0 marks manufacturer-category keys active.
-        const lm_address_t coreManufacturerResourceRecordFilterTarget =
-            static_cast<lm_address_t>(
-                module.base + kManufacturerResourceRecordFilterRva);
-        if (LM_SigScan(kManufacturerResourceRecordFilterSignature,
-                       coreManufacturerResourceRecordFilterTarget, 64) ==
-            coreManufacturerResourceRecordFilterTarget) {
-            lm_address_t coreManufacturerResourceRecordFilterTrampoline = 0;
-            if (LM_HookCode(
-                    coreManufacturerResourceRecordFilterTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedManufacturerResourceRecordFilter),
-                    &coreManufacturerResourceRecordFilterTrampoline)) {
-                g_manufacturerResourceRecordFilter =
-                    reinterpret_cast<ManufacturerResourceRecordFilterFn>(
-                        coreManufacturerResourceRecordFilterTrampoline);
-                LOGF("[addon] Manufacturer resource-record predicate reject trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerResourceRecordFilterTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerResourceRecordFilterTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer resource-record predicate reject trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreManufacturerResourceRecordFilterTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer resource-record predicate reject trace signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreManufacturerResourceRecordFilterTarget)));
-        }
-
-        // Observe the two native notifications that can set the EasyDrive
-        // manufacturer-group refresh flag. Keep these probes in lightweight mode
-        // so we can identify why Update-A/B never see dirty20 become 1.
-        const lm_address_t coreManufacturerGroupDirtyConditionalTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupDirtyConditionalRva);
-        if (LM_SigScan(kManufacturerGroupDirtyConditionalSignature,
-                       coreManufacturerGroupDirtyConditionalTarget, 64) ==
-            coreManufacturerGroupDirtyConditionalTarget) {
-            lm_address_t coreManufacturerGroupDirtyConditionalTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupDirtyConditionalTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtyConditional),
-                            &coreManufacturerGroupDirtyConditionalTrampoline)) {
-                g_manufacturerGroupDirtyConditional =
-                    reinterpret_cast<ManufacturerGroupDirtyConditionalFn>(
-                        coreManufacturerGroupDirtyConditionalTrampoline);
-                LOGF("[addon] ManufacturerGroup conditional-dirty lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup conditional-dirty lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup conditional-dirty lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtyConditionalTarget)));
-        }
-
-        const lm_address_t coreManufacturerGroupDirtySetTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupDirtySetRva);
-        if (LM_SigScan(kManufacturerGroupDirtySetSignature,
-                       coreManufacturerGroupDirtySetTarget, 64) ==
-            coreManufacturerGroupDirtySetTarget) {
-            lm_address_t coreManufacturerGroupDirtySetTrampoline = 0;
-            if (LM_HookCode(coreManufacturerGroupDirtySetTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupDirtySet),
-                            &coreManufacturerGroupDirtySetTrampoline)) {
-                g_manufacturerGroupDirtySet =
-                    reinterpret_cast<ManufacturerGroupDirtySetFn>(
-                        coreManufacturerGroupDirtySetTrampoline);
-                LOGF("[addon] ManufacturerGroup dirty-set lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTrampoline)));
-            } else {
-                LOGF("[addon] ManufacturerGroup dirty-set lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)));
-            }
-        } else {
-            LOGF("[addon] ManufacturerGroup dirty-set lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerGroupDirtySetTarget)));
-        }
-
-        // Trace the native state initializer that computes state+0xE8 by
-        // checking for the 0x45D55 component marker. This wrapper deliberately
-        // avoids the full resource-candidate scan used by diagnostics mode.
-        const lm_address_t coreManufacturerStateInitializeTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerStateInitializeRva);
-        if (LM_SigScan(kManufacturerStateInitializeSignature,
-                       coreManufacturerStateInitializeTarget, 64) ==
-            coreManufacturerStateInitializeTarget) {
-            lm_address_t coreManufacturerStateInitializeTrampoline = 0;
-            if (LM_HookCode(coreManufacturerStateInitializeTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerStateInitializeLightweight),
-                            &coreManufacturerStateInitializeTrampoline)) {
-                g_manufacturerStateInitialize =
-                    reinterpret_cast<ManufacturerStateInitializeFn>(
-                        coreManufacturerStateInitializeTrampoline);
-                LOGF("[addon] Manufacturer state-initialize lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer state-initialize lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer state-initialize lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateInitializeTarget)));
-        }
-
-        // Include the context-index/key mapping in lightweight traces. This
-        // is the native updater that selects the resource key from the context
-        // table before initializing the EasyDrive resource state.
-        const lm_address_t coreManufacturerContextUpdateTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerContextUpdateRva);
-        if (LM_SigScan(kManufacturerContextUpdateSignature,
-                       coreManufacturerContextUpdateTarget, 64) ==
-            coreManufacturerContextUpdateTarget) {
-            lm_address_t coreManufacturerContextUpdateTrampoline = 0;
-            if (LM_HookCode(coreManufacturerContextUpdateTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerContextUpdate),
-                            &coreManufacturerContextUpdateTrampoline)) {
-                g_manufacturerContextUpdate =
-                    reinterpret_cast<ManufacturerContextUpdateFn>(
-                        coreManufacturerContextUpdateTrampoline);
-                LOGF("[addon] Manufacturer context-update lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer context-update lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer context-update lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextUpdateTarget)));
-        }
-
-        const lm_address_t coreManufacturerContextSelectTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerContextSelectRva);
-        if (LM_SigScan(kManufacturerContextSelectSignature,
-                       coreManufacturerContextSelectTarget, 64) ==
-            coreManufacturerContextSelectTarget) {
-            lm_address_t coreManufacturerContextSelectTrampoline = 0;
-            if (LM_HookCode(coreManufacturerContextSelectTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerContextSelect),
-                            &coreManufacturerContextSelectTrampoline)) {
-                g_manufacturerContextSelect =
-                    reinterpret_cast<ManufacturerContextSelectFn>(
-                        coreManufacturerContextSelectTrampoline);
-                LOGF("[addon] Manufacturer context-source lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer context-source lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer context-source lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerContextSelectTarget)));
-        }
-
-        const lm_address_t coreManufacturerStateEnableTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerGroupStateEnableRva);
-        if (LM_SigScan(kManufacturerGroupStateEnableSignature,
-                       coreManufacturerStateEnableTarget, 64) ==
-            coreManufacturerStateEnableTarget) {
-            lm_address_t coreManufacturerStateEnableTrampoline = 0;
-            if (LM_HookCode(coreManufacturerStateEnableTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerGroupStateEnable),
-                            &coreManufacturerStateEnableTrampoline)) {
-                g_manufacturerGroupStateEnable =
-                    reinterpret_cast<ManufacturerGroupStateEnableFn>(
-                        coreManufacturerStateEnableTrampoline);
-                LOGF("[addon] Manufacturer state-enable lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer state-enable lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer state-enable lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerStateEnableTarget)));
-        }
-
-        // Observe entry into the EasyDrive resource-refresh routine itself.
-        const lm_address_t coreManufacturerResourceRefreshTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerResourceRefreshRva);
-        if (LM_SigScan(kManufacturerResourceRefreshSignature,
-                       coreManufacturerResourceRefreshTarget, 64) ==
-            coreManufacturerResourceRefreshTarget) {
-            lm_address_t coreManufacturerResourceRefreshTrampoline = 0;
-            if (LM_HookCode(coreManufacturerResourceRefreshTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerResourceRefresh),
-                            &coreManufacturerResourceRefreshTrampoline)) {
-                g_manufacturerResourceRefresh =
-                    reinterpret_cast<ManufacturerResourceRefreshFn>(
-                        coreManufacturerResourceRefreshTrampoline);
-                LOGF("[addon] Manufacturer resource-refresh lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer resource-refresh lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer resource-refresh lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceRefreshTarget)));
-        }
-
-        // Trace the sibling-resource selector used by sub_30BAA0. The hook
-        // itself filters to those two call sites in lightweight mode, so the
-        // bounded descriptor scan runs only during an EasyDrive refresh.
-        const lm_address_t coreManufacturerResourceSelectTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerResourceSelectRva);
-        if (LM_SigScan(kManufacturerResourceSelectSignature,
-                       coreManufacturerResourceSelectTarget, 64) ==
-            coreManufacturerResourceSelectTarget) {
-            lm_address_t coreManufacturerResourceSelectTrampoline = 0;
-            if (LM_HookCode(coreManufacturerResourceSelectTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerResourceSelect),
-                            &coreManufacturerResourceSelectTrampoline)) {
-                g_manufacturerResourceSelect =
-                    reinterpret_cast<ManufacturerResourceSelectFn>(
-                        coreManufacturerResourceSelectTrampoline);
-                LOGF("[addon] Manufacturer resource-select lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTrampoline)));
-            } else {
-                LOGF("[addon] Manufacturer resource-select lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
-            }
-        } else {
-            LOGF("[addon] Manufacturer resource-select lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerResourceSelectTarget)));
-        }
-
-
-        const lm_address_t vehicleDescriptorCatalogLoadTarget =
-            static_cast<lm_address_t>(module.base + kVehicleDescriptorCatalogLoadRva);
-        if (LM_SigScan(kVehicleDescriptorCatalogLoadSignature,
-                       vehicleDescriptorCatalogLoadTarget, 64) ==
-            vehicleDescriptorCatalogLoadTarget) {
-            lm_address_t vehicleDescriptorCatalogLoadTrampoline = 0;
-            if (LM_HookCode(
-                    vehicleDescriptorCatalogLoadTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedVehicleDescriptorCatalogLoad),
-                    &vehicleDescriptorCatalogLoadTrampoline)) {
-                g_vehicleDescriptorCatalogLoad =
-                    reinterpret_cast<VehicleDescriptorCatalogLoadFn>(
-                        vehicleDescriptorCatalogLoadTrampoline);
-                LOGF("[addon] vehicle-descriptor catalog passive trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleDescriptorCatalogLoadTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleDescriptorCatalogLoadTrampoline)));
-            } else {
-                LOGF("[addon] vehicle-descriptor catalog passive trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         vehicleDescriptorCatalogLoadTarget)));
-            }
-        } else {
-            LOGF("[addon] vehicle-descriptor catalog signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     vehicleDescriptorCatalogLoadTarget)));
-        }
-
         const lm_address_t coreEasyDriveSoloPopulateTarget =
             static_cast<lm_address_t>(module.base + kEasyDriveSoloPopulateRva);
         if (LM_SigScan(kEasyDriveSoloPopulateSignature,
@@ -14437,46 +13338,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             LOGF("[addon] EasyDrive Solo descriptor-population signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      coreEasyDriveSoloPopulateTarget)));
-        }
-
-        const lm_address_t easyDriveModelSelectTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveModelSelectRva);
-        if (LM_SigScan(kEasyDriveModelSelectSignature,easyDriveModelSelectTarget,64)==easyDriveModelSelectTarget) {
-            lm_address_t trampoline=0;
-            if (LM_HookCode(easyDriveModelSelectTarget,reinterpret_cast<lm_address_t>(&HookedEasyDriveModelSelect),&trampoline)) {
-                g_easyDriveModelSelect=reinterpret_cast<EasyDriveModelSelectFn>(trampoline);
-                LOGF("[addon] EasyDrive model-selection trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else LOGF("[addon] EasyDrive model-selection trace installation failed at %p",
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
-        } else LOGF("[addon] EasyDrive model-selection signature mismatch at %p",
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveModelSelectTarget)));
-
-        if (kEnableCarSwapActionTrace) {
-        // Trace EasyDrive's click dispatcher. sub_80E7A0 is not the CarSwap HSM
-        // dispatcher: it decodes EasyDrive events and routes child selection.
-        const lm_address_t easyDriveEventDispatchTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveEventDispatchRva);
-        if (LM_SigScan(kEasyDriveEventDispatchSignature,
-                       easyDriveEventDispatchTarget, 64) ==
-            easyDriveEventDispatchTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(easyDriveEventDispatchTarget,
-                            reinterpret_cast<lm_address_t>(&HookedEasyDriveEventDispatch),
-                            &trampoline)) {
-                g_easyDriveEventDispatch =
-                    reinterpret_cast<EasyDriveEventDispatchFn>(trampoline);
-                LOGF("[addon] EasyDrive action-event trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] EasyDrive action-event trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)));
-            }
-        } else {
-            LOGF("[addon] EasyDrive action-event signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveEventDispatchTarget)));
         }
 
         const lm_address_t easyDriveChildSelectTarget =
@@ -14507,24 +13368,15 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         if (LM_SigScan(kEasyDriveSelectedChildActivateSignature,
                        easyDriveSelectedChildActivateTarget, 64) ==
             easyDriveSelectedChildActivateTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(
-                    easyDriveSelectedChildActivateTarget,
-                    reinterpret_cast<lm_address_t>(&HookedEasyDriveSelectedChildActivate),
-                    &trampoline)) {
-                g_easyDriveSelectedChildActivate =
-                    reinterpret_cast<EasyDriveSelectedChildActivateFn>(trampoline);
-                LOGF("[addon] EasyDrive selected-child activation trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         easyDriveSelectedChildActivateTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] EasyDrive selected-child activation trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         easyDriveSelectedChildActivateTarget)));
-            }
+            g_easyDriveSelectedChildActivate =
+                reinterpret_cast<EasyDriveSelectedChildActivateFn>(
+                    static_cast<uintptr_t>(easyDriveSelectedChildActivateTarget));
+            LOGF("[addon] EasyDrive native selected-child activation resolved at %p",
+                 reinterpret_cast<void*>(static_cast<uintptr_t>(
+                     easyDriveSelectedChildActivateTarget)));
         } else {
-            LOGF("[addon] EasyDrive selected-child activation signature mismatch at %p",
+            g_easyDriveSelectedChildActivate = nullptr;
+            LOGF("[addon] EasyDrive native selected-child activation signature mismatch at %p",
                  reinterpret_cast<void*>(static_cast<uintptr_t>(
                      easyDriveSelectedChildActivateTarget)));
         }
@@ -15136,112 +13988,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
         } else LOGF("[addon] EasyDrive resource-record lookup signature mismatch at %p",
                     reinterpret_cast<void*>(static_cast<uintptr_t>(easyDriveResourceRecordFindTarget)));
 
-        const lm_address_t coreEasyDriveManufacturerListBuildTarget =
-            static_cast<lm_address_t>(module.base + kEasyDriveManufacturerListBuildRva);
-        if (LM_SigScan(kEasyDriveManufacturerListBuildSignature,
-                       coreEasyDriveManufacturerListBuildTarget, 64) ==
-            coreEasyDriveManufacturerListBuildTarget) {
-            lm_address_t coreEasyDriveManufacturerListBuildTrampoline = 0;
-            if (LM_HookCode(
-                    coreEasyDriveManufacturerListBuildTarget,
-                    reinterpret_cast<lm_address_t>(
-                        &HookedEasyDriveManufacturerListBuild),
-                    &coreEasyDriveManufacturerListBuildTrampoline)) {
-                g_easyDriveManufacturerListBuild =
-                    reinterpret_cast<EasyDriveManufacturerListBuildFn>(
-                        coreEasyDriveManufacturerListBuildTrampoline);
-                LOGF("[addon] EasyDrive Manufacturers collection passive trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreEasyDriveManufacturerListBuildTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreEasyDriveManufacturerListBuildTrampoline)));
-            } else {
-                LOGF("[addon] EasyDrive Manufacturers collection passive trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(
-                         coreEasyDriveManufacturerListBuildTarget)));
-            }
-        } else {
-            LOGF("[addon] EasyDrive Manufacturers collection signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(
-                     coreEasyDriveManufacturerListBuildTarget)));
-        }
-
-        const lm_address_t coreManufacturerCatalogBuildTarget =
-            static_cast<lm_address_t>(module.base + kManufacturerCatalogBuildRva);
-        if (LM_SigScan(kManufacturerCatalogBuildSignature,
-                       coreManufacturerCatalogBuildTarget, 64) ==
-            coreManufacturerCatalogBuildTarget) {
-            lm_address_t coreManufacturerCatalogBuildTrampoline = 0;
-            if (LM_HookCode(coreManufacturerCatalogBuildTarget,
-                            reinterpret_cast<lm_address_t>(&HookedManufacturerCatalogBuild),
-                            &coreManufacturerCatalogBuildTrampoline)) {
-                g_manufacturerCatalogBuild =
-                    reinterpret_cast<ManufacturerCatalogBuildFn>(
-                        coreManufacturerCatalogBuildTrampoline);
-                LOGF("[addon] Solo manufacturer-catalogue builder lightweight trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTrampoline)));
-            } else {
-                LOGF("[addon] Solo manufacturer-catalogue builder lightweight trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
-            }
-        } else {
-            LOGF("[addon] Solo manufacturer-catalogue builder lightweight signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(coreManufacturerCatalogBuildTarget)));
-        }
-
-    // Trace the Solo menu's two resource-derived candidate checks and the exact    // Trace the secondary Scaleform vehicle-list builder. This is observational:
-    // it preserves native output and records whether Test Car is present in its rows.
-    const lm_address_t vehicleSelectionListBuildTarget =
-        static_cast<lm_address_t>(module.base + kVehicleSelectionListBuildRva);
-    if (LM_SigScan(kVehicleSelectionListBuildSignature,
-                   vehicleSelectionListBuildTarget, 64) ==
-        vehicleSelectionListBuildTarget) {
-        lm_address_t vehicleSelectionListBuildTrampoline = 0;
-        if (LM_HookCode(vehicleSelectionListBuildTarget,
-                        reinterpret_cast<lm_address_t>(&HookedVehicleSelectionListBuild),
-                        &vehicleSelectionListBuildTrampoline)) {
-            g_vehicleSelectionListBuild =
-                reinterpret_cast<VehicleSelectionListBuildFn>(
-                    vehicleSelectionListBuildTrampoline);
-            LOGF("[addon] Secondary vehicle-selection list trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTrampoline)));
-        } else {
-            LOGF("[addon] Secondary vehicle-selection list trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)));
-        }
-    } else {
-        LOGF("[addon] Secondary vehicle-selection list trace signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(vehicleSelectionListBuildTarget)));
-    }
-
-
-    // Trace the Solo candidate marker-list builder without changing its output.
-    const lm_address_t soloMarkerListBuildTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerVehicleMarkerBuildRva);
-    if (LM_SigScan(kSoloManufacturerVehicleMarkerBuildSignature,
-                   soloMarkerListBuildTarget, 64) == soloMarkerListBuildTarget) {
-        lm_address_t soloMarkerListBuildTrampoline = 0;
-        if (LM_HookCode(soloMarkerListBuildTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerVehicleMarkerBuild),
-                        &soloMarkerListBuildTrampoline)) {
-            g_soloManufacturerVehicleMarkerBuild =
-                reinterpret_cast<SoloManufacturerVehicleMarkerBuildFn>(
-                    soloMarkerListBuildTrampoline);
-            LOGF("[addon] Solo candidate marker-list trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMarkerListBuildTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMarkerListBuildTrampoline)));
-        } else {
-            LOGF("[addon] Solo candidate marker-list trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloMarkerListBuildTarget)));
-        }
-    } else {
-        LOGF("[addon] Solo candidate marker-list trace signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloMarkerListBuildTarget)));
-    }
-
-    // resource record passed between them. These wrappers preserve all native returns.
     const lm_address_t soloConfigLookupTarget =
         static_cast<lm_address_t>(module.base + kSoloManufacturerConfigLookupRva);
     if (LM_SigScan(kSoloManufacturerConfigLookupSignature, soloConfigLookupTarget, 64) ==
@@ -15286,29 +14032,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(soloMembershipTarget)));
     }
 
-    const lm_address_t soloResourceItemTarget =
-        static_cast<lm_address_t>(module.base + kSoloManufacturerResourceItemEligibilityRva);
-    if (LM_SigScan(kSoloManufacturerResourceItemEligibilitySignature,
-                   soloResourceItemTarget, 64) == soloResourceItemTarget) {
-        lm_address_t soloResourceItemTrampoline = 0;
-        if (LM_HookCode(soloResourceItemTarget,
-                        reinterpret_cast<lm_address_t>(&HookedSoloManufacturerResourceItemEligibility),
-                        &soloResourceItemTrampoline)) {
-            g_soloManufacturerResourceItemEligibility =
-                reinterpret_cast<SoloManufacturerResourceItemEligibilityFn>(
-                    soloResourceItemTrampoline);
-            LOGF("[addon] Solo menu resource-item trace installed target=%p trampoline=%p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)),
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTrampoline)));
-        } else {
-            LOGF("[addon] Solo menu resource-item trace installation failed at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
-        }
-    } else {
-        LOGF("[addon] Solo menu resource-item signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(soloResourceItemTarget)));
-    }
-
         lm_address_t coreVehicleListLoaderTrampoline = 0;
         if (!LM_HookCode(target,
                          reinterpret_cast<lm_address_t>(&HookedVehicleListLoader),
@@ -15328,9 +14051,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
             InstallVehicleContextTraceHooks(module);
         InstallVehicleContextBatchGuardHook(module);
         InstallVehicleResourcePairLifecycleTraceHooks(module);
-        InstallVehicleResourceTargetTraceHooks(module);
-        InstallVehicleResourcePairScanTraceHook(module);
-        InstallVehicleResourcePairResetTraceHook(module);
         InstallVehicleResourceQueue2TraceHooks(module);
         return 0;
     }
