@@ -106,18 +106,22 @@ struct AddonDefinition {
 
 constexpr VehicleListStats kNoVehicleListStats = {};
 
-// Temporary, presentation-only test profile for TEST CAR 2. These values are
-// intentionally distinct from the donor so per-ADDON VehicleList overrides can
-// be verified. They do not modify the donor's Genesys/vehicle-physics resources.
+// Temporary, presentation-only YANGWANG U9 Xtreme profile for TEST CAR 2.
+// Manufacturer-published figures: 503.17 km/h top-speed record and 3019 PS
+// combined motor output. Convert speed to mph and PS to mechanical hp.
+// BYD has not published an official 0-60 mph acceleration time for the Xtreme,
+// so the separate VehicleList +0x40 acceleration field is deliberately inherited.
+// Rollout values are gameplay ratings, not manufacturer specifications.
+// None of these VehicleList values changes the donor's physics resources.
 constexpr uint32_t kTestCar2StatsMask =
-    kVehicleStatTopSpeed | kVehicleStatAcceleration | kVehicleStatPower |
+    kVehicleStatTopSpeed | kVehicleStatPower |
     kVehicleStatRolloutAcceleration | kVehicleStatRolloutTopSpeed |
     kVehicleStatRolloutControl | kVehicleStatRolloutStrength |
     kVehicleStatRolloutOffroad | kVehicleStatRolloutDrift |
     kVehicleStatRolloutNitrous;
 constexpr VehicleListStats kTestCar2Stats = {
-    250.0f, 3.2f, 800,
-    8.5f, 9.0f, 7.5f, 8.0f, 4.5f, 6.5f, 8.0f,
+    312.66f, 0.0f, 2978,
+    10.0f, 10.0f, 9.5f, 9.0f, 1.0f, 8.0f, 0.0f,
     0, 0, 0
 };
 
