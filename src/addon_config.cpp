@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,8 +24,14 @@ constexpr uint32_t kSharedSwapCarStringId = 2366058;
 constexpr uint32_t kMaximumAddonDefinitions = 256;
 constexpr size_t kMaximumJsonBytes = 1024 * 1024;
 
-std::vector<AddonDefinition> g_definitions;
-std::unordered_map<uint32_t, std::wstring> g_localizedStrings;
+std::vector<AddonDefinition>& DefinitionsStorage() {
+    static std::vector<AddonDefinition> value;
+    return value;
+}
+std::unordered_map<uint32_t, std::wstring>& LocalizedStringsStorage() {
+    static std::unordered_map<uint32_t, std::wstring> value;
+    return value;
+}
 
 struct JsonValue {
     enum class Kind { Null, Boolean, Number, String, Object, Array } kind = Kind::Null;
@@ -507,7 +514,7 @@ bool ParseDefinition(const std::string& json, const std::wstring& folder,
 void RegisterString(uint32_t id, const std::string& utf8) {
     std::wstring wide;
     if (Utf8ToWide(utf8, wide))
-        g_localizedStrings.emplace(id, std::move(wide));
+        LocalizedStringsStorage().emplace(id, std::move(wide));
 }
 
 uint32_t NextStringId(uint32_t& next) {
@@ -519,8 +526,8 @@ uint32_t NextStringId(uint32_t& next) {
 } // namespace
 
 bool LoadFromMods() {
-    g_definitions.clear();
-    g_localizedStrings.clear();
+    DefinitionsStorage().clear();
+    LocalizedStringsStorage().clear();
 
     wchar_t executable[MAX_PATH]{};
     if (!GetModuleFileNameW(nullptr, executable, MAX_PATH))
@@ -566,32 +573,32 @@ bool LoadFromMods() {
                  folderName.c_str(), error.c_str());
             continue;
         }
-        g_definitions.push_back(std::move(definition));
+        DefinitionsStorage().push_back(std::move(definition));
     } while (FindNextFileW(search, &entry));
     FindClose(search);
 
     if (!valid) {
-        g_definitions.clear();
+        DefinitionsStorage().clear();
         return false;
     }
 
-    std::sort(g_definitions.begin(), g_definitions.end(),
+    std::sort(DefinitionsStorage().begin(), DefinitionsStorage().end(),
               [](const AddonDefinition& a, const AddonDefinition& b) {
                   return a.vehicleId < b.vehicleId;
               });
-    if (g_definitions.size() > kMaximumAddonDefinitions) {
+    if (DefinitionsStorage().size() > kMaximumAddonDefinitions) {
         LOGF("[addon][json] too many ADDON definitions: %zu (maximum %u)",
-             g_definitions.size(), kMaximumAddonDefinitions);
-        g_definitions.clear();
+             DefinitionsStorage().size(), kMaximumAddonDefinitions);
+        DefinitionsStorage().clear();
         return false;
     }
 
     std::unordered_set<uint32_t> vehicleIds;
-    std::unordered_map<uint32_t, std::pair<std::string, uint32_t>> customMakers;
-    for (const AddonDefinition& definition : g_definitions) {
+    std::map<uint32_t, std::pair<std::string, uint32_t>> customMakers;
+    for (const AddonDefinition& definition : DefinitionsStorage()) {
         if (!vehicleIds.insert(definition.vehicleId).second) {
             LOGF("[addon][json] duplicate vehicleId=%u", definition.vehicleId);
-            g_definitions.clear();
+            DefinitionsStorage().clear();
             return false;
         }
         if (definition.manufacturerName.empty())
@@ -601,7 +608,7 @@ bool LoadFromMods() {
             found->second.first != definition.manufacturerName) {
             LOGF("[addon][json] manufacturerId=%08X has conflicting names",
                  definition.manufacturerId);
-            g_definitions.clear();
+            DefinitionsStorage().clear();
             return false;
         }
         customMakers.emplace(definition.manufacturerId,
@@ -613,7 +620,7 @@ bool LoadFromMods() {
         maker.second.second = NextStringId(nextStringId);
         RegisterString(maker.second.second, maker.second.first);
     }
-    for (AddonDefinition& definition : g_definitions) {
+    for (AddonDefinition& definition : DefinitionsStorage()) {
         const auto maker = customMakers.find(definition.manufacturerId);
         if (maker != customMakers.end())
             definition.manufacturerNameStringId = maker->second.second;
@@ -625,8 +632,8 @@ bool LoadFromMods() {
     }
 
     LOGF("[addon][json] loaded %zu ADDON definition(s); %zu in-memory LocalisedText string(s) registered",
-         g_definitions.size(), g_localizedStrings.size());
-    for (const AddonDefinition& definition : g_definitions) {
+         DefinitionsStorage().size(), LocalizedStringsStorage().size());
+    for (const AddonDefinition& definition : DefinitionsStorage()) {
         LOGF("[addon][json] vehicle=%u donor=%u manufacturer=%08X model=%s year=%u statsMask=%08X folder=%ls",
              definition.vehicleId, definition.donorVehicleId, definition.manufacturerId,
              definition.model.c_str(), definition.vehicleListStats.year,
@@ -636,11 +643,11 @@ bool LoadFromMods() {
 }
 
 const std::vector<AddonDefinition>& Definitions() {
-    return g_definitions;
+    return DefinitionsStorage();
 }
 
 const std::unordered_map<uint32_t, std::wstring>& LocalizedStrings() {
-    return g_localizedStrings;
+    return LocalizedStringsStorage();
 }
 
 } // namespace addon_config
