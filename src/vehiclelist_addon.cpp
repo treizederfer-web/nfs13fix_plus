@@ -6610,9 +6610,16 @@ void AppendAddonCarSwapCandidate(void* self)
             ReadAddonPlayerEntityContext(object, playerEntityIndex,
                                          playerContextValue, playerEntityObject,
                                          playerEntityField164, playerEntityField168);
-        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X entity={object:%08X,readable:%u,field164:%08X,field168:%08X,matches:%u}",
+        // sub_747AA0 snapshots this raw state value before populating native rows.
+        // Its semantic name is not established yet; correlate it passively with
+        // the VehicleId in any row carrying the player's +0x164 context.
+        uint32_t profileField970C = 0xFFFFFFFFu;
+        const bool profileField970CReadable =
+            ReadU32(object + 0x970C, profileField970C);
+        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X profile970C={readable:%u,value:%08X} entity={object:%08X,readable:%u,field164:%08X,field168:%08X,matches:%u}",
              hit, playerContextReadable ? 1u : 0u,
              playerEntityIndex, playerContextValue,
+             profileField970CReadable ? 1u : 0u, profileField970C,
              static_cast<uint32_t>(playerEntityObject),
              playerEntityObject ? 1u : 0u,
              playerEntityField164, playerEntityField168,
@@ -6642,6 +6649,13 @@ void AppendAddonCarSwapCandidate(void* self)
                      hit, i, static_cast<uint32_t>(nativeRow),
                      readable ? 1u : 0u, donorRow ? 1u : 0u,
                      keyA, vehicleId, keyB, field6C, spawn);
+            }
+            if (readable && playerContextReadable &&
+                spawn == playerContextValue) {
+                LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context-row hit=%u index=%u vehicleId=%u context=%08X profile970CMatchesVehicle=%u",
+                     hit, i, vehicleId, spawn,
+                     profileField970CReadable &&
+                         profileField970C == vehicleId ? 1u : 0u);
             }
 
             // For donor-matching rows, capture the complete 160-byte HSM candidate
