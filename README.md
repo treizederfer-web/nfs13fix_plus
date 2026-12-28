@@ -31,27 +31,31 @@ Disable Steam Input). With Steam Input on, Steam takes over the controller and t
 
 ## Steering response (experimental)
 
-NFS13Fix can optionally install the MW2012 **QuickSteer** response hook, adapted from the
-[Realistic Plugin for MW2012](https://github.com/treizederfer-web/Realistic-Plugin-For-MW2012).
-Despite the source plugin's checkbox being called "Enable Raw Input", this is **not** a
-Windows Raw Input device API and it does not poll the controller faster. It intercepts the
-game's player-car steering update after input has already been acquired, then applies the
-plugin's steering response curve.
+NFS13Fix can optionally install its player-car steering response hook. It does **not** use
+Windows Raw Input or poll the controller faster: it processes the steering value after the game
+has already acquired controller/keyboard input.
+
+The response is deliberately progressive rather than an instantaneous write. A small,
+monotonic response curve is followed by a time-based smoothing filter, so the steering builds
+toward the requested value over a short interval. The filter uses elapsed time, not a fixed
+number of frames, to keep its feel consistent at different frame rates.
 
 Add these keys to `NFS13Fix.ini`:
 
 ```ini
 [Fix]
 QuickSteer=1
-SteeringLinearity=50
+SteeringLinearity=52
+SteeringSmoothing=32
 ```
 
 - `QuickSteer=0` leaves the game untouched (default); `1` enables the optional player-car hook.
-- `SteeringLinearity=50` is neutral. Values above 50 sharpen the response near centre; values below 50 soften it. The supported INI range is 1–99.
-- This setting is independent of `SDLInput`. SDL already polls controller state on its own thread; QuickSteer changes how the game turns the acquired steering value into vehicle response, not the controller's hardware/reporting latency.
+- `SteeringLinearity=50` leaves the response curve neutral. Values slightly above 50 add a modest amount of centre response; values below 50 soften it. Supported range: 1–99.
+- `SteeringSmoothing` is the response time constant in milliseconds (10–100). The default 32 ms is designed as a compromise: responsive initial steering without an abrupt full steering change. Higher values are smoother/slower; lower values are more immediate.
+- These settings are independent of `SDLInput`. SDL continues to poll controller state on its own thread; this hook changes only the vehicle-side steering response.
 - The hook only installs when both MW2012 code signatures are unique and the original seven-byte instruction matches. If the signatures are absent or ambiguous, the feature fails closed and leaves the original game code untouched.
 
-The feature is experimental. A successful build/signature match is not proof of a measured input-latency reduction; confirm steering feel and stability in-game before keeping it enabled.
+The feature remains experimental until its response and stability are confirmed in-game.
 
 ## The mods folder
 
