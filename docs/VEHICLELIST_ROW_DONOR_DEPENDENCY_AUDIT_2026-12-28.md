@@ -215,3 +215,14 @@ Runtime commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive
 The read occurs only on the first two passive trace hits. It does not feed the ADDON candidate builder, change its arguments, or modify controller state. At the time this note is written, Windows x86 CI/runtime verification for commit `4b16e23738aa34954832660fa10184b3f1cf5af4` is pending.
 
 **Still not proven:** whether the player's context `+0x164) is the correct `spawnParameter` for direct ADDON swap at the current player transform. Treat it as a comparison candidate, not an implementation decision, until the passive log and native transition behavior are reviewed.
+
+
+### 9.1 Passive comparison build verified (2026-12-28)
+
+- Source commit: `4b16e23738aa34954832660fa10184b3f1cf5af4`.
+- GitHub Actions [run 52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145): completed successfully; Windows x86 configure/build and steering response tests all passed.
+- Artifact ID: `18057533448`, archive contains only `NFS13Fix.asi` (9,442,816 bytes).
+- ZIP SHA-256: `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`.
+- ASI SHA-256: `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`.
+
+This only verifies compilation/tests. The passive calls to `sub_83BED0` and the raw native-row trace have not yet been validated in-game. New lines are `phase=player-context` and `phase=native-row-raw`, limited to the first two CarSwap candidate-table builds when `CarSwapCandidateBuildTrace=1`. No candidate builder arguments or controller state are modified by the trace code.

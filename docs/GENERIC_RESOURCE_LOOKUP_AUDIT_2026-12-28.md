@@ -466,3 +466,8 @@ This narrows the no-donor problem to the candidate-context object and transition
 The native controller baseline in `sub_758F00` reads the current player's entity index at profile `+0xA0), obtains that entity object's `+0x164) value through `sub_83BED0), and writes it into controller `+0x9704/+0x9708). The `sub_747A00` path also stores a resolved candidate entity object's `+0x164) in a context descriptor `+0x34), which is used by a branch of `sub_75F190` when no selected HSM row index is active.
 
 NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a passive `phase=player-context` record with the current player's entity index and `+0x164) value on the first two trace hits. It is a read-only comparison and is **not** passed into CarSwap. CI status at time of writing: pending. Do not equate this player context with the correct no-spot ADDON spawn parameter until runtime evidence is examined.
+
+
+## 21. Player-context passive trace build verification
+
+NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds `phase=player-context` to compare the current player's entity context (`sub_83BED0` / entity object `+0x164)) with donor-matched HSM raw rows. Windows x86 CI [run 52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145) passed build and existing tests. The verified ASI SHA-256 is `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`; ZIP SHA-256 `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`. This remains **in-game untested**; no production CarSwap behavior uses the player-context value.

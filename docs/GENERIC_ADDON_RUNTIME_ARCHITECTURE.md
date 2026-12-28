@@ -312,3 +312,10 @@ The passive raw-row trace on commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` c
 Static PC disassembly shows `sub_758F00` reading the player's entity index from the player profile `+0xA0), calling `sub_83BED0`, and storing the resulting entity-object `+0x164) into controller `+0x9704/+0x9708). Separately, `sub_747A00` stores a resolved candidate entity object's same `+0x164) value at context descriptor `+0x34); `sub_75F190` uses that descriptor field as an alternative to an active HSM row `+0x70) in one controller branch.
 
 Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive `phase=player-context` log so the current-player entity index and +0x164 value can be compared against donor-matching HSM raw rows. This value is diagnostic only; it is not supplied to the ADDON candidate builder. CI pending at time of writing. No no-spot spawn parameter has been selected or implemented.
+
+
+## 16. Passive player-context trace — CI verified, in-game pending
+
+Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded read-only sample of the player entity index and its `+0x164` context value, next to the existing full 160-byte raw dumps of donor-matching HSM rows. CI [52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145) passed Windows x86 build and tests. The verified ASI SHA-256 is `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`; archive SHA-256 `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`.
+
+This is diagnostics only and does not change the CarSwap builder inputs. The game has not yet been run with this build. The next runtime capture should contain both `phase=player-context` and `phase=native-row-raw` on trace hits 1 and 2. Compare the player's `context164` with the three prior GT-R values before deciding whether it is a candidate no-spot parameter.
