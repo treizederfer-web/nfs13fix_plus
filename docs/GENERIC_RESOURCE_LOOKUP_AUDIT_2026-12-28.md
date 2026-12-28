@@ -313,3 +313,12 @@ Ces deux hooks sont les suspects ciblés ; aucune causalité n'est démontrée. 
 
 ### Procédure d'isolation
 Désactiver temporairement QuickSteer et le traceur CarSwap ensemble sur le même binaire. Ensuite, si le jeu démarre, tester chaque option seule dans des démarrages séparés. Si le crash persiste alors que les deux options sont à 0, chercher le code d'exception/module/offset via Windows Error Reporting avant toute nouvelle modification runtime. Ne pas modifier le spawnParameter au hasard.
+
+
+## 12. Résultat A/B utilisateur : CarSwapCandidateBuildTrace est la cause isolée
+
+L'utilisateur a confirmé le contrôle A/B suivant : QuickSteer est resté activé (à 1), les autres réglages n'ont pas changé, et le jeu redevient normal uniquement en passant `CarSwapCandidateBuildTrace` de 1 à 0. La fonction de trace CarSwap est donc la cause isolée du crash du build testé. QuickSteer est innocent dans cet essai.
+
+Le traceur actuel installe un detour via `LM_HookCode` sur `sub_73B440` (`0x0073B440`), puis fait passer les appels natifs par `HookedCarSwapCandidateBuild`. Il n'est pas encore établi si la panne intervient dans l'installation du detour, l'ABI/trampoline ou l'exécution du callback. Le log n'avait pas de ligne callback, seulement la confirmation d'installation.
+
+Décision : remplacer cette instrumentation par une trace passive sans detour sur le constructeur natif. `AppendAddonCarSwapCandidate` dispose déjà du tableau des candidats natifs et effectue déjà l'appel ADDON au constructeur. Lire un échantillon borné de lignes candidates (premières lignes + ligne donneur explicitement), puis enregistrer les arguments et le résultat autour de l'appel ADDON direct. Cela doit fournir les observations comparatives nécessaires sans installer de hook additionnel sur `sub_73B440`.
