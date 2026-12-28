@@ -6847,7 +6847,7 @@ int __fastcall HookedCarSwapCandidateBuild(
         for (uint32_t i = 0; i < 8; ++i)
             ReadU32(row + 0x40u + i * 4u, transform[i]);
         LOGF("[addon][carswap-candidate-build] hit=%u addonSelection=%u addonHit=%u row=%08X caller=%08X args={%08X,%08X,%08X,%08X,%08X} keys={%08X,%u,%08X,%08X,%08X} transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} result=%d",
-             hit, addonSelectionKey, addonHit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
+             hit, static_cast<uint32_t>(addonSelectionKey), addonHit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
              a2, a3, a4, a5, a6, keyA, vehicleId, keyB, field6C, field70,
              transform[0], transform[1], transform[2], transform[3],
              transform[4], transform[5], transform[6], transform[7], result);
