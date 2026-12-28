@@ -1907,8 +1907,6 @@ constexpr uintptr_t kCarSwapCandidateEligibilityRva = 0x00342400; // IDA sub_742
 const char kCarSwapCandidateEligibilitySignature[] = "51 A1 ? ? ? ? 53 56 8B F1 57";
 // Observe the zero-spatial-key candidate constructor used by the nearby-spot path.
 constexpr uintptr_t kCarSwapCandidateBuildRva = 0x0033B440; // IDA sub_73B440
-const char kCarSwapCandidateBuildSignature[] =
-    "56 8B F1 E8 ? ? ? ? 8B 44 24 08 8B 4C 24 0C 8B 54 24 10 89 46 64 8B 44 24 14 89 4E 70";
 // Observe how CarSwap resolves the key used by UsedSpotBefore (including the
 // native -1 no-spot sentinel) and how candidate rows advance through sub_75D290.
 constexpr uintptr_t kCarSwapJackspotLookupRva = 0x002FA850; // IDA sub_6FA850
