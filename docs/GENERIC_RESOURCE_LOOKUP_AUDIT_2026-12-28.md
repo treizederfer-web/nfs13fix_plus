@@ -343,3 +343,27 @@ The prior sections describing installation of the constructor detour are histori
 
 ### Final passive-trace build verification
 Final runtime source commit: `4b78dbdfade0de4f82a60686cc2f1a8039c61680`. Windows x86 workflow run `52303529454` completed successfully: Win32 build passed, `steering_response_test` passed, ASI artifact uploaded. ASI SHA-256: `35941d565ccbe40dd669c5f4d85f3eed79fa712bac54f1bf352bbcf72abef5b6`. Artifact ZIP SHA-256: `c7c16d8604fe8fb9aece6f217d93130286afa9e2906941699fc8bd7425830291` (contains only `NFS13Fix.asi`). Runtime validation remains pending: launch with the new ASI and `CarSwapCandidateBuildTrace=1`, confirm no crash and inspect `mode=passive` entries. The old detour build `c3ea656` must not be used for this test.
+
+
+## 14. Runtime validation of passive CarSwap snapshots and steering feedback (28 December 2026)
+
+The latest published user log is `dumps-and-other-files/NFS13Fix.log`, blob SHA `f975577f62e4abfb668a8c233d43706d923935e9` (285 lines).
+
+The log confirms:
+- `CarSwapCandidateBuildTrace=1` starts with the explicit message `passive; no sub_73B440 detour`.
+- Two candidate-table rebuilds were observed in passive mode.
+- Each rebuild saw 184 native entries and appended ADDON VehicleId `2000000100` at index 184 (`184 -> 185`).
+- The ADDON no-Jack-Spot EasyDrive child was added, and the candidate action was armed with `result=READY`, `transform=player`.
+- The sampled handling and resource-key lookups resolve through ADDON keys; there is no donor-fallback line in this capture.
+- No crash/exception marker appears. This capture validates the passive trace path for this session; it does not by itself prove every later in-game swap transition.
+
+### QuickSteer source correction
+
+The same log reports the old runtime settings `SteeringLinearity=5`, `SteeringSmoothing=80` and confirms that the hook installed at structure offset `0x1BF0`.
+
+Source review found that the previous quadratic response curve only mildly softened partial stick values even at linearity 5. More importantly, `Filter::Update` set its stored output to zero whenever the measured frame delta exceeded 100 ms. A collision/recovery pause could therefore appear to deactivate and reactivate the steering filter.
+
+Commit `958dfcf4d749be54a922fd3d461655f6bb1e9ffc` changes the curve to a stronger monotonic power curve, expands smoothing to 10–300 ms (default 160 ms), and preserves the last filter output across long stalls instead of resetting it. Unit tests now cover strong softening at linearity 5, monotonicity at several linearity levels, and continuity after a long pause.
+
+At the time this note was written, Windows x86 CI run `52306401757` was still in progress. Runtime stability and steering feel remain unverified until the CI artifact is built and tested in game. For the next in-game pass, keep `SteeringLinearity=5` and set `SteeringSmoothing=160` (the existing INI value of 80 will remain unless manually changed).
+
