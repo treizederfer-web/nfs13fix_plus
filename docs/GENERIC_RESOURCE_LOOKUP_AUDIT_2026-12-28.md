@@ -221,14 +221,14 @@ This proves only that the currently tested donor row supplies 0x00124627 to the 
 
 ### Diagnostic gap / next proof
 
-The source contains HookedCarSwapCandidateBuild for sub_73B440, which can record its five scalar arguments and resulting row fields for the first 32 calls. The retrieved log does not contain the corresponding candidate-row-build hook installation line or any [addon][carswap-candidate-build] record, so it does not establish those constructor arguments independently.
+The source contained HookedCarSwapCandidateBuild for sub_73B440, but the original installer was nested inside kEnableCarSwapDetailedTracing=false. The retrieved log therefore had no candidate-row-build hook installation line or [addon][carswap-candidate-build] records, and it did not establish the constructor arguments independently. This gating has now been corrected with the isolated CarSwapCandidateBuildTrace setting described in section 9.
 
 The IDA Pro MCP health/analysis endpoint returned HTTP 429 during this pass. No decompilation-based semantic claim about spawnParameter is made.
 
 Next:
-1. Confirm the currently deployed build contains and installs the candidate-row-build trace with diagnostics disabled (or add a dedicated opt-in trace switch if its installation is gated).
-2. Capture native builder input/output for several vanilla candidates, not only the current donor.
-3. Identify the producer and consumer of candidate +0x70; determine whether it is a spawn descriptor, vehicle class/lookup key, or another native parameter.
+1. Run the new isolated trace for a short capture with Log=1, AddonDiagnostics=0 and CarSwapCandidateBuildTrace=1.
+2. Confirm the targeted hook installation line, then collect the first 32 general calls plus the 32 ADDON-keyed calls from sub_73B440.
+3. Compare native candidate inputs/outputs with the ADDON call; identify the producer and consumer of candidate +0x70 and determine whether it is a spawn descriptor, vehicle class/lookup key or another native parameter.
 4. Only then replace the donor lookup with a documented package-owned/default value and validate CarSwap on at least two structurally different ADDONs.
 
 Do not pass zero, invent a value, or borrow a value from an arbitrary vanilla vehicle as a workaround.
@@ -268,3 +268,32 @@ Implementation commits:
 - ADDON-targeted sample budget: `bc9e10fc4c7f0a487c57081ba3f422a3f2d5c42b`.
 
 The trace does not alter constructor arguments or the candidate row. It is intended to establish whether `spawnParameter` varies between native vehicles and which value is passed specifically when selectionKey is an ADDON VehicleId. The semantic meaning of `+0x70` remains unresolved until the trace is captured and the native consumers are reverse-engineered.
+
+
+## 10. CarSwap trace implementation and Windows x86 build verification
+
+The isolated trace is now implemented and compiled.
+- INI setting: CarSwapCandidateBuildTrace=0 by default; requires Log=1.
+- It is independent of AddonDiagnostics, full HSM state tracing and Jack Spot diagnostics.
+- The hook reports the five scalar sub_73B440 arguments, caller, candidate row fields and transform words.
+- Sampling includes the first 32 calls overall plus the first 32 calls whose selection key is a configured ADDON VehicleId, so the trace cannot miss the ADDON row merely because many native candidates were built earlier.
+
+Commits:
+- Dedicated setting/installer: 6302e499087888c77143781bc3157ce0f65c13d8.
+- ADDON-targeted sample window: bc9e10fc4c7f0a487c57081ba3f422a3f2d5c42b.
+- Final log argument-format fix: c3ea656bae7f0cc062c0627dd7c448c358285f2d.
+- README test instructions: 7ce618c87742b3836adbf4abd6e576094c5c6158.
+- This audit update follows the earlier lookup inventory.
+
+GitHub Actions Windows x86 run 52296497357 on commit c3ea656 completed successfully:
+- CMake configure succeeded.
+- Release Win32 NFS13Fix.asi build succeeded.
+- CTest: steering_response_test passed (1/1).
+- Workflow artifact NFS13Fix-win32 was uploaded.
+
+Artifact verification:
+- NFS13Fix.asi SHA-256: 39630d1d27b37aed5f5c66c94d388768df33ac0de7e038f142c52262369823b7.
+- Test package ZIP SHA-256: 7fd3292309a6fbd80138cafb491727b21181fd97993c3bad9a1d37ed9c87eda9.
+- Package includes the exact CI-built ASI and README; no modified INI is bundled.
+
+The remaining required evidence is a short in-game NFS13Fix.log capture with the targeted setting enabled. Do not remove the donorVehicleId +0x70 lookup or guess a replacement until the native trace and consumers have been analyzed.
