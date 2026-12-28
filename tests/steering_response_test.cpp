@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 namespace {
 
@@ -47,13 +48,19 @@ int main()
     Check(ShapeInput(0.2f, 25) < 0.2f, "values below 50 soften response");
     Check(ShapeInput(0.2f, 5) < ShapeInput(0.2f, 25),
           "lower values soften progressively");
+    Check(ShapeInput(0.5f, 5) < 0.20f,
+          "minimum linearity strongly softens half-stick input");
+    Check(ShapeInput(0.25f, 5) < 0.05f,
+          "minimum linearity heavily softens small partial input");
 
-    float previous = 0.0f;
-    for (int i = 0; i <= 100; ++i) {
-        const float input = static_cast<float>(i) / 100.0f;
-        const float output = ShapeInput(input, 52);
-        Check(output >= previous, "response curve is monotonic");
-        previous = output;
+    for (const int linearity : {5, 25, 50, 52, 99}) {
+        float previous = 0.0f;
+        for (int i = 0; i <= 100; ++i) {
+            const float input = static_cast<float>(i) / 100.0f;
+            const float output = ShapeInput(input, linearity);
+            Check(output >= previous, "response curve is monotonic");
+            previous = output;
+        }
     }
 
     Filter filter;
@@ -83,10 +90,14 @@ int main()
           "response remains consistent at 60 and 144 FPS");
 
     Filter afterPause;
-    afterPause.Update(0.8f, 52, 32, dt);
-    const float resumed = afterPause.Update(0.8f, 52, 32, 0.5f);
-    Check(resumed > 0.0f && resumed < ShapeInput(0.8f, 52),
-          "long pause resets safely and resumes with a ramp");
+    float beforePause = 0.0f;
+    for (int i = 0; i < 8; ++i)
+        beforePause = afterPause.Update(0.8f, 5, 180, dt);
+    const float resumed = afterPause.Update(0.8f, 5, 180, 0.5f);
+    Check(resumed > beforePause,
+          "long pause preserves filter state and continues toward the target");
+    Check(resumed < ShapeInput(0.8f, 5),
+          "long pause is capped to one frame and cannot cause a steering jump");
 
     if (failures != 0) {
         std::printf("%d steering response test(s) failed.\n", failures);

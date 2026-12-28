@@ -25,7 +25,7 @@ volatile float g_rawSteering = 0.0f;
 volatile float g_filteredSteering = 0.0f;
 volatile float g_steeringMultiplier = -0.61f;
 volatile int g_steeringLinearity = 52;
-volatile int g_steeringSmoothingMs = 32;
+volatile int g_steeringSmoothingMs = 160;
 }
 
 namespace {
@@ -298,7 +298,7 @@ void Init(bool enabled, int linearity, int smoothingMs)
     }
 
     g_steeringLinearity = std::clamp(linearity, 1, 99);
-    g_steeringSmoothingMs = std::clamp(smoothingMs, 10, 100);
+    g_steeringSmoothingMs = std::clamp(smoothingMs, 10, 300);
     QueryPerformanceFrequency(&g_qpcFrequency);
     LOGF("[steer] QuickSteer requested (linearity=%d, smoothing=%dms)",
          g_steeringLinearity, g_steeringSmoothingMs);

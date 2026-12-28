@@ -35,27 +35,29 @@ NFS13Fix can optionally install its player-car steering response hook. It does *
 Windows Raw Input or poll the controller faster: it processes the steering value after the game
 has already acquired controller/keyboard input.
 
-The response is deliberately progressive rather than an instantaneous write. A small,
-monotonic response curve is followed by a time-based smoothing filter, so the steering builds
-toward the requested value over a short interval. The filter uses elapsed time, not a fixed
-number of frames, to keep its feel consistent at different frame rates.
+The response is deliberately progressive rather than an instantaneous write. A monotonic
+power curve shapes partial stick input, followed by a time-based smoothing filter. Lower
+linearity values increasingly soften small and medium stick movements without reducing
+full-lock steering. The filter uses elapsed time, not a fixed number of frames, to keep its
+feel consistent at different frame rates. Long frame stalls (including collision transitions)
+preserve the current filter state rather than resetting QuickSteer.
 
 Add these keys to `NFS13Fix.ini`:
 
 ```ini
 [Fix]
 QuickSteer=1
-SteeringLinearity=52
-SteeringSmoothing=32
+SteeringLinearity=25
+SteeringSmoothing=160
 ```
 
 - `QuickSteer=0` leaves the game untouched (default); `1` enables the optional player-car hook.
-- `SteeringLinearity=50` leaves the response curve neutral. Values slightly above 50 add a modest amount of centre response; values below 50 soften it. Supported range: 1–99.
-- `SteeringSmoothing` is the response time constant in milliseconds (10–100). The default 32 ms is designed as a compromise: responsive initial steering without an abrupt full steering change. Higher values are smoother/slower; lower values are more immediate.
+- `SteeringLinearity=50` leaves the response curve neutral. Lower values increasingly soften partial stick movement; `5` is the strongest softening. Values above 50 add centre response. Supported range: 1–99.
+- `SteeringSmoothing` is the response time constant in milliseconds (10–300). The default 160 ms gives a noticeably smoother, slower build-up. Higher values are smoother/slower; lower values are more immediate.
 - These settings are independent of `SDLInput`. SDL continues to poll controller state on its own thread; this hook changes only the vehicle-side steering response.
 - The hook only installs when both MW2012 code signatures are unique and the original seven-byte instruction matches. If the signatures are absent or ambiguous, the feature fails closed and leaves the original game code untouched.
 
-The feature remains experimental until its response and stability are confirmed in-game.
+The feature remains experimental until its response and stability are confirmed in-game, especially across collisions and vehicle recovery.
 
 ## The mods folder
 

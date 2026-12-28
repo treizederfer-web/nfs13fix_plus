@@ -26,10 +26,10 @@ const char kDefaults[] =
     "\r\n"
     "; optional player-car steering response hook (not Windows Raw Input); 0 = off\r\n"
     "QuickSteer=0\r\n"
-    "; response curve: 50 = neutral, slightly above 50 adds centre response\r\n"
-    "SteeringLinearity=52\r\n"
-    "; time-based steering smoothing in milliseconds (10..100); default is progressive but responsive\r\n"
-    "SteeringSmoothing=32\r\n"
+    "; response curve: 50 = neutral, lower values increasingly soften partial stick input\r\n"
+    "SteeringLinearity=25\r\n"
+    "; time-based steering smoothing in milliseconds (10..300); higher values are smoother/slower\r\n"
+    "SteeringSmoothing=160\r\n"
     "\r\n"
     "; files under the mods folder override the game's own files\r\n"
     "ModLoader=1\r\n"
@@ -127,7 +127,7 @@ const Settings& Load(HMODULE self)
     g_settings.sdlInput = get("SDLInput", 1) != 0;
     g_settings.quickSteer = get("QuickSteer", 0) != 0;
     g_settings.steeringLinearity = std::clamp(get("SteeringLinearity", 52), 1, 99);
-    g_settings.steeringSmoothing = std::clamp(get("SteeringSmoothing", 32), 10, 100);
+    g_settings.steeringSmoothing = std::clamp(get("SteeringSmoothing", 160), 10, 300);
     g_settings.modLoader = get("ModLoader", 1) != 0;
     g_settings.soloMP = get("SoloMP", 1) != 0;
     g_settings.standInCar = get("StandInCar", 1399539);

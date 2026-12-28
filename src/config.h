@@ -9,8 +9,8 @@ struct Settings {
     bool borderless = true;
     bool sdlInput = true;
     bool quickSteer = false; // optional game-side steering response hook; not a device polling change
-    int steeringLinearity = 52; // 1..99, 50 = neutral response curve
-    int steeringSmoothing = 32; // time constant in milliseconds, 10..100
+    int steeringLinearity = 25; // 1..99, 50 = neutral; lower values increasingly soften partial input
+    int steeringSmoothing = 160; // time constant in milliseconds, 10..300
     bool modLoader = true;
     bool soloMP = true; // speedlists alone in friends-only / invite-only games
     int standInCar = 1399539; // replaces a car without a bundle (ford focus st), 0 = off
