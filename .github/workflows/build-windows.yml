@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'tests/**'
       - 'external/SDL'
       - 'CMakeLists.txt'
       - '.github/workflows/build-windows.yml'
@@ -71,7 +72,11 @@ jobs:
 
       - name: Build NFS13Fix
         shell: pwsh
-        run: cmake --build build --config Release --target nfs13fix --parallel
+        run: cmake --build build --config Release --target nfs13fix steering_response_test --parallel
+
+      - name: Run steering response tests
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Upload ASI artifact
         uses: actions/upload-artifact@v4
