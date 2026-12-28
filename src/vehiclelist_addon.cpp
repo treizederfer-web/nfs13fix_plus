@@ -2429,6 +2429,7 @@ using CarSwapCandidateBuildFn =
                       const void* transformB);
 CarSwapCandidateBuildFn g_carSwapCandidateBuild = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateBuildHits{0};
+std::atomic<uint32_t> g_carSwapCandidateBuildAddonHits{0};
 using CarSwapIsJackspotFoundFn = char (__thiscall*)(void* self, int keyPlusOne);
 CarSwapIsJackspotFoundFn g_carSwapIsJackspotFound = nullptr;
 std::atomic<uint32_t> g_carSwapIsJackspotFoundHits{0};
@@ -6830,7 +6831,11 @@ int __fastcall HookedCarSwapCandidateBuild(
         ? g_carSwapCandidateBuild(self, a2, a3, a4, a5, a6, transformA, transformB) : 0;
     const uint32_t hit =
         g_carSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (hit <= 32) {
+    const bool addonSelectionKey = IsAddonVehicleId(a4);
+    const uint32_t addonHit = addonSelectionKey
+        ? g_carSwapCandidateBuildAddonHits.fetch_add(1, std::memory_order_relaxed) + 1
+        : 0;
+    if (hit <= 32 || (addonSelectionKey && addonHit <= 32)) {
         const uintptr_t row = reinterpret_cast<uintptr_t>(self);
         uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, field70 = 0;
         uint32_t transform[8]{};
@@ -6841,8 +6846,8 @@ int __fastcall HookedCarSwapCandidateBuild(
         ReadU32(row + 0x70, field70);
         for (uint32_t i = 0; i < 8; ++i)
             ReadU32(row + 0x40u + i * 4u, transform[i]);
-        LOGF("[addon][carswap-candidate-build] hit=%u row=%08X caller=%08X args={%08X,%08X,%08X,%08X,%08X} keys={%08X,%u,%08X,%08X,%08X} transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} result=%d",
-             hit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
+        LOGF("[addon][carswap-candidate-build] hit=%u addonSelection=%u addonHit=%u row=%08X caller=%08X args={%08X,%08X,%08X,%08X,%08X} keys={%08X,%u,%08X,%08X,%08X} transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} result=%d",
+             hit, addonSelectionKey, addonHit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
              a2, a3, a4, a5, a6, keyA, vehicleId, keyB, field6C, field70,
              transform[0], transform[1], transform[2], transform[3],
              transform[4], transform[5], transform[6], transform[7], result);
