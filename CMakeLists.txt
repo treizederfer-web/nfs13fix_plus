@@ -113,3 +113,9 @@ add_executable(uptest EXCLUDE_FROM_ALL tests/uptest.cpp src/upscale.cpp ${UPSCAL
 target_include_directories(uptest PRIVATE src ${UPSCALE_GEN})
 target_compile_definitions(uptest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(uptest PRIVATE d3d11 d3d12 dxgi d3dcompiler)
+
+# Small, dependency-free tests for QuickSteer's response curve and time filter.
+enable_testing()
+add_executable(steering_response_test tests/steering_response_test.cpp)
+target_include_directories(steering_response_test PRIVATE src)
+add_test(NAME steering_response_test COMMAND steering_response_test)
