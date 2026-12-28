@@ -144,9 +144,9 @@ the diagnostic pass. This is development instrumentation, not a feature intended
 for a release build.
 
 
-### Targeted CarSwap candidate-constructor trace
+### Passive CarSwap candidate-constructor trace
 
-For a focused investigation of the native `sub_73B440` candidate builder, enable only this bounded trace:
+For a focused investigation of the native `sub_73B440` candidate builder, enable this bounded passive trace:
 
 ~~~ini
 [Fix]
@@ -155,6 +155,6 @@ AddonDiagnostics=0
 CarSwapCandidateBuildTrace=1
 ~~~
 
-This installs the `sub_73B440` wrapper independently of the broad ADDON diagnostics and detailed CarSwap HSM/Jack Spot observers. It logs the five scalar arguments, caller address, relevant 160-byte candidate-row fields and transform words. Sampling is bounded to the first 32 calls overall **plus** the first 32 calls whose selection key is a configured ADDON VehicleId, so native candidates cannot consume the entire trace budget before the ADDON row is constructed.
+**This trace does not install a detour or hook on `sub_73B440`.** The previous detour implementation caused a reproducible game crash and has been removed. The current trace observes the native candidate rows already present in the HSM table when the ADDON candidate is appended. It logs the first 32 native rows plus any row matching a configured ADDON's donor ID, then records the arguments and resulting ADDON row around the existing direct native-builder call. It is limited to the first two candidate-table rebuilds.
 
-Use it only for a short test session, then set `CarSwapCandidateBuildTrace=0` again. Inspect `NFS13Fix.log` for the targeted installation message and [addon][carswap-candidate-build] records. Do not enable `AddonDiagnostics=1` for this test.
+Use it only for a short diagnostic session, then set `CarSwapCandidateBuildTrace=0` again. Inspect `NFS13Fix.log` for `mode=passive` records. Do not enable `AddonDiagnostics=1` for this test.
