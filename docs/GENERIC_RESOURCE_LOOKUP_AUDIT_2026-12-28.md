@@ -232,3 +232,10 @@ Next:
 4. Only then replace the donor lookup with a documented package-owned/default value and validate CarSwap on at least two structurally different ADDONs.
 
 Do not pass zero, invent a value, or borrow a value from an arbitrary vanilla vehicle as a workaround.
+
+
+## 8. BNDL type labels available to the companion Maker graph inspector
+
+Addon Maker now has a reference type-name table in `src/nfs13_addon_maker/resource_types.py` (derived from BNDLExplorer revision `9e2ed011d9497adc417c203798304d2c0fa34e5b`). It labels types such as Model (0x051), PolygonSoupList (0x060), AnimationList (0x0B0), Skeleton (0x0B2), Animation (0x0B3), VehicleGraphicsSpec (0x106) and ConvexHull (0x303). BNDLExplorer documents its names as PS3-prototype debug labels; they help triage the PC graph but do not prove PC payload layout or ownership.
+
+This is useful for categorizing a v3 report, but runtime key routing is still unresolved: Queue2 key/type does not yet have a proven mapping to the package's complete ResourceID, stream and HI/LO context. Do not feed display names directly into the runtime resolver as semantic types until PC behavior is validated.
