@@ -6543,9 +6543,9 @@ bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
     // Keep the exact native value used by sub_758F00 as a baseline.
     getEntityContext(&contextValue, playerEntityIndex);
 
-    // sub_83BED0 reads only entityObject+0x164. Read the adjacent DWORD as a
-    // separate, passive observation; do not assume it belongs to a pair contract
-    // from another controller class and do not feed either value to CarSwap.
+    // sub_83BED0 is authoritative for the context passed into the synthetic
+    // CarSwap row. Read entityObject+0x164 separately as a cross-check; +0x168
+    // remains diagnostic-only and is never used as a candidate field.
     uint32_t entityManagerObject = 0;
     if (ReadU32(imageBase + 0x00CEDAE4, entityManagerObject) &&
         entityManagerObject) {
