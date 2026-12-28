@@ -293,3 +293,15 @@ The passive CarSwap log for ADDON `2000000100` shows native HSM entries for the 
 This disproves the assumption that HSM `+0x70` is a stable per-vehicle donor property. Its true meaning is unproven; it may be associated with an individual candidate/Jack Spot/action context. The donorless implementation must trace its producer and all consumers, including `sub_73B440` and the transition path, before deciding a package-defined no-spot parameter. Never treat the first match as the universal value.
 
 See [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 7. The HSM row is 160 bytes and is distinct from the 112-byte VehicleList row.
+
+
+## 14. CarSwap native parameter dataflow — source-level findings
+
+The current binary analysis is in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 8. Key facts:
+- `sub_73B440` only copies seven inputs to the HSM row; arg2 becomes `row+0x70`.
+- Native caller `sub_75F190` scans 431 records with 0x80 stride, filters by `record+0x6A` low nibble 1, resolves candidate transforms, and chooses a spatially close candidate to the player.
+- The ID stored at `row+0x64` comes from a nested `record+0x34` field; the spawn/context DWORD stored at `row+0x70` is separately sourced from `+0x164` of the resolved candidate object returned through `sub_5EA2C0` / `sub_5EA5D0`.
+- The selected row's `+0x70) is copied to controller state `+0x9704), then forwarded into event `0x16` via `sub_846400` and a 0x70-byte message queue record.
+- Exact semantics of candidate-object `+0x164` remain unresolved. Never use the first row for a vehicle, a guessed constant, or zero as a generic donorless replacement.
+
+The passive raw-row trace on commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` captures the 160-byte structures for all donor-matching HSM candidates on its first two hits. CI run `52312906929` passed (Windows x86 build and tests). This is diagnostics only; no production donorless path has been implemented yet.

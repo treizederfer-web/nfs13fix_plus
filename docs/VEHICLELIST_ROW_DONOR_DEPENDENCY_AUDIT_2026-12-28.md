@@ -128,3 +128,71 @@ Trace the native producer of the HSM row's `+0x70` and every consumer that reads
 
 Then establish what a donorless ADDON with no physical Jack Spot should pass, using native call-path evidence and a controlled runtime test. Keep this distinct from the 0x70-byte VehicleList row documented in sections 1–3: the HSM candidate is a separate 160-byte structure.
 
+
+
+## 8. PC 1.5.0.0 native disassembly — the CarSwap spawnParameter dataflow
+
+**Binary evidence:** `MW2012-runtime-text_IDA_00401000_B80E81.bin`, SHA-256 `7736093c9cbc517139f78deef4edb35a08dbc9b408f1a7a6c4e33ac161ffdde4`. Addresses below are preferred VAs from the PC retail 1.5.0.0 executable.
+
+### 8.1 `sub_73B440` is a row initializer
+
+The function at `0x0073B440` copies seven stack arguments into the supplied HSM candidate row:
+
+| Input | Destination |
+|---|---|
+| arg1 | `row + 0x64` |
+| arg2 | `row + 0x70` |
+| arg3 | `row + 0x60` |
+| arg4 | `row + 0x68` |
+| arg5 | `row + 0x6C` |
+| arg6 pointer | 16 bytes to `row + 0x40` |
+| arg7 pointer | 16 bytes to `row + 0x50` |
+
+It then initializes `+0x74 = 0xFFFFFFFF`, `+0x78 = 0`, `+0x90 = 0.0f`, and `+0x94/+0x96 = 0`, and returns after cleaning seven arguments (`ret 0x1C`). It does **not** resolve a Jack Spot or calculate the spawnParameter; the value is supplied by its caller.
+
+The complete PC .text scan found one direct relative CALL to `sub_73B440`, at `0x0075F3E1`, inside `sub_75F190`.
+
+### 8.2 Native caller `sub_75F190` selects a proximity candidate
+
+The caller:
+1. obtains the player's current transform;
+2. iterates a table count returned by `sub_5EA220` of `0x1AF` (431) entries; helper `sub_5EA290` addresses an entry at a `0x80)-byte stride;
+3. only processes entries whose low nibble at `entry + 0x6A` equals 1;
+4. resolves a corresponding object via `sub_5EA3F0`, reads its transform at `+0x30`, compares its distance to the player's transform, and retains a closest candidate subject to the current threshold;
+5. builds the selected HSM row through `sub_73B440`.
+
+This is a **spatial/proximity-selected candidate path**, not a lookup by VehicleId alone.
+
+### 8.3 The two candidate arguments have different origins
+
+In the native `0x75F3E1` call:
+
+- HSM row `+0x64` (arg1) is derived from the selected 0x80-byte table entry via its `+0x40` pointer, a nested `+0x28) pointer, the entry's `+0x44` index, and a DWORD at nested `+0x34). This is the identity value that appears as VehicleId in the HSM row.
+- HSM row `+0x70` (arg2) is **not** that nested `+0x34` DWORD. The caller separately resolves an object using `sub_5EA2C0` / `sub_5EA5D0`, reads the object's DWORD at `+0x164`, and supplies that result as arg2.
+
+Thus `+0x70` is a value belonging to the resolved candidate object/context, not a constant derived from the vehicle ID. The exact semantic name of the object's `+0x164` field has not yet been established.
+
+The native caller supplies zeros for args 3–5 (`+0x60`, `+0x68`, `+0x6C`) and supplies the selected/player transforms for args 6–7. This is the native call shape; the ADDON path intentionally uses a custom `+0x60) selection key, so the two rows are not identical contracts.
+
+### 8.4 The selected row value flows into a transition event
+
+After candidate construction, branch `0x0075F47A` reads `row + 0x70` for the selected row (or a separate fallback context value when no row is selected) and writes it into controller state `self + 0x9704`. It then invokes `sub_747A00` to prepare the associated candidate/context state.
+
+A later controller path at `0x007590EC` passes `self + 0x9704` into `sub_846400`. That function:
+- writes event type `0x16` into its event record;
+- includes the supplied `+0x9704` value in the event payload (local record offset `+0x60`);
+- submits a `0x70)-byte event record through `sub_84E840`.
+
+A separate setup path (`sub_758F00`) can initialize `self + 0x9704` from the current player-entity record's `+0x164` value through `sub_83BED0`. That supports the interpretation that the field is transition/spawn context, but does not identify its public semantic name.
+
+### 8.5 Phase 1 conclusion
+
+The passive log's three values for GT-R 435169 (`0x00124627`, `0x00124660`, `0x0012465F`) are now explained structurally: the native game can create distinct HSM candidates for the same vehicle, and the `+0x70) parameter is obtained from the resolved context object for the selected candidate before being forwarded into the transition event. The field is not a per-vehicle property.
+
+**Still unknown:** the type/name and exact runtime meaning of the object `+0x164) field, the complete mapping between the 431 proximity records and their candidate objects, and which no-physical-Jack-Spot transition path should be used for a standalone ADDON. Do not copy the first donor row, use zero, or invent a fixed parameter.
+
+### 8.6 New passive capture build
+
+Commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` adds a bounded raw dump of all 160 bytes for every donor-matching HSM native row, as four lines of ten DWORDs, on the first two passive trace hits. It changes no native function arguments and adds no detour. CI run [52312906929](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52312906929) completed successfully, including the x86 build and steering response tests. The resulting ASI SHA-256 is `a1d2571c24041cc3d6a5f059400644c5971e5f37355b849e02b8516b413a10b5`; the ZIP SHA-256 is `b8e5d043f5f573fa31a6ba04aae50ae0b4305ff3af35cae7137c8268e6623cd0`.
+
+Expected additional log prefix: `[addon][carswap-candidate-build] mode=passive phase=native-row-raw`.

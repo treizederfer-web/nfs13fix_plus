@@ -447,3 +447,15 @@ Current `AppendAddonCarSwapCandidate` selects the first matching VehicleId and p
 **Do not hardcode the first value, pass zero or copy another donor's value.** The next reverse-engineering task is to trace the HSM `+0x70` producer and all readers/consumers through `sub_73B440` and the CarSwap transition. Determine whether it identifies a Jack Spot, action, spawn profile or other candidate-specific state. The detailed table and call arguments are in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 7.
 
 This is a distinct 160-byte HSM candidate field. It is not part of the 0x70-byte VehicleListEntry row (which ends at offset +0x6F).
+
+
+## 19. Native CarSwap spawnParameter source — static PC disassembly completed (2026-12-28)
+
+The field-level native flow is documented in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 8. The PC 1.5.0.0 code dump proves:
+- `sub_73B440` is only a seven-argument HSM row initializer; it copies arg2 to row `+0x70`.
+- Its only direct call site in the scanned PC .text is `sub_75F190` at `0x0075F3E1`.
+- `sub_75F190` walks 431 fixed-stride (0x80-byte) candidate records, accepts entries with low nibble `entry+0x6A == 1`, resolves a transform, and chooses a spatially close candidate relative to the player's transform.
+- The row's VehicleId-like field `+0x64) and context field `+0x70) come from separate data paths. The `+0x70) value comes from `+0x164` of the resolved candidate context object, not from the record's nested `+0x34` field.
+- The controller copies selected row `+0x70) into state `+0x9704`; a later event builder writes event type `0x16` and includes that value in a 0x70-byte event record.
+
+This narrows the no-donor problem to the candidate-context object and transition-event contract. Its `+0x164` semantic name is still unknown. No production behavior was changed by this analysis.
