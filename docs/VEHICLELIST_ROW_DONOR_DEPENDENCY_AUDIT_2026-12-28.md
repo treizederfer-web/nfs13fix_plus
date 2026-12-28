@@ -362,4 +362,18 @@ Static control-flow now indicates a generic no-physical-spot route already exist
 - Windows x86 CI run `52335728937`: success, including configure/build, CTest, artifact upload.
 - Artifact ID `18067262234`; ZIP SHA-256 `70b1991be064ed57bd919818758a54d5ba7881f41cb13c7e8a1f19c3e89993ce`; ASI SHA-256 `e143f4fa5e02cf96a207a0142c7498ab933c7e79dd8b471c5284cde66751559f`.
 - New passive trace records controller/HSM `+0x970C` as `profile970C` and emits `phase=player-context-row` for native rows whose `+0x70` equals player entity `+0x164`. This is diagnostic only; it does not change builder args or row state.
-- Expected new lines: `phase=player-context` (includes profile970C), `phase=player-context-row` (row 6 should show `profile970CMatchesVehicle=1` if it is the player's current VehicleId), and existing `carswap-hsm-tick` traces once the ADDON is made the target.
+- Expected new lines: `phase=player-context` (includes profile970C) and `phase=player-context-row`; the first runtime result is recorded in section 10.5 below. `carswap-hsm-tick` traces are expected only once the ADDON is actually made the target.
+
+
+### 10.5 Runtime result — player VehicleId correlation and unresolved activation (log SHA ebeb9c0b915ceb57cb047edf4cd89de683ae9b21)
+
+The uploaded log was captured with `CarSwapCandidateBuildTrace=1`, source build containing the passive `profile970C` instrumentation. It supersedes the row-6 expectation above.
+
+- Player entity index 0 resolves to object `0x18EB4410`; entity `+0x164 = 0x00124628`. Controller `+0x970C = 0x00108E4F`, which is decimal VehicleId `1085007`.
+- Native HSM row 34 contains VehicleId `1085007`, context `+0x70 = 0x00124628`, and `profile970CMatchesVehicle=1`. This is the runtime match between the controller profile field and the current player VehicleId in this capture.
+- Row 6 is VehicleId `122701` and reports `profile970CMatchesVehicle=0`. It shares context `0x00124628` with row 34 and several additional rows. Therefore row+0x70 equality with player entity+0x164 is not a unique current-vehicle test; the prior hypothesis that row 6 was the player's current vehicle is rejected.
+- The donor VehicleId `435169` is present on HSM rows 22, 54, and 92 with contexts `0x00124627`, `0x00124660`, and `0x0012465F`. The current builder still picks row 22 / `0x00124627`; none of the observed evidence proves that choice is semantically correct for ADDON spawn.
+- The ADDON candidate is built and appended at index 184 (count 184→185), with selection key `2000000100`, spatial key zero, and player transform arm. EasyDrive ADDON model and one no-spot child are injected. Skyline V38 localized text, HI bundle request, HandlingBehaviour lookup, and addon resource lookups resolve.
+- No EasyDrive child-selection, native CarSwap target-setter, event-dispatch, or transition hit appears in this log. Thus it demonstrates construction/injection/resource resolution, not an actual selection, event, or successful swap.
+
+**Next:** record a fresh trace only after explicitly entering the ADDON `SWAP CAR` child and activating it once. Observe the child-selection hook, `sub_73B7D0` target setter, event dispatch at `0x008188E0`, and transition at `0x0075D590`. Do not change the donor context to `0x00124628`, VehicleId `1085007`, or zero based on this log alone. If the selection hook remains silent after a confirmed activation, inspect EasyDrive callback wiring before mutating candidate fields. No production code change is justified yet.
