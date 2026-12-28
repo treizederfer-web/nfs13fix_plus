@@ -501,7 +501,7 @@ A further review of `sub_803BF0` and `sub_803B60` found a concrete stale-state e
 - It calls `sub_EDB8AA`, a wrapper around base-10 signed integer parsing.
 - It scans the currently selected model's child array at `model+0x18`, count `model+0x10`, with 12-byte entries. It compares the parsed value directly to each entry's first DWORD `child[0]`; **there is no decrement in the child selector**.
 - Only on a match does it write `self+0xD8 = &child[i]`.
-- On no match it returns without clearing `self+0xD8).
+- On no match it returns without clearing `self+0xD8`.
 - `sub_803B60` changes the selected model pointer at `self+0xD4`, but does not clear `self+0xD8`. Thus a previously selected model's child pointer can remain after a model change until a new child match overwrites it.
 
 ### Risk in the original direct activation wrapper
@@ -511,8 +511,9 @@ The previous `HookedEasyDriveChildSelect` called native `sub_803BF0`, then check
 ### Static-safe correction
 
 Source commits:
-- `4da51449dee8594dd2dafa3433bdaf60ddf96c1e`: parse the current `selectionName` with the same native helper `sub_EDB8AA` and require `parsedSelection - 1 == child[0]`. This ties the action to the current SelectLocation event rather than only the stored pointer.
-- `141ead76b207fd6e3a9007bd1898552f4d9802e6`: additionally require the stored child pointer to lie within the currently selected model's current 12-byte child array, on a 12-byte boundary, and require that array to be readable. This prevents a pointer left over from a previous model from passing the ADDON checks.
+- `4da51449dee8594dd2dafa3433bdaf60ddf96c1e`: introduced current-event selection parsing; its initial `parsedSelection - 1` comparison was incorrect and has been corrected.
+- `141ead76b207fd6e3a9007bd1898552f4d9802e6`: require the stored child pointer to lie within the currently selected model's current 12-byte child array, on a 12-byte boundary, and require that array to be readable.
+- `0116b5f49249db7d9f81a5be2487b12068b7fd4d`: correct the matching condition to `parsedSelection == child[0]`, exactly matching `sub_803BF0`.
 
 The wrapper still calls native `sub_803BF0` first and only calls `sub_803C60` after all of these conditions and the ADDON-specific three-DWORD child match pass. No native selection behavior is changed; the hook now verifies that the native selected pointer corresponds to the current request and current model.
 
