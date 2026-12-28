@@ -335,3 +335,31 @@ This establishes that table construction and arming work. The log contains no AD
 4. Do not change the production builder argument, set it to zero, or toggle the no-spot flag based only on the current correlation.
 
 The requested runtime capture is complete; no additional runtime log is required yet.
+
+
+## 10.3 Static transition path — correction: row state 3 is not required for no-spot transition
+
+A closer reading of `sub_761F40` shows two branches into `sub_758F00`, not a single mandatory `row+0x78 == 3` gate.
+
+1. `sub_761C20` initializes controller `+0x96BC = 0xFFFFFFFF`.
+2. `sub_761F40` calls `sub_75D290` on the selected row, then checks row `+0x78`.
+3. If row `+0x78 == 3`, it copies row `+0x74` into controller `+0x96BC`, and proceeds to `sub_758F00).
+4. Otherwise, it calls `sub_73B520(row)`. This validator returns true when row `+0x60` or `+0x68` equals global `dword_10C5BB4`; a false result exits, while true also proceeds to `sub_758F00`.
+5. Native target setter `sub_73B7D0` writes the selected target key to `dword_10C5BB8) and `dword_10C5BB4`.
+6. The ADDON synthetic row initialized by `sub_73B440` has row `+0x60 = definition.vehicleId`; the current selection hook wraps `sub_73B7D0`. Thus an ADDON target setter call yields the selected-key match in `sub_73B520`, even when the synthetic row's `+0x78` remains zero.
+
+On that normal non-`3` path, controller `+0x96BC` remains the `0xFFFFFFFF` default. `sub_758F00` checks this field before its physical-spot event / lookup block and skips that block when the sentinel remains.
+
+The native candidate initializer `sub_73B440` sets row `+0x74 = 0xFFFFFFFF` and `+0x78 = 0`. Current ADDON arm code changes only row `+0x40/+0x50` transforms and `+0x64) VehicleId, so it preserves both defaults.
+
+**Important correction to section 10's earlier interpretation:** `row+0x78 == 3` is an alternate branch that loads `row+0x74` into controller `+0x96BC`; it is not required to enter `sub_758F00`. The ordinary selected-key validation branch also reaches it and retains the no-spot sentinel.
+
+Static control-flow now indicates a generic no-physical-spot route already exists for the synthetic row. Runtime proof is still required that EasyDrive reaches the target setter / selected-row transition for the ADDON and that event type `0x16` completes. The donor-derived `row+0x70` context is still unresolved and must not be changed without evidence.
+
+### 10.4 Player profile field diagnostic build
+
+- Source commit: `6b772484912b384989bd34b552beed18313df4a0`.
+- Windows x86 CI run `52335728937`: success, including configure/build, CTest, artifact upload.
+- Artifact ID `18067262234`; ZIP SHA-256 `70b1991be064ed57bd919818758a54d5ba7881f41cb13c7e8a1f19c3e89993ce`; ASI SHA-256 `e143f4fa5e02cf96a207a0142c7498ab933c7e79dd8b471c5284cde66751559f`.
+- New passive trace records controller/HSM `+0x970C` as `profile970C` and emits `phase=player-context-row` for native rows whose `+0x70` equals player entity `+0x164`. This is diagnostic only; it does not change builder args or row state.
+- Expected new lines: `phase=player-context` (includes profile970C), `phase=player-context-row` (row 6 should show `profile970CMatchesVehicle=1` if it is the player's current VehicleId), and existing `carswap-hsm-tick` traces once the ADDON is made the target.
