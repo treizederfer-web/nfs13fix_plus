@@ -6488,9 +6488,10 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
     return true;
 }
 
-// Read the current player's entity-context DWORD through the same native
-// accessor used by sub_758F00. This is diagnostic-only and called only in the
-// bounded passive trace window; it does not alter HSM/controller state.
+// Read the current player's entity-context DWORD through the exact native
+// accessor used by sub_758F00. A synthetic no-spot candidate is placed at the
+// player's transform, so its +0x70 context must reference this player entity
+// rather than an arbitrary native row belonging to the configured donor.
 bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
                                  uint32_t& playerEntityIndex,
                                  uint32_t& contextValue,
@@ -6593,26 +6594,33 @@ void AppendAddonCarSwapCandidate(void* self)
 
     const bool traceCandidateBuild =
         g_enableCarSwapCandidateBuildTrace.load(std::memory_order_relaxed) && hit <= 2;
+
+    // The native transition consumes candidate VehicleId + candidate +0x70
+    // together. Native rows derive +0x70 from their own entity object's +0x164.
+    // Our ADDON row uses the player's transform, so use the matching player
+    // entity context from sub_83BED0 instead of borrowing a donor row.
+    uint32_t playerEntityIndex = 0xFFFFFFFFu;
+    uint32_t playerContextValue = 0;
+    uintptr_t playerEntityObject = 0;
+    uint32_t playerEntityField164 = 0;
+    uint32_t playerEntityField168 = 0;
+    const bool playerContextReadable =
+        ReadAddonPlayerEntityContext(object, playerEntityIndex,
+                                     playerContextValue, playerEntityObject,
+                                     playerEntityField164, playerEntityField168);
+    if (!playerContextReadable) {
+        if (hit <= 16)
+            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=player-entity-context",
+                 hit);
+        return;
+    }
+
     if (traceCandidateBuild) {
         LOGF("[addon][carswap-candidate-build] mode=passive phase=native-table hit=%u hsm=%08X count=%u nativeBase=%u addonCount=%u",
              hit, static_cast<uint32_t>(object), candidateCount,
              nativeCandidateBase, g_addonDefinitionCount);
 
-        // Compare native candidate context values with the player's current
-        // context value. sub_758F00 obtains the latter from the player's entity
-        // record via sub_83BED0; this is a read-only observation, not a swap input.
-        uint32_t playerEntityIndex = 0xFFFFFFFFu;
-        uint32_t playerContextValue = 0;
-        uintptr_t playerEntityObject = 0;
-        uint32_t playerEntityField164 = 0;
-        uint32_t playerEntityField168 = 0;
-        const bool playerContextReadable =
-            ReadAddonPlayerEntityContext(object, playerEntityIndex,
-                                         playerContextValue, playerEntityObject,
-                                         playerEntityField164, playerEntityField168);
-        // sub_747AA0 snapshots this raw state value before populating native rows.
-        // Its semantic name is not established yet; correlate it passively with
-        // the VehicleId in any row carrying the player's +0x164 context.
+        // sub_747AA0 snapshots the current vehicle/profile ID in +0x970C.
         uint32_t profileField970C = 0xFFFFFFFFu;
         const bool profileField970CReadable =
             ReadU32(object + 0x970C, profileField970C);
@@ -6699,25 +6707,7 @@ void AppendAddonCarSwapCandidate(void* self)
     for (uint32_t addonIndex = 0;
          addonIndex < g_addonDefinitionCount; ++addonIndex) {
         const AddonDefinition& definition = g_addonDefinitions[addonIndex];
-        uint32_t spawnParameter = 0;
-        bool donorFound = false;
-        for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
-            const uintptr_t nativeRow =
-                object + 80u + static_cast<uintptr_t>(i) * 160u;
-            uint32_t vehicleId = 0;
-            if (!ReadU32(nativeRow + 0x64, vehicleId))
-                return;
-            if (vehicleId == definition.donorVehicleId) {
-                donorFound = ReadU32(nativeRow + 0x70, spawnParameter);
-                break;
-            }
-        }
-        if (!donorFound) {
-            if (hit <= 16)
-                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=donor-spawn-parameter vehicle=%u donor=%u",
-                     hit, definition.vehicleId, definition.donorVehicleId);
-            continue;
-        }
+        const uint32_t spawnParameter = playerContextValue;
 
         const int32_t candidateIndex = static_cast<int32_t>(nextCandidateCount);
         const uintptr_t row = object + 80u +
