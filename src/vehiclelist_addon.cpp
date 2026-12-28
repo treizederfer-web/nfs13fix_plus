@@ -6134,20 +6134,36 @@ int __fastcall HookedEasyDriveChildSelect(
         return result;
 
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
-    uint32_t model = 0, child = 0;
+    uint32_t model = 0, child = 0, childArray32 = 0;
+    uint16_t childCount = 0;
     if (!ReadU32(object + 0xD4, model) ||
         !ReadU32(object + 0xD8, child) ||
         !model || !child ||
         !ReadableRange(static_cast<uintptr_t>(model), 56) ||
-        !ReadableRange(static_cast<uintptr_t>(child), 12))
+        !ReadU16(static_cast<uintptr_t>(model) + 0x10, childCount) ||
+        !ReadU32(static_cast<uintptr_t>(model) + 0x18, childArray32) ||
+        !childCount || childCount > 1024 || !childArray32 ||
+        !IsValidReadArray(static_cast<uintptr_t>(childArray32), childCount, 12))
+        return result;
+
+    // sub_803B60 changes self+0xD4 (the selected model) without clearing
+    // self+0xD8 (the selected child). Require the pointer written by
+    // sub_803BF0 to belong to the currently selected model's child array.
+    const uintptr_t childArray = static_cast<uintptr_t>(childArray32);
+    const uintptr_t childPointer = static_cast<uintptr_t>(child);
+    const uintptr_t childArrayEnd =
+        childArray + static_cast<uintptr_t>(childCount) * 12u;
+    if (childPointer < childArray || childPointer >= childArrayEnd ||
+        ((childPointer - childArray) % 12u) != 0 ||
+        !ReadableRange(childPointer, 12))
         return result;
 
     uint32_t selectedVehicleId = 0;
     uint32_t childVehicleId = 0, spatialKey = 0, childLabel = 0;
     if (!ReadU32(static_cast<uintptr_t>(model) + 0x28, selectedVehicleId) ||
-        !ReadU32(static_cast<uintptr_t>(child) + 0x00, childVehicleId) ||
-        !ReadU32(static_cast<uintptr_t>(child) + 0x04, spatialKey) ||
-        !ReadU32(static_cast<uintptr_t>(child) + 0x08, childLabel))
+        !ReadU32(childPointer + 0x00, childVehicleId) ||
+        !ReadU32(childPointer + 0x04, spatialKey) ||
+        !ReadU32(childPointer + 0x08, childLabel))
         return result;
 
     const bool addonNoSpotChild =
