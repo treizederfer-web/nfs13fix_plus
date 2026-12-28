@@ -377,3 +377,54 @@ The uploaded log was captured with `CarSwapCandidateBuildTrace=1`, source build 
 - No EasyDrive child-selection, native CarSwap target-setter, event-dispatch, or transition hit appears in this log. Thus it demonstrates construction/injection/resource resolution, not an actual selection, event, or successful swap.
 
 **Next:** record a fresh trace only after explicitly entering the ADDON `SWAP CAR` child and activating it once. Observe the child-selection hook, `sub_73B7D0` target setter, event dispatch at `0x008188E0`, and transition at `0x0075D590`. Do not change the donor context to `0x00124628`, VehicleId `1085007`, or zero based on this log alone. If the selection hook remains silent after a confirmed activation, inspect EasyDrive callback wiring before mutating candidate fields. No production code change is justified yet.
+
+
+## 10.6 Static EasyDrive action route — SWAP CAR selection dispatches native JackIt directly
+
+The complete PC executable was used to verify the event routing and the exact callback path. These are static findings; no additional runtime trace was added.
+
+### Native event routing
+
+- The EasyDrive event dispatcher is `sub_80E7A0`. It dispatches the event IDs resolved from the game's string hash table.
+- `SelectLocation` resolves to hash `0x85446B83` (data slot `0x0117F2F0`) and routes to `sub_803BF0`.
+- `JackIt` resolves to hash `0x5FBBB8C7` (data slot `0x0117F7C0`) and routes to `sub_803C60`.
+- `SetWaypointToJackspot` is a separate action; it is not required for the direct addon swap route.
+- The strings `StartGameModeTimer` and `StopGameModeTimer` are present at `.rdata` addresses `0x00FB9720` and `0x00FB9734` respectively. The listener registration in `sub_693F90` associates them with `sub_675EA0` and `sub_675EC0`.
+
+### Native selection and activation
+
+- `sub_803BF0` parses the selected child ID, walks the model's 12-byte child records (model pointer at `self+0xD4`, list at model `+0x18`, count at model `+0x10`), and writes the matching child pointer to `self+0xD8`.
+- `sub_803C60` is the native `JackIt` action. It requires the model and selected-child pointers, then checks GameModeManager `TimerRunning` at context `+0x2E74`. It also reads the player's profile record and refuses the action while lifecycle state `+0x89C` equals 1 or 3. If both gates pass, it calls `sub_73B7E0`, `sub_73B7F0`, then calls `sub_73B7D0` with the selected child `child[0]`.
+- `sub_73B7D0` stores its input to both target globals `dword_10C5BB8` and `dword_10C5BB4`. The current `HookedCarSwapTargetSet` wraps this function and arms the selected ADDON candidate immediately after the native target is set.
+- Source `HookedEasyDriveChildSelect` already implements the intended direct route: it calls native `sub_803BF0` first, validates that the newly selected child is the ADDON's `{vehicleId, 0xFFFFFFFF, 2366058}` SWAP CAR record, then calls native `sub_803C60` directly. This does not open the normal Jack Spot action submenu; the action is started immediately after child selection.
+- `HookedEasyDriveSetDestination` separately suppresses the physical destination path for an ADDON child whose spatial key is `0xFFFFFFFF`. These two hooks have distinct jobs: child selection launches JackIt; the Set Destination guard prevents the no-spot sentinel from being dereferenced as a physical spot.
+
+### What the gates mean
+
+- `TimerRunning` is a GameModeManager byte at `+0x2E74`. The setter `sub_6F4650` starts the timer machinery when setting it to 1 and stops it when setting it to 0. Registered event handlers `sub_675EA0` / `sub_675EC0` set and clear this byte for Start/StopGameModeTimer.
+- Player record `+0x89C` is a transient lifecycle state. The action does not test the ADDON VehicleId, ownership, bundle, manufacturer, donor ID, or Jack Spot key here. It only rejects states 1 and 3 while the player is in those phases.
+- Thus a failed direct action can be caused by the timer or temporary player lifecycle gate. Neither is evidence by itself that the ADDON child structure or candidate key is malformed.
+- Static analysis confirms the conditions and their setters/registration, but cannot prove the timer byte and player lifecycle state at the exact moment the user operates EasyDrive in a live Solo session. This is one of the remaining end-to-end runtime facts; do not request a diagnostic build just to observe it.
+
+### Important interpretation of the previous log
+
+The earlier `NFS13Fix.log` does not contain a child-selection activation hit because `HookedEasyDriveChildSelect` has no hit counter or selection log. The native `sub_803C60` function is called directly from this hook and is not wrapped by the logging-only helper `HookedEasyDriveSelectedChildActivate`. Therefore the absence of an activation line in that log is **not evidence** that the child was not selected or that the callback did not run. This supersedes the earlier "missing activation hit" interpretation in section 10.5.
+
+## 10.7 Candidate context parity — replace donor-row borrowing with player entity context
+
+The full native candidate and transition path was traced far enough to remove the unsupported "first donor row" context choice.
+
+- Native HSM table builder `sub_747AA0` writes each native candidate row's `+0x70` from the associated entity object's `+0x164`.
+- `sub_83BED0`, called by `sub_758F00`, resolves the current player's entity object and returns that exact `+0x164` value using the player's profile entity index at `profile+0xA0`.
+- `sub_758F00` consumes the selected candidate row's VehicleId at `+0x64` and context at `+0x70` together, forwarding them to the executable's external/patched routine at `sub_6C2020`. The complete implementation of that external routine is not present in the captured main-image dump; do not invent its internal semantics.
+- The ADDON candidate uses the player's transform, not the donor's entity transform. Therefore its context must be paired with the current player entity context obtained through `sub_83BED0`, rather than the first donor-matching native row's unrelated `+0x70`.
+- Runtime log SHA `ebeb9c0b915ceb57cb047edf4cd89de683ae9b21` confirms the helper's expected correspondence in the captured session: `sub_83BED0`/entity `+0x164 = 0x00124628`, matching the current profile VehicleId `1085007` in row 34. The donor rows are not unique and carry three different contexts.
+- Source commit `6c6d066bd3d466ececf0c18b84121bf37ec606fa` changes `AppendAddonCarSwapCandidate` to initialize synthetic candidate `+0x70` from `ReadAddonPlayerEntityContext`, not the first donor row.
+- Source commit `73f278dec007cf02588b948f94ebaba6441d7b09` refreshes `+0x70` again inside `ArmAddonCarSwapCandidate`, immediately before arming `+0x64` with the ADDON VehicleId. The candidate is only marked active if the position transform, orientation transform, and context writes all succeed. This keeps the player transform and player entity context paired at the moment the native target is set.
+- Windows x86 CI for `73f278d` passed (run `52358976031`, artifact `18077610742`, archive SHA-256 `3d64eb29e3e005394189493d2db71e2ab47c22fb2479e3d56230de2ac18e234a`).
+
+### Remaining static work / final validation boundary
+
+- Continue static review of `sub_6C2020` callsites, the full target/transition state flow, and lifecycle/timer event producers where the binary permits. The captured function at `sub_6C2020` is an external/patched jump, so its body cannot be recovered from this image alone.
+- Do not add instrumentation or ask for another log while useful static reverse remains.
+- Once the complete static path and source implementation have been reviewed, perform one consolidated final in-game validation. The only live-only questions expected to remain are whether TimerRunning is set and the player lifecycle state is outside the blocked states at the actual selection instant, and whether the native external transition completes end-to-end.
