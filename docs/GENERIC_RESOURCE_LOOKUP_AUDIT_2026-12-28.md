@@ -339,3 +339,7 @@ The setting remains for compatibility but now enables a **passive** snapshot ins
 Runtime fix commit: `1c89d9ac48bf938b34a3f0f27bf303d42eaf4c0f` plus cleanup commit `4b78dbdfade0de4f82a60686cc2f1a8039c61680`. The passive observation was introduced by `c8c8afd51b1011b9f4e84ab54298ac932089efb1`. Windows x86 CI for the final source commit is pending at workflow run `52303529454`; do not ask for an in-game retest until CI succeeds and the new artifact is packaged.
 
 The prior sections describing installation of the constructor detour are historical and superseded by this section.
+
+
+### Final passive-trace build verification
+Final runtime source commit: `4b78dbdfade0de4f82a60686cc2f1a8039c61680`. Windows x86 workflow run `52303529454` completed successfully: Win32 build passed, `steering_response_test` passed, ASI artifact uploaded. ASI SHA-256: `35941d565ccbe40dd669c5f4d85f3eed79fa712bac54f1bf352bbcf72abef5b6`. Artifact ZIP SHA-256: `c7c16d8604fe8fb9aece6f217d93130286afa9e2906941699fc8bd7425830291` (contains only `NFS13Fix.asi`). Runtime validation remains pending: launch with the new ASI and `CarSwapCandidateBuildTrace=1`, confirm no crash and inspect `mode=passive` entries. The old detour build `c3ea656` must not be used for this test.
