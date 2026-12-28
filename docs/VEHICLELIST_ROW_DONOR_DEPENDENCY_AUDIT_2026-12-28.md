@@ -449,3 +449,43 @@ The selected-target → HSM transition chain is now traced through the main exec
 - The two controller fields remain distinct: `+0x96B8) is the auxiliary spot/event key forced to `FFFFFFFF` by the ADDON transition hook; `+0x96BC) is the physical-spot sentinel already initialized to `FFFFFFFF` on the normal selected-key route. Do not interchange them.
 
 This ordering confirms that the current hooks are placed before the native selected-row consumer, and that the candidate's key and state defaults are consistent with the no-physical-spot path. The external/patched implementation reached through `sub_6C2020` remains the main static boundary in this captured image.
+
+
+## 10.9 JackIt HSM refresh — synthetic candidate is rebuilt and re-armed before target processing
+
+The full update path around `0x761700–0x761C20` clarifies the exact ordering after EasyDrive calls native JackIt.
+
+### Native JackIt request sequence
+
+1. `sub_73B7E0` writes byte `0x1179DDC = 1`. This is a request for the CarSwap candidate catalogue to refresh; it is not the separate adjacent byte `0x1179DDD`.
+2. `sub_73B7F0` writes `FFFFFFFF` to `dword_10C5BB4`.
+3. `sub_73B7D0(targetKey)` writes the selected target VehicleId to both `dword_10C5BB8` and `dword_10C5BB4`. For the ADDON, the target key is the configured addon VehicleId.
+4. The existing `HookedCarSwapTargetSet` arms the current synthetic row after the native setter. This is an immediate arm attempt against the current table.
+
+### HSM refresh path
+
+At code path `0x761B75` in the HSM update:
+
+1. It checks `byte_1179DDC`.
+2. If set, it iterates the current HSM candidate rows (base `self+0x50`, stride `0xA0`). Rows with lifecycle state `+0x78 == 2` or `== 3` are cleaned with `sub_758B00`.
+3. It calls `sub_747AA0` to rebuild the native candidate catalogue.
+4. The source hook `HookedCarSwapCandidateTableBuild` wraps that exact native rebuild and calls `AppendAddonCarSwapCandidate` after the native function returns. The append routine resets its cached indices, appends the ADDON candidate to the rebuilt table, and — because the native target globals still equal the ADDON VehicleId — calls `ArmAddonCarSwapCandidate`.
+5. The append/re-arm therefore happens after the catalogue has been rebuilt and before the subsequent pending-target processing in the same HSM update path. The row is recreated at the new synthetic index and armed with the then-current player transform and player entity context.
+6. The refresh path clears `byte_1179DDC` after `sub_747AA0` returns.
+
+This proves that the synthetic row is not expected to survive as the same memory/index across JackIt's refresh. It is deliberately reconstructed by our hook and re-armed using the fresh row pointer. The initial arm in `HookedCarSwapTargetSet` is followed by a second, authoritative arm during the refresh.
+
+### Pending target / candidate eligibility
+
+- After the refresh, the HSM update continues to its pending-target scan. The transition record target key is compared to `dword_10C5BB8`; its associated VehicleId is checked through `sub_68F190`. A successful record initializes the transition and later reaches `sub_75D590`.
+- `sub_742400` compares the current target key against candidate `+0x60/+0x68`. It writes candidate byte `+0x98 = 0` when the candidate key is already the selected target. It can write `+0x98 = 1` for a non-target candidate when VehicleId availability / native ownership checks pass. Therefore a zero `+0x98` on the selected ADDON candidate is the expected selected-target result; do not force it to 1.
+- The selected-row transition path separately validates the selected key with `sub_73B520`. The no-spot synthetic row is designed to follow that normal key path with `+0x78 = 0), not the state-3 physical Jack Spot branch.
+- The adjacent byte `0x1179DDD` is a different state latch, written independently by the HSM update path at `0x761885` / `0x761A01`. Its complete semantic name is not established here. Do not treat it as the JackIt refresh flag `0x1179DDC`.
+
+### Consequence for ADDON source
+
+The current two-stage arming design is consistent with the native lifecycle:
+- `HookedCarSwapTargetSet`: arm the current ADDON row immediately after target storage.
+- `HookedCarSwapCandidateTableBuild`: reconstruct the ADDON row after native catalogue refresh and re-arm with fresh player context / transforms.
+
+No additional code change is indicated by this ordering. The remaining non-static boundary is the external/patched call reached by `sub_758F00` (`sub_6C2020)); final end-to-end behavior still requires one consolidated validation after static review is exhausted.
