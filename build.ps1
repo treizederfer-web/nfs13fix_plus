@@ -27,6 +27,9 @@ if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 cmake --build $build --config $Config --parallel
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
+ctest --test-dir $build -C $Config --output-on-failure
+if ($LASTEXITCODE -ne 0) { throw "Steering response tests failed." }
+
 # the upscaler helper is 64-bit: the dlss and fsr sdks ship no 32-bit binaries
 $helperBuild = Join-Path $root "build-helper"
 cmake -S (Join-Path $root "helper") -B $helperBuild -A x64
