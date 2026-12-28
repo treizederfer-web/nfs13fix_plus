@@ -6114,6 +6114,25 @@ int __fastcall HookedEasyDriveChildSelect(
         return 0;
 
     const int result = g_easyDriveChildSelect(self, selectionName);
+    if (!selectionName)
+        return result;
+
+    // sub_803BF0 converts the numeric selection name through sub_EDB8AA,
+    // subtracts one, then compares that key against child[0]. It does not clear
+    // self+0xD8 when no child matches, so validate the current request as well
+    // as the stored pointer before dispatching JackIt; otherwise a stale
+    // previously-selected ADDON child could be activated by an unrelated event.
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return result;
+    using EasyDriveSelectionNameParseFn = uint32_t (__cdecl*)(const char*);
+    auto parseSelectionName = reinterpret_cast<EasyDriveSelectionNameParseFn>(
+        imageBase + 0x00ADB8AA); // sub_EDB8AA: decimal string -> integer
+    const uint32_t parsedSelection = parseSelectionName(selectionName);
+    if (parsedSelection == 0)
+        return result;
+
     const uintptr_t object = reinterpret_cast<uintptr_t>(self);
     uint32_t model = 0, child = 0;
     if (!ReadU32(object + 0xD4, model) ||
@@ -6134,6 +6153,7 @@ int __fastcall HookedEasyDriveChildSelect(
     const bool addonNoSpotChild =
         IsAddonVehicleId(selectedVehicleId) &&
         childVehicleId == selectedVehicleId &&
+        (parsedSelection - 1u) == childVehicleId &&
         spatialKey == 0xFFFFFFFFu &&
         childLabel == kAddonSwapCarStringId;
     if (addonNoSpotChild && g_easyDriveSelectedChildActivate)
