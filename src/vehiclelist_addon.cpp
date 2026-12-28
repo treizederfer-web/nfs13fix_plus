@@ -13699,6 +13699,33 @@ void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
     }
 }
 
+void InstallCarSwapCandidateBuildTraceHook(const lm_module_t& module)
+{
+    if (g_carSwapCandidateBuild)
+        return;
+
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kCarSwapCandidateBuildRva);
+    if (LM_SigScan(kCarSwapCandidateBuildSignature, target, 64) != target) {
+        LOGF("[addon] targeted CarSwap candidate-build signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateBuild),
+                    &trampoline)) {
+        g_carSwapCandidateBuild = reinterpret_cast<CarSwapCandidateBuildFn>(trampoline);
+        LOGF("[addon] targeted CarSwap candidate-build trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] targeted CarSwap candidate-build trace installation failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
     const uintptr_t options = reinterpret_cast<uintptr_t>(parameter);
@@ -13706,6 +13733,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
     const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
+    const bool enableCarSwapCandidateBuildTrace = (options & 0x10) != 0;
 
     if (!addon_config::LoadFromMods()) {
         LOGF("[addon][json] startup aborted: one or more addon.json files are invalid");
@@ -14176,27 +14204,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
                  reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateEligibilityTarget)));
         }
 
-        const lm_address_t carSwapCandidateBuildTarget =
-            static_cast<lm_address_t>(module.base + kCarSwapCandidateBuildRva);
-        if (LM_SigScan(kCarSwapCandidateBuildSignature,
-                       carSwapCandidateBuildTarget, 64) == carSwapCandidateBuildTarget) {
-            lm_address_t trampoline = 0;
-            if (LM_HookCode(carSwapCandidateBuildTarget,
-                            reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateBuild),
-                            &trampoline)) {
-                g_carSwapCandidateBuild = reinterpret_cast<CarSwapCandidateBuildFn>(trampoline);
-                LOGF("[addon] CarSwap candidate-row build trace installed target=%p trampoline=%p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)),
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-            } else {
-                LOGF("[addon] CarSwap candidate-row build trace installation failed at %p",
-                     reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)));
-            }
-        } else {
-            LOGF("[addon] CarSwap candidate-row build signature mismatch at %p",
-                 reinterpret_cast<void*>(static_cast<uintptr_t>(carSwapCandidateBuildTarget)));
-        }
-
         const lm_address_t carSwapJackspotLookupTarget =
             static_cast<lm_address_t>(module.base + kCarSwapJackspotLookupRva);
         if (LM_SigScan(kCarSwapJackspotLookupSignature,
@@ -14584,6 +14591,9 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     
     
     }
+
+    if (enableCarSwapCandidateBuildTrace)
+        InstallCarSwapCandidateBuildTraceHook(module);
 
     const lm_address_t soloMembershipTarget =
         static_cast<lm_address_t>(module.base + kSoloManufacturerMembershipRva);
@@ -15480,7 +15490,7 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 
 void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
           bool enableVehicleContextTrace, bool enableLoadPerformanceTrace,
-          bool enableAddonNOnlineFallback)
+          bool enableAddonNOnlineFallback, bool enableCarSwapCandidateBuildTrace)
 {
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
     g_enableLoadPerformanceTrace.store(enableLoadPerformanceTrace, std::memory_order_relaxed);
@@ -15489,7 +15499,8 @@ void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
         (enableDiagnostics ? 0x1u : 0u) |
         (enableDescriptorLookupTrace ? 0x2u : 0u) |
         (enableVehicleContextTrace ? 0x4u : 0u) |
-        (enableLoadPerformanceTrace ? 0x8u : 0u);
+        (enableLoadPerformanceTrace ? 0x8u : 0u) |
+        (enableCarSwapCandidateBuildTrace ? 0x10u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);

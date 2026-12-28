@@ -26,6 +26,7 @@ struct Settings {
     bool vehicleContextTrace = false; // focused vehicle request/resource callback/scheduler/context trace; requires Log=1
     bool addonLoadPerformanceTrace = false; // low-noise ADDON load timing; requires Log=1
     bool rolloutTrace = false; // diagnostic RolloutManager availability-mask hooks
+    bool carSwapCandidateBuildTrace = false; // bounded sub_73B440 argument/row trace; requires Log=1
 };
 
 const Settings& Load(HMODULE self);

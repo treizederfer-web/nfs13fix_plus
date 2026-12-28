@@ -25,12 +25,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d QuickSteer=%d SteeringLinearity=%d SteeringSmoothing=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d RolloutTrace=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.quickSteer, cfg.steeringLinearity, cfg.steeringSmoothing, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace, cfg.rolloutTrace);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d QuickSteer=%d SteeringLinearity=%d SteeringSmoothing=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d RolloutTrace=%d CarSwapCandidateBuildTrace=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.quickSteer, cfg.steeringLinearity, cfg.steeringSmoothing, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace, cfg.rolloutTrace, cfg.carSwapCandidateBuildTrace);
         if (cfg.modLoader) {
             modloader::Init();
             const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
-            vehiclelist_addon::Init(addonDiagnostics, cfg.log && cfg.resourceDescriptorLookupTrace, cfg.log && cfg.vehicleContextTrace, cfg.log && cfg.addonLoadPerformanceTrace, cfg.addonNOnlineFallback);
+            vehiclelist_addon::Init(addonDiagnostics, cfg.log && cfg.resourceDescriptorLookupTrace, cfg.log && cfg.vehicleContextTrace, cfg.log && cfg.addonLoadPerformanceTrace, cfg.addonNOnlineFallback, cfg.log && cfg.carSwapCandidateBuildTrace);
             if (addonDiagnostics) {
                 vehicle_resource_insert_trace::Init();
                 vehiclelist_membership_trace::Init();

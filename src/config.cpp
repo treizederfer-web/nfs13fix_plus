@@ -63,7 +63,10 @@ const char kDefaults[] =
     "AddonLoadPerformanceTrace=0\r\n"
     "\r\n"
     "; trace RolloutManager availability masks (requires Log=1)\r\n"
-    "RolloutTrace=0\r\n";
+    "RolloutTrace=0\r\n"
+    "\r\n"
+    "; bounded trace of sub_73B440 CarSwap candidate construction (requires Log=1)\r\n"
+    "CarSwapCandidateBuildTrace=0\r\n";
 
 // writes the ini in the current layout when it is missing or lacks a current key, keeping the
 // user's values and any keys the layout does not know
@@ -144,6 +147,7 @@ const Settings& Load(HMODULE self)
     g_settings.vehicleContextTrace = get("VehicleContextTrace", 0) != 0;
     g_settings.addonLoadPerformanceTrace = get("AddonLoadPerformanceTrace", 0) != 0;
     g_settings.rolloutTrace = get("RolloutTrace", 0) != 0;
+    g_settings.carSwapCandidateBuildTrace = get("CarSwapCandidateBuildTrace", 0) != 0;
     return g_settings;
 }
 
