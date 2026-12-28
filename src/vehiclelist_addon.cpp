@@ -6488,6 +6488,51 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
     return true;
 }
 
+// Read the current player's entity-context DWORD through the same native
+// accessor used by sub_758F00. This is diagnostic-only and called only in the
+// bounded passive trace window; it does not alter HSM/controller state.
+bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
+                                 uint32_t& playerEntityIndex,
+                                 uint32_t& contextValue)
+{
+    playerEntityIndex = 0xFFFFFFFFu;
+    contextValue = 0;
+    if (!hsmObject)
+        return false;
+
+    const uintptr_t imageBase =
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!imageBase)
+        return false;
+
+    using EasyDriveManagerGetFn = uintptr_t (__thiscall*)(void* self);
+    using PlayerProfileGetFn = uintptr_t (__thiscall*)(void* self);
+    using EntityContextGetFn = void (__stdcall*)(uint32_t* output,
+                                                 uint32_t entityIndex);
+
+    auto getManager = reinterpret_cast<EasyDriveManagerGetFn>(
+        imageBase + 0x00374650); // sub_774650
+    auto getPlayerProfile = reinterpret_cast<PlayerProfileGetFn>(
+        imageBase + 0x002BF330); // sub_6BF330
+    auto getEntityContext = reinterpret_cast<EntityContextGetFn>(
+        imageBase + 0x0043BED0); // sub_83BED0
+
+    const uintptr_t manager = getManager(reinterpret_cast<void*>(hsmObject));
+    if (!manager)
+        return false;
+    const uintptr_t profile =
+        getPlayerProfile(reinterpret_cast<void*>(manager));
+    if (!profile || !ReadableRange(profile, 0xA4) ||
+        !ReadU32(profile + 0xA0, playerEntityIndex) ||
+        playerEntityIndex == 0xFFFFFFFFu ||
+        playerEntityIndex == 0x0000FFFFu ||
+        playerEntityIndex > 0x7FFFu)
+        return false;
+
+    getEntityContext(&contextValue, playerEntityIndex);
+    return true;
+}
+
 void ArmAddonCarSwapCandidate(uint32_t targetKey);
 
 void AppendAddonCarSwapCandidate(void* self)
@@ -6523,6 +6568,18 @@ void AppendAddonCarSwapCandidate(void* self)
         LOGF("[addon][carswap-candidate-build] mode=passive phase=native-table hit=%u hsm=%08X count=%u nativeBase=%u addonCount=%u",
              hit, static_cast<uint32_t>(object), candidateCount,
              nativeCandidateBase, g_addonDefinitionCount);
+
+        // Compare native candidate context values with the player's current
+        // context value. sub_758F00 obtains the latter from the player's entity
+        // record via sub_83BED0; this is a read-only observation, not a swap input.
+        uint32_t playerEntityIndex = 0xFFFFFFFFu;
+        uint32_t playerContextValue = 0;
+        const bool playerContextReadable =
+            ReadAddonPlayerEntityContext(object, playerEntityIndex, playerContextValue);
+        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X",
+             hit, playerContextReadable ? 1u : 0u,
+             playerEntityIndex, playerContextValue);
+
         for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
             const uintptr_t nativeRow =
                 object + 80u + static_cast<uintptr_t>(i) * 160u;
