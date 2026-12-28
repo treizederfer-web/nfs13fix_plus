@@ -6525,6 +6525,40 @@ void AppendAddonCarSwapCandidate(void* self)
         return;
     }
 
+    const bool traceCandidateBuild =
+        g_enableCarSwapCandidateBuildTrace.load(std::memory_order_relaxed) && hit <= 2;
+    if (traceCandidateBuild) {
+        LOGF("[addon][carswap-candidate-build] mode=passive phase=native-table hit=%u hsm=%08X count=%u nativeBase=%u addonCount=%u",
+             hit, static_cast<uint32_t>(object), candidateCount,
+             nativeCandidateBase, g_addonDefinitionCount);
+        for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
+            const uintptr_t nativeRow =
+                object + 80u + static_cast<uintptr_t>(i) * 160u;
+            uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, spawn = 0;
+            const bool readable =
+                ReadU32(nativeRow + 0x60, keyA) &&
+                ReadU32(nativeRow + 0x64, vehicleId) &&
+                ReadU32(nativeRow + 0x68, keyB) &&
+                ReadU32(nativeRow + 0x6C, field6C) &&
+                ReadU32(nativeRow + 0x70, spawn);
+            bool donorRow = false;
+            if (readable) {
+                for (const AddonDefinition& definition : g_addonDefinitions) {
+                    if (vehicleId == definition.donorVehicleId) {
+                        donorRow = true;
+                        break;
+                    }
+                }
+            }
+            if (i < 32 || donorRow) {
+                LOGF("[addon][carswap-candidate-build] mode=passive phase=native-row hit=%u index=%u row=%08X readable=%u donor=%u keys={%08X,%u,%08X,%08X,%08X}",
+                     hit, i, static_cast<uint32_t>(nativeRow),
+                     readable ? 1u : 0u, donorRow ? 1u : 0u,
+                     keyA, vehicleId, keyB, field6C, spawn);
+            }
+        }
+    }
+
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
@@ -6536,7 +6570,7 @@ void AppendAddonCarSwapCandidate(void* self)
                           uint32_t noSpotKey, uint32_t reservedKey,
                           const void* transformA, const void* transformB);
     auto buildCandidate = reinterpret_cast<AddonCarSwapCandidateBuildFn>(
-        imageBase + 0x0033B440); // sub_73B440
+        imageBase + kCarSwapCandidateBuildRva);
 
     alignas(16) uint32_t transformA[4]{};
     alignas(16) uint32_t transformB[4]{};
@@ -6568,19 +6602,40 @@ void AppendAddonCarSwapCandidate(void* self)
         const int32_t candidateIndex = static_cast<int32_t>(nextCandidateCount);
         const uintptr_t row = object + 80u +
             static_cast<uintptr_t>(candidateIndex) * 160u;
-        buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
-                       definition.vehicleId, 0, 0, transformA, transformB);
+        if (traceCandidateBuild) {
+            LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-input hit=%u vehicle=%u row=%08X args={initial:0,spawn:%08X,selection:%u,noSpot:0,reserved:0} transforms={%08X,%08X}",
+                 hit, definition.vehicleId, static_cast<uint32_t>(row),
+                 spawnParameter, definition.vehicleId,
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(transformA)),
+                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(transformB)));
+        }
+        const int buildResult =
+            buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
+                           definition.vehicleId, 0, 0, transformA, transformB);
 
         uint32_t key = 0, vehicleId = 0, spatialKeyA = 0, spatialKeyB = 0;
         uint32_t spawnAfter = 0, transformMode = 0, state = 0;
-        const bool rowReady =
+        const bool rowReadable =
             ReadU32(row + 0x60, key) &&
             ReadU32(row + 0x64, vehicleId) &&
             ReadU32(row + 0x68, spatialKeyA) &&
             ReadU32(row + 0x6C, spatialKeyB) &&
             ReadU32(row + 0x70, spawnAfter) &&
             ReadU32(row + 0x74, transformMode) &&
-            ReadU32(row + 0x78, state) &&
+            ReadU32(row + 0x78, state);
+        uint32_t transformWords[8]{};
+        if (traceCandidateBuild) {
+            for (uint32_t i = 0; i < 8; ++i)
+                ReadU32(row + 0x40u + i * 4u, transformWords[i]);
+            LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-output hit=%u vehicle=%u result=%d readable=%u row=%08X keys={%08X,%u,%08X,%08X,%08X} mode=%08X state=%08X transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
+                 hit, definition.vehicleId, buildResult, rowReadable ? 1u : 0u,
+                 static_cast<uint32_t>(row), key, vehicleId, spatialKeyA,
+                 spatialKeyB, spawnAfter, transformMode, state,
+                 transformWords[0], transformWords[1], transformWords[2], transformWords[3],
+                 transformWords[4], transformWords[5], transformWords[6], transformWords[7]);
+        }
+        const bool rowReady =
+            rowReadable &&
             key == definition.vehicleId && vehicleId == 0 &&
             spatialKeyA == 0 && spatialKeyB == 0 &&
             spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
