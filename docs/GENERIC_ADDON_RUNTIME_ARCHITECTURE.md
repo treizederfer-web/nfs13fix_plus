@@ -305,3 +305,10 @@ The current binary analysis is in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-1
 - Exact semantics of candidate-object `+0x164` remain unresolved. Never use the first row for a vehicle, a guessed constant, or zero as a generic donorless replacement.
 
 The passive raw-row trace on commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` captures the 160-byte structures for all donor-matching HSM candidates on its first two hits. CI run `52312906929` passed (Windows x86 build and tests). This is diagnostics only; no production donorless path has been implemented yet.
+
+
+## 15. Player current-entity context is the next comparison point
+
+Static PC disassembly shows `sub_758F00` reading the player's entity index from the player profile `+0xA0), calling `sub_83BED0`, and storing the resulting entity-object `+0x164) into controller `+0x9704/+0x9708). Separately, `sub_747A00` stores a resolved candidate entity object's same `+0x164) value at context descriptor `+0x34); `sub_75F190` uses that descriptor field as an alternative to an active HSM row `+0x70) in one controller branch.
+
+Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive `phase=player-context` log so the current-player entity index and +0x164 value can be compared against donor-matching HSM raw rows. This value is diagnostic only; it is not supplied to the ADDON candidate builder. CI pending at time of writing. No no-spot spawn parameter has been selected or implemented.

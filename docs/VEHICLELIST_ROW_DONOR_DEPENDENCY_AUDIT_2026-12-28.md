@@ -196,3 +196,22 @@ The passive log's three values for GT-R 435169 (`0x00124627`, `0x00124660`, `0x0
 Commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` adds a bounded raw dump of all 160 bytes for every donor-matching HSM native row, as four lines of ten DWORDs, on the first two passive trace hits. It changes no native function arguments and adds no detour. CI run [52312906929](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52312906929) completed successfully, including the x86 build and steering response tests. The resulting ASI SHA-256 is `a1d2571c24041cc3d6a5f059400644c5971e5f37355b849e02b8516b413a10b5`; the ZIP SHA-256 is `b8e5d043f5f573fa31a6ba04aae50ae0b4305ff3af35cae7137c8268e6623cd0`.
 
 Expected additional log prefix: `[addon][carswap-candidate-build] mode=passive phase=native-row-raw`.
+
+
+## 9. Controller fallback context and player baseline — further PC disassembly (2026-12-28)
+
+Additional disassembly around `sub_747A00` and `sub_758F00` clarifies where context values are held:
+
+- `sub_747A00` resolves a candidate/entity index through `sub_5EA2C0` and `sub_5EA5D0`, obtains the resolved entity object from the global entity-object table, copies its transform data, and stores the entity object's `+0x164` DWORD in a context descriptor at `+0x34`.
+- In `sub_75F190`'s selected-context branch (`0x75F47A)), the controller's `+0x9704` value is selected from either the active HSM row's `+0x70) when the selected candidate slot is valid, or the context descriptor's `+0x34) when the slot index is negative.
+- `sub_758F00` separately obtains the current player's entity index from the player profile at `+0xA0), calls `sub_83BED0` to read that entity object's `+0x164), and initializes controller `+0x9704) and `+0x9708) with that value.
+
+This establishes that `+0x164) is used as per-entity context data in both the current-player baseline and selected spatial-candidate paths. It is not a VehicleList property or a per-vehicle statistic. Its exact engine-level semantic name remains unknown.
+
+### New diagnostic comparison
+
+Runtime commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive log of the current player's entity index and its `+0x164) value, using the same native accessor (`sub_83BED0`) as the controller setup path. New line prefix: `[addon][carswap-candidate-build] mode=passive phase=player-context`.
+
+The read occurs only on the first two passive trace hits. It does not feed the ADDON candidate builder, change its arguments, or modify controller state. At the time this note is written, Windows x86 CI/runtime verification for commit `4b16e23738aa34954832660fa10184b3f1cf5af4` is pending.
+
+**Still not proven:** whether the player's context `+0x164) is the correct `spawnParameter` for direct ADDON swap at the current player transform. Treat it as a comparison candidate, not an implementation decision, until the passive log and native transition behavior are reviewed.

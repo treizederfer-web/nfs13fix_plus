@@ -459,3 +459,10 @@ The field-level native flow is documented in [VEHICLELIST_ROW_DONOR_DEPENDENCY_A
 - The controller copies selected row `+0x70) into state `+0x9704`; a later event builder writes event type `0x16` and includes that value in a 0x70-byte event record.
 
 This narrows the no-donor problem to the candidate-context object and transition-event contract. Its `+0x164` semantic name is still unknown. No production behavior was changed by this analysis.
+
+
+## 20. Player entity context comparison added to the passive CarSwap trace
+
+The native controller baseline in `sub_758F00` reads the current player's entity index at profile `+0xA0), obtains that entity object's `+0x164) value through `sub_83BED0), and writes it into controller `+0x9704/+0x9708). The `sub_747A00` path also stores a resolved candidate entity object's `+0x164) in a context descriptor `+0x34), which is used by a branch of `sub_75F190` when no selected HSM row index is active.
+
+NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a passive `phase=player-context` record with the current player's entity index and `+0x164) value on the first two trace hits. It is a read-only comparison and is **not** passed into CarSwap. CI status at time of writing: pending. Do not equate this player context with the correct no-spot ADDON spawn parameter until runtime evidence is examined.
