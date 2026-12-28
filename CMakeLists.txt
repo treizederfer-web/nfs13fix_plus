@@ -40,6 +40,7 @@ add_library(nfs13fix SHARED
     src/renderscale.cpp
     src/speedlist.cpp
     src/standin.cpp
+    src/steering.cpp
     src/upscale.cpp
     src/upscaling.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/gen/upscale_prep_cs.h
