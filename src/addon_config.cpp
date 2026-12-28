@@ -406,9 +406,9 @@ bool ParseDefinition(const std::string& json, const std::wstring& folder,
     if (!UIntField(root, "vehicleId", definition.vehicleId, true) ||
         !UIntField(root, "donorVehicleId", definition.donorVehicleId, true) ||
         !UIntField(root, "manufacturerId", definition.manufacturerId, true) ||
-        !definition.vehicleId || definition.vehicleId > INT32_MAX ||
+        !definition.vehicleId || definition.vehicleId >= INT32_MAX ||
         !definition.donorVehicleId || !definition.manufacturerId) {
-        error = "vehicleId, donorVehicleId and manufacturerId must be positive integers";
+        error = "vehicleId must be in [1, INT32_MAX-1] for EasyDrive's signed decimal child selector; donorVehicleId and manufacturerId must be positive integers";
         return false;
     }
     if (!StringField(root, "model", definition.model, true) ||
