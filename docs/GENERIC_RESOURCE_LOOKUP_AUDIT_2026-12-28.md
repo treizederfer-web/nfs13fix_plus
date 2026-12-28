@@ -239,3 +239,32 @@ Do not pass zero, invent a value, or borrow a value from an arbitrary vanilla ve
 Addon Maker now has a reference type-name table in `src/nfs13_addon_maker/resource_types.py` (derived from BNDLExplorer revision `9e2ed011d9497adc417c203798304d2c0fa34e5b`). It labels types such as Model (0x051), PolygonSoupList (0x060), AnimationList (0x0B0), Skeleton (0x0B2), Animation (0x0B3), VehicleGraphicsSpec (0x106) and ConvexHull (0x303). BNDLExplorer documents its names as PS3-prototype debug labels; they help triage the PC graph but do not prove PC payload layout or ownership.
 
 This is useful for categorizing a v3 report, but runtime key routing is still unresolved: Queue2 key/type does not yet have a proven mapping to the package's complete ResourceID, stream and HI/LO context. Do not feed display names directly into the runtime resolver as semantic types until PC behavior is validated.
+
+
+## 9. Isolated CarSwap candidate-constructor trace — implemented
+
+The existing `HookedCarSwapCandidateBuild` wrapper around `sub_73B440` was previously installed only inside `kEnableCarSwapDetailedTracing`, which is false by default. It therefore could not be enabled without opting into the broader detailed CarSwap trace group.
+
+NFS13Fix Plus now has a dedicated INI setting:
+- `CarSwapCandidateBuildTrace=0` by default;
+- requires `Log=1`;
+- independent of `AddonDiagnostics`, full HSM state tracing and Jack Spot diagnostics;
+- installation is guarded by the existing function signature scan for `sub_73B440`.
+
+When enabled, the wrapper reports the five scalar arguments, caller address, resulting candidate-row key/vehicle/spatial/spawn/transform/state fields and transform words. Sampling is bounded to the first 32 calls overall **plus** the first 32 calls whose selection key is a configured ADDON VehicleId. This is necessary because the game may build many native candidate rows before it builds the ADDON row. The filter uses the `selectionKey` argument (`a4` in the wrapper), which matches the current ADDON call contract.
+
+Configuration:
+~~~ini
+[Fix]
+Log=1
+AddonDiagnostics=0
+CarSwapCandidateBuildTrace=1
+~~~
+
+Disable it again after the short capture by setting `CarSwapCandidateBuildTrace=0`. Do not enable `AddonDiagnostics=1` for this test.
+
+Implementation commits:
+- Isolated trace setting and installer: `6302e499087888c77143781bc3157ce0f65c13d8`.
+- ADDON-targeted sample budget: `bc9e10fc4c7f0a487c57081ba3f422a3f2d5c42b`.
+
+The trace does not alter constructor arguments or the candidate row. It is intended to establish whether `spawnParameter` varies between native vehicles and which value is passed specifically when selectionKey is an ADDON VehicleId. The semantic meaning of `+0x70` remains unresolved until the trace is captured and the native consumers are reverse-engineered.
