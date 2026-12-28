@@ -328,3 +328,10 @@ Correction to the previous wording: the two-DWORD pair at controller/state-objec
 For the entity-table path, `sub_571160) resolves the object, and `sub_83BED0) reads only its `+0x164) DWORD. `sub_75F190) and `sub_747A00) also read this field for spatial-candidate context. A separate consumer at `0x64B9C3) treats the returned DWORD as a manager-table key/index after checking for sentinel `0xFFFFFFFF). Its precise semantic name is still unknown; do not call it a Jack Spot ID, world-spawn ID or VehicleId.
 
 The pair behavior seen in `sub_651460), `sub_64AD00) and `sub_643B40) applies to another controller/state object. There is no current proof that entity-table `+0x168) belongs to that pair contract. Commit `7628c4a9892a37102871de9122924582d39e129b) adds a bounded diagnostic read of raw player entity `+0x164/+0x168), and compares raw `+0x164) with the native `sub_83BED0) output. This remains observation-only; CI run `52318932676` must be checked before build distribution.
+
+
+### 14.1 Two-DWORD entity observation build verified (2026-12-28)
+
+NFS13Fix Plus source commit `7628c4a9892a37102871de9122924582d39e129b`; Windows x86 CI [52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676) passed. Artifact ID `18059941587`, ZIP SHA-256 `0f2b43725d3f5847dfb1cd8ef8103fcafedc1d605b71328f704d96670098bd6e`, ASI SHA-256 `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
+
+The bounded passive log now records raw player entity fields `+0x164/+0x168), the object address, and comparison with the native `sub_83BED0) output. It does not feed the ADDON builder or change game state. Runtime test remains pending.

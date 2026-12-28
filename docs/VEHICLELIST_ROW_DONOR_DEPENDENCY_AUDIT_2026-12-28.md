@@ -275,3 +275,14 @@ The exact next static/runtime steps are:
 2. Check whether entity `+0x168) is read/written by code operating on the same entity class.
 3. Identify the constructor/vtable or other class evidence for objects in `dword_10EDB68).
 4. Continue tracing the event type `0x16) consumer before choosing any direct-swap context value.
+
+
+### 10.1 Two-word entity observation build verified (2026-12-28)
+
+- Source commit: `7628c4a9892a37102871de9122924582d39e129b`.
+- Windows x86 GitHub Actions [run 52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676): successful configure/build, CTest and artifact upload.
+- Artifact ID: `18059941587`; archive contains only `NFS13Fix.asi` (9,443,328 bytes).
+- ZIP SHA-256: `0f2b43725d3f5847dfb1cd8ef8103fcafedc1d605b71328f704d96670098bd6e`.
+- ASI SHA-256: `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
+
+The diagnostic log now records the raw player entity object pointer, `+0x164), `+0x168), the native accessor output, and a match check. It remains in-game untested and read-only.
