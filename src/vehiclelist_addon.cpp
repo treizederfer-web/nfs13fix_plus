@@ -6117,11 +6117,11 @@ int __fastcall HookedEasyDriveChildSelect(
     if (!selectionName)
         return result;
 
-    // sub_803BF0 converts the numeric selection name through sub_EDB8AA,
-    // subtracts one, then compares that key against child[0]. It does not clear
-    // self+0xD8 when no child matches, so validate the current request as well
-    // as the stored pointer before dispatching JackIt; otherwise a stale
-    // previously-selected ADDON child could be activated by an unrelated event.
+    // sub_803BF0 converts the numeric selection name through sub_EDB8AA
+    // and compares that value directly against child[0] (no decrement here).
+    // It does not clear self+0xD8 when no child matches, so validate the current
+    // request as well as the stored pointer before dispatching JackIt; otherwise
+    // a stale previously-selected ADDON child could be activated by an unrelated event.
     const uintptr_t imageBase =
         reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!imageBase)
@@ -6169,7 +6169,7 @@ int __fastcall HookedEasyDriveChildSelect(
     const bool addonNoSpotChild =
         IsAddonVehicleId(selectedVehicleId) &&
         childVehicleId == selectedVehicleId &&
-        (parsedSelection - 1u) == childVehicleId &&
+        parsedSelection == childVehicleId &&
         spatialKey == 0xFFFFFFFFu &&
         childLabel == kAddonSwapCarStringId;
     if (addonNoSpotChild && g_easyDriveSelectedChildActivate)
