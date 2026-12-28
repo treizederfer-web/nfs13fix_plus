@@ -14,7 +14,7 @@
 
 namespace steering {
 
-extern "C" __declspec(naked) void QuickSteerHook();
+extern "C" void QuickSteerHook();
 extern "C" void __cdecl ApplySteeringFilter();
 
 extern "C" {
