@@ -95,3 +95,15 @@ in-game. Keep the existing language-bundle overrides until both test cars
 display their intended manufacturer/model labels and can be selected in Solo
 Free Roam. Validate TEST CAR 1 and TEST CAR 2 before migrating the Skyline
 2027.
+
+## Architectural direction: standalone package contract
+
+This file documents the **current legacy schema v1**, not the final universal ADDON package format.
+
+The agreed target is a declarative, versioned package consumed by a generic Package Registry and Resource Resolver. New packages must eventually contain their own mandatory vehicle resources and HI/LO bundles, with only explicitly documented game-shared dependencies. A native donor must not be required to provide physics, model, collision, audio or other vehicle-owned resources.
+
+**Do not treat donorVehicleId as optional in the current parser yet.** The current runtime still copies native VehicleList row data from a playable donor and contains resource-key retry paths that query donor resources after an ADDON lookup misses. Making the field optional before those paths are replaced would create a manifest that parses but is not truly standalone.
+
+The next manifest version is intentionally not frozen here. Its fields depend on the completed runtime lookup audit, especially the mapping between vehicle/package context, 32-bit native lookup keys, typed 64-bit BNDL ResourceIDs, streams and HI/LO variants. Any example schema v2 in the architecture document is illustrative only.
+
+See [Generic ADDON Runtime Architecture](GENERIC_ADDON_RUNTIME_ARCHITECTURE.md) for the accepted target, current code audit, migration sequence and donorless acceptance criteria.
