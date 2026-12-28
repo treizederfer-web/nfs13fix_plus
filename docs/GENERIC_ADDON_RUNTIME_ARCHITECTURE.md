@@ -321,13 +321,10 @@ Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded read-only sampl
 This is diagnostics only and does not change the CarSwap builder inputs. The game has not yet been run with this build. The next runtime capture should contain both `phase=player-context` and `phase=native-row-raw` on trace hits 1 and 2. Compare the player's `context164` with the three prior GT-R values before deciding whether it is a candidate no-spot parameter.
 
 
-## 14. CarSwap entity context: +0x164 is pair-backed (2026-12-28)
+## 14. CarSwap entity context: +0x164 is an opaque per-entity value; +0x168 is unclassified
 
-New PC .text review shows object +0x164 is not safely described as an isolated integer. sub_651460 reads +0x164/+0x168 together, and sub_64AD00 initializes this and adjacent pairs from the global two-DWORD sentinel 0x01177108/0x0117710C. sub_643B40 and its companion resolution path use this pair form as a base-plus-offset reference/locator: sentinel means no reference; otherwise the first word identifies the base object and the second contributes an offset into its data area.
+Correction to the previous wording: the two-DWORD pair at controller/state-object offsets `+0x164/+0x168) is not demonstrated to be the same structure as the entity objects reached through `dword_10EDB68).
 
-The native CarSwap path sub_83BED0 still deliberately copies only the first DWORD into the event 0x16 payload at +0x60. The current evidence therefore distinguishes:
-- the complete entity-side pair (+0x164/+0x168);
-- the first DWORD transported through the CarSwap candidate/transition path;
-- the semantic meaning of that first DWORD, which remains unknown.
+For the entity-table path, `sub_571160) resolves the object, and `sub_83BED0) reads only its `+0x164) DWORD. `sub_75F190) and `sub_747A00) also read this field for spatial-candidate context. A separate consumer at `0x64B9C3) treats the returned DWORD as a manager-table key/index after checking for sentinel `0xFFFFFFFF). Its precise semantic name is still unknown; do not call it a Jack Spot ID, world-spawn ID or VehicleId.
 
-The candidate log values are context-derived, not unique to a vehicle. They must not be hardcoded or computed from VehicleId. The updated raw candidate and player-context capture remains the next evidence requirement; see audit section 9.1 and new section 10.
+The pair behavior seen in `sub_651460), `sub_64AD00) and `sub_643B40) applies to another controller/state object. There is no current proof that entity-table `+0x168) belongs to that pair contract. Commit `7628c4a9892a37102871de9122924582d39e129b) adds a bounded diagnostic read of raw player entity `+0x164/+0x168), and compares raw `+0x164) with the native `sub_83BED0) output. This remains observation-only; CI run `52318932676` must be checked before build distribution.

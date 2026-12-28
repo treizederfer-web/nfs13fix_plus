@@ -473,13 +473,16 @@ NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a passive `
 NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds `phase=player-context` to compare the current player's entity context (`sub_83BED0` / entity object `+0x164)) with donor-matched HSM raw rows. Windows x86 CI [run 52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145) passed build and existing tests. The verified ASI SHA-256 is `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`; ZIP SHA-256 `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`. This remains **in-game untested**; no production CarSwap behavior uses the player-context value.
 
 
-## 19. Pair-backed entity context — refine the interpretation of CarSwap +0x70 (2026-12-28)
+## 19. Correction — do not attribute another class's +0x164/+0x168 pair to entity-table objects (2026-12-28)
 
-The entity field currently sampled by the CarSwap path is more complex than a scalar DWORD:
+The earlier section that described the CarSwap entity object's `+0x164) as part of a two-DWORD pair was too categorical. Static code shows that pair behavior on a **different controller/state object**, not proven for entity objects returned from `dword_10EDB68`.
 
-- sub_651460 returns both object words +0x164 and +0x168.
-- sub_64AD00 initializes this and adjacent pair fields from the global sentinel pair 0x01177108/0x0117710C.
-- sub_643B40 produces the same two-DWORD pair form; helper logic treats the pair as invalid when it matches the sentinel, otherwise it resolves through base-object +0x28 plus the second word as an offset.
-- However, sub_83BED0 intentionally reads only the first DWORD from entity-object +0x164; the native CarSwap controller/event path transports that DWORD only.
+For the entity-table path:
+- `sub_571160) resolves an entity object through `dword_10EDB68) using the manager's base index plus the requested entity index.
+- `sub_83BED0) reads only entity-object `+0x164) and returns that DWORD; it does not inspect `+0x168).
+- `sub_75F190) and `sub_747A00) also read entity-object `+0x164) as candidate-specific context.
+- At least one separate consumer (`0x64B9C3)) compares the returned value against `0xFFFFFFFF), then uses it as an index into a manager-owned table at `+0xA5D0). This justifies calling it an opaque entity-context key/index at that callsite, but not a known semantic term such as Jack Spot ID or VehicleId.
 
-Therefore the ADDON code's spawnParameter name is provisional. The field is demonstrably candidate/entity-context-derived and not vehicle-unique, but its exact event/engine meaning is not known. See the field-level audit, section 10. Do not select a fixed GT-R value, set zero or assume the player baseline is correct for direct swap.
+The pair-like contract involving `sub_651460), `sub_64AD00), `sub_643B40) and sentinel globals `0x01177108/0x0117710C) is for a different controller/state object. Do not project that class layout onto entity-table objects without constructor/vtable evidence.
+
+A new diagnostic-only source commit `7628c4a9892a37102871de9122924582d39e129b) logs the player entity object pointer and raw `+0x164/+0x168), alongside the exact `sub_83BED0) output and a first-word comparison. The raw `+0x168) value is not interpreted. CI run `52318932676` was still running when this correction was written. No runtime swap input or state was changed.

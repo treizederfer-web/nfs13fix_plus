@@ -228,29 +228,50 @@ The read occurs only on the first two passive trace hits. It does not feed the A
 This only verifies compilation/tests. The passive calls to `sub_83BED0` and the raw native-row trace have not yet been validated in-game. New lines are `phase=player-context` and `phase=native-row-raw`, limited to the first two CarSwap candidate-table builds when `CarSwapCandidateBuildTrace=1`. No candidate builder arguments or controller state are modified by the trace code.
 
 
-## 10. PC static follow-up — entity +0x164 is pair-backed, not a proven scalar ID (2026-12-28)
+## 10. PC static follow-up — entity-table +0x164 is context data; do not transfer pair semantics from another class (2026-12-28)
 
-Further review of the same PC retail .text dump identified additional structure around the value read by sub_83BED0.
+Further review of the PC retail .text dump identified an important class-boundary distinction.
 
-### Evidence
+### Entity-table evidence used by CarSwap
 
-- sub_651460 copies both DWORDs at object offsets +0x164 and +0x168 to an output pair. Treating +0x164 in isolation as a scalar identifier is therefore unsafe.
-- Constructor-like routine sub_64AD00 initializes +0x164/+0x168 along with several neighboring two-DWORD fields (+0x16C/+0x170, +0x174/+0x178, +0x17C/+0x180, etc.) from the same global pair at 0x01177108/0x0117710C.
-- Lookup helper sub_643B40 returns a two-DWORD pair. On a miss it returns that global pair unchanged. Its companion resolution path compares both words with the sentinel pair; if not equal, it resolves through the first word's object at +0x28 and the second word as an offset into that object's data area (including an access at +0x18).
-- This establishes a pair-shaped reference/locator contract in the surrounding code. It does not yet prove that every object-table class uses exactly the same semantic type at +0x164, but it is enough to reject an unqualified label such as "VehicleId", "spawn ID" or a plain integer.
-- The CarSwap path sub_75F190 and baseline path sub_758F00 call sub_83BED0, which deliberately copies only the first DWORD at entity-object +0x164 to its caller. The event type 0x16 record created by sub_846400 carries that single DWORD at payload offset +0x60. The current caller therefore transports the first component only; it does not transport the complete pair.
+- Global entity-object table: `dword_10EDB68`.
+- `sub_571160` resolves a supplied entity index (plus the manager's base index at `+0x293C)) through that table and returns the entity-object pointer.
+- `sub_83BED0` calls `sub_571160`, reads only the returned entity object's DWORD at `+0x164), and copies that one DWORD to its output. It does **not** read `+0x168`.
+- `sub_75F190` obtains a candidate entity object through `sub_5EA2C0` / `sub_5EA5D0), copies its transform, and reads its `+0x164) directly into the HSM row's `+0x70).
+- `sub_747A00` resolves another candidate entity object through the same candidate-index/table path and reads its `+0x164) into the context descriptor at `+0x34).
+- `sub_758F00` obtains the player's entity index from profile `+0xA0), calls `sub_83BED0), and stores the returned DWORD in controller `+0x9704) and `+0x9708).
+- An independent consumer at `0x64B9C3` also calls `sub_83BED0`. It compares the returned DWORD with `0xFFFFFFFF); when non-sentinel, it uses the value as an index into a manager-owned table at `+0xA5D0). This supports describing the field as an opaque per-entity context key/index at that callsite, not as a VehicleId or a demonstrated Jack Spot ID.
 
-### Current interpretation and limits
+### Separate controller-class pair evidence — not proven for entity objects
 
-The values logged as 0x00124627, 0x00124660 and 0x0012465F are context values associated with individual resolved entity objects/candidates. They are not shown to be unique to VehicleId 435169, and they are not yet proven to be Jack Spot IDs or world-space spawn IDs.
+A different state/controller object has a two-DWORD field at `+0x164/+0x168):
 
-Do not rename the runtime field to a known semantic term or synthesize it from VehicleId. The direct no-spot ADDON path still needs to establish which event/context object the game expects and whether it can be produced from the player's current entity context.
+- `sub_651460` copies both words from its `this) object to an output pair.
+- `sub_64AD00` initializes that controller object's `+0x164/+0x168) and several adjacent pairs from globals `0x01177108/0x0117710C`.
+- `sub_643B40` and its helper path produce/resolve that same sentinel-backed pair representation.
 
-### Next static/runtime questions
+Those functions operate on a different manager/controller object; there is no evidence that the object returned from `dword_10EDB68` is the same class or that its `+0x164/+0x168) follows this pair contract. The previous note calling the entity-table field "pair-backed" was too strong and is corrected here.
 
-1. Identify the exact entity/object class represented by entries in dword_10EDB68 for the candidate and player indexes.
-2. Determine the semantic owner of its +0x164/+0x168 pair and the event 0x16 consumer.
-3. Compare the player's baseline first DWORD and the complete HSM rows from the new passive runtime capture.
-4. Only then decide whether the player baseline, a candidate-derived value, or a separately constructed package context is appropriate for a direct ADDON swap.
+### What remains unknown
 
-The diagnostic ASI for steps 3–4 is recorded in section 9.1. It only logs; it does not change the ADDON builder input or game state.
+- The semantic name and ownership of entity-table object `+0x164).
+- The meaning of entity-table object `+0x168); the native CarSwap accessor does not read it.
+- Whether the first DWORD is appropriate for a direct, no-Jack-Spot ADDON swap at the player's transform.
+- Which object/event state must be initialized for the direct swap path.
+
+The known GT-R HSM values (`0x00124627`, `0x00124660`, `0x0012465F)) are context-derived and not unique to VehicleId 435169. Do not synthesize them from VehicleId, copy the first matching donor row, or substitute zero.
+
+### New bounded passive comparison
+
+NFS13Fix Plus commit `7628c4a9892a37102871de9122924582d39e129b` extends the diagnostic-only player-context capture:
+- It records the native `sub_83BED0) output.
+- It resolves the same player entity object through `sub_571160) and records the object pointer plus raw `+0x164/+0x168).
+- It logs whether raw `+0x164) matches the value returned by `sub_83BED0).
+
+This is read-only and bounded to the first two CarSwap candidate-table builds. Neither raw value is passed to the ADDON builder, and no controller/HSM row is modified. CI run [52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676) is in progress at the time of this documentation correction; verify its Windows x86 result before distributing the new build.
+
+The exact next static/runtime steps are:
+1. Confirm the new capture's object pointer and both DWORDs.
+2. Check whether entity `+0x168) is read/written by code operating on the same entity class.
+3. Identify the constructor/vtable or other class evidence for objects in `dword_10EDB68).
+4. Continue tracing the event type `0x16) consumer before choosing any direct-swap context value.
