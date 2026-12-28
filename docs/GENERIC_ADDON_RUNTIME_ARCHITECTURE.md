@@ -284,3 +284,12 @@ The next runtime task remains package-context / request-key tracing and the dono
 The runtime field map and unresolved fields are recorded in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md). The important distinction: the user-validated custom stats replace only selected named fields, while the rest of the 0x70-byte row (and any stats omitted from the manifest mask) still comes from the donor. The ManufacturerList 0x14-byte record also copies its region value from the donor manufacturer.
 
 No VehicleList constructor has been made donorless yet. Decoding the complete row and its flags/property lookups is still required; unknown fields must not be blindly zeroed. The CarSwap HSM row's +0x70 spawnParameter is a separate 160-byte structure and remains a different donor dependency.
+
+
+## 13. CarSwap donor +0x70 is candidate-specific, not vehicle-unique
+
+The passive CarSwap log for ADDON `2000000100` shows native HSM entries for the same donor VehicleId `435169` at indices 22, 54 and 92. Their HSM `+0x70` values differ: `0x00124627`, `0x00124660`, `0x0012465F`. The current runtime selects the first match and passes `0x00124627` as the ADDON builder's spawnParameter.
+
+This disproves the assumption that HSM `+0x70` is a stable per-vehicle donor property. Its true meaning is unproven; it may be associated with an individual candidate/Jack Spot/action context. The donorless implementation must trace its producer and all consumers, including `sub_73B440` and the transition path, before deciding a package-defined no-spot parameter. Never treat the first match as the universal value.
+
+See [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 7. The HSM row is 160 bytes and is distinct from the 112-byte VehicleList row.

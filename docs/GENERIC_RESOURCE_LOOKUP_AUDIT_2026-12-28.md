@@ -436,3 +436,14 @@ NFS13 Addon Maker now supports scanning these exact graph IDs against a complete
 ## 17. VehicleList / ManufacturerList row donor inheritance — field-level audit
 
 The new field-level report is [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md). The key point is that custom stat writes do not remove the row donor: current code copies all 0x70 bytes, then overrides IDs/localization and only stats present in the mask. Omitted stats and unknown fields remain inherited. The report separates the VehicleList 0x70-byte row from the unrelated 160-byte CarSwap candidate structure whose +0x70 DWORD is passed as spawnParameter.
+
+
+## 18. CarSwap candidate spawnParameter — multiple native rows disprove donor-unique semantics (2026-12-28)
+
+The latest passive runtime log is blob `f975577f62e4abfb668a8c233d43706d923935e9`. It shows three HSM candidate rows for donor VehicleId `435169`, at indices 22, 54 and 92, with their `+0x70` fields equal to `0x00124627`, `0x00124660` and `0x0012465F` respectively.
+
+Current `AppendAddonCarSwapCandidate` selects the first matching VehicleId and passes that first row's `+0x70` value to `sub_73B440`. Thus the chosen `spawnParameter` is an artifact of candidate ordering, not a proven per-vehicle property. The log shows `sub_73B440` returns 0, the ADDON candidate is appended (184→185) and then armed with the player's transform, but it does not establish that the copied parameter is correct for a standalone ADDON or a no-Jack-Spot direct swap.
+
+**Do not hardcode the first value, pass zero or copy another donor's value.** The next reverse-engineering task is to trace the HSM `+0x70` producer and all readers/consumers through `sub_73B440` and the CarSwap transition. Determine whether it identifies a Jack Spot, action, spawn profile or other candidate-specific state. The detailed table and call arguments are in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md), section 7.
+
+This is a distinct 160-byte HSM candidate field. It is not part of the 0x70-byte VehicleListEntry row (which ends at offset +0x6F).
