@@ -350,6 +350,7 @@ using GameAllocFn = void* (__thiscall *)(
 std::mutex g_mutex;
 std::atomic<bool> g_enableDiagnostics{false};
 std::atomic<bool> g_enableLoadPerformanceTrace{false};
+std::atomic<bool> g_enableCarSwapCandidateBuildTrace{false};
 std::atomic<bool> g_enableAddonNOnlineFallback{false};
 
 struct AddonLoadPerfCounters {
@@ -2423,13 +2424,6 @@ std::atomic<uint32_t> g_addonCarSwapCandidateBuildHits{0};
 using CarSwapCandidateEligibilityFn = int (__thiscall*)(void* self, int gameState);
 CarSwapCandidateEligibilityFn g_carSwapCandidateEligibility = nullptr;
 std::atomic<uint32_t> g_carSwapCandidateEligibilityHits{0};
-using CarSwapCandidateBuildFn =
-    int (__thiscall*)(void* self, uint32_t a2, uint32_t a3, uint32_t a4,
-                      uint32_t a5, uint32_t a6, const void* transformA,
-                      const void* transformB);
-CarSwapCandidateBuildFn g_carSwapCandidateBuild = nullptr;
-std::atomic<uint32_t> g_carSwapCandidateBuildHits{0};
-std::atomic<uint32_t> g_carSwapCandidateBuildAddonHits{0};
 using CarSwapIsJackspotFoundFn = char (__thiscall*)(void* self, int keyPlusOne);
 CarSwapIsJackspotFoundFn g_carSwapIsJackspotFound = nullptr;
 std::atomic<uint32_t> g_carSwapIsJackspotFoundHits{0};
@@ -6871,41 +6865,6 @@ int __fastcall HookedCarSwapCandidateEligibility(void* self, void* edx, int game
                  static_cast<uint32_t>(caller), targetKey, targetMirror,
                  keyA, candidateVehicleId, keyB, result, eligibleByte);
         }
-    }
-    return result;
-}
-
-// sub_73B440 initializes a 160-byte candidate row. Its nearby-spot caller
-// deliberately supplies a zero spatial key and embeds both transforms.
-int __fastcall HookedCarSwapCandidateBuild(
-    void* self, void* edx, uint32_t a2, uint32_t a3, uint32_t a4,
-    uint32_t a5, uint32_t a6, const void* transformA, const void* transformB)
-{
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    const int result = g_carSwapCandidateBuild
-        ? g_carSwapCandidateBuild(self, a2, a3, a4, a5, a6, transformA, transformB) : 0;
-    const uint32_t hit =
-        g_carSwapCandidateBuildHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    const bool addonSelectionKey = IsAddonVehicleId(a4);
-    const uint32_t addonHit = addonSelectionKey
-        ? g_carSwapCandidateBuildAddonHits.fetch_add(1, std::memory_order_relaxed) + 1
-        : 0;
-    if (hit <= 32 || (addonSelectionKey && addonHit <= 32)) {
-        const uintptr_t row = reinterpret_cast<uintptr_t>(self);
-        uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, field70 = 0;
-        uint32_t transform[8]{};
-        ReadU32(row + 0x60, keyA);
-        ReadU32(row + 0x64, vehicleId);
-        ReadU32(row + 0x68, keyB);
-        ReadU32(row + 0x6C, field6C);
-        ReadU32(row + 0x70, field70);
-        for (uint32_t i = 0; i < 8; ++i)
-            ReadU32(row + 0x40u + i * 4u, transform[i]);
-        LOGF("[addon][carswap-candidate-build] hit=%u addonSelection=%u addonHit=%u row=%08X caller=%08X args={%08X,%08X,%08X,%08X,%08X} keys={%08X,%u,%08X,%08X,%08X} transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X} result=%d",
-             hit, static_cast<uint32_t>(addonSelectionKey), addonHit, static_cast<uint32_t>(row), static_cast<uint32_t>(caller),
-             a2, a3, a4, a5, a6, keyA, vehicleId, keyB, field6C, field70,
-             transform[0], transform[1], transform[2], transform[3],
-             transform[4], transform[5], transform[6], transform[7], result);
     }
     return result;
 }
@@ -13759,33 +13718,6 @@ void InstallVehicleResourceQueue2TraceHooks(const lm_module_t& module)
     }
 }
 
-void InstallCarSwapCandidateBuildTraceHook(const lm_module_t& module)
-{
-    if (g_carSwapCandidateBuild)
-        return;
-
-    const lm_address_t target =
-        static_cast<lm_address_t>(module.base + kCarSwapCandidateBuildRva);
-    if (LM_SigScan(kCarSwapCandidateBuildSignature, target, 64) != target) {
-        LOGF("[addon] targeted CarSwap candidate-build signature mismatch at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-        return;
-    }
-
-    lm_address_t trampoline = 0;
-    if (LM_HookCode(target,
-                    reinterpret_cast<lm_address_t>(&HookedCarSwapCandidateBuild),
-                    &trampoline)) {
-        g_carSwapCandidateBuild = reinterpret_cast<CarSwapCandidateBuildFn>(trampoline);
-        LOGF("[addon] targeted CarSwap candidate-build trace installed target=%p trampoline=%p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
-             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
-    } else {
-        LOGF("[addon] targeted CarSwap candidate-build trace installation failed at %p",
-             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
-    }
-}
-
 DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
 {
     const uintptr_t options = reinterpret_cast<uintptr_t>(parameter);
@@ -13793,7 +13725,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     const bool enableDescriptorLookupTrace = (options & 0x2) != 0;
     const bool enableVehicleContextTrace = (options & 0x4) != 0;
     const bool enableLoadPerformanceTrace = (options & 0x8) != 0;
-    const bool enableCarSwapCandidateBuildTrace = (options & 0x10) != 0;
 
     if (!addon_config::LoadFromMods()) {
         LOGF("[addon][json] startup aborted: one or more addon.json files are invalid");
@@ -14651,9 +14582,6 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
     
     
     }
-
-    if (enableCarSwapCandidateBuildTrace)
-        InstallCarSwapCandidateBuildTraceHook(module);
 
     const lm_address_t soloMembershipTarget =
         static_cast<lm_address_t>(module.base + kSoloManufacturerMembershipRva);
@@ -15555,12 +15483,15 @@ void Init(bool enableDiagnostics, bool enableDescriptorLookupTrace,
     g_enableDiagnostics.store(enableDiagnostics, std::memory_order_relaxed);
     g_enableLoadPerformanceTrace.store(enableLoadPerformanceTrace, std::memory_order_relaxed);
     g_enableAddonNOnlineFallback.store(enableAddonNOnlineFallback, std::memory_order_relaxed);
+    g_enableCarSwapCandidateBuildTrace.store(
+        enableCarSwapCandidateBuildTrace, std::memory_order_relaxed);
+    if (enableCarSwapCandidateBuildTrace)
+        LOGF("[addon] CarSwap candidate-build trace enabled (passive; no sub_73B440 detour)");
     const uintptr_t options =
         (enableDiagnostics ? 0x1u : 0u) |
         (enableDescriptorLookupTrace ? 0x2u : 0u) |
         (enableVehicleContextTrace ? 0x4u : 0u) |
-        (enableLoadPerformanceTrace ? 0x8u : 0u) |
-        (enableCarSwapCandidateBuildTrace ? 0x10u : 0u);
+        (enableLoadPerformanceTrace ? 0x8u : 0u);
     LPVOID parameter = reinterpret_cast<LPVOID>(options);
     if (HANDLE thread = CreateThread(nullptr, 0, InstallVehicleListHook, parameter, 0, nullptr))
         CloseHandle(thread);
