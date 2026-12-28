@@ -6548,6 +6548,25 @@ void AppendAddonCarSwapCandidate(void* self)
                      readable ? 1u : 0u, donorRow ? 1u : 0u,
                      keyA, vehicleId, keyB, field6C, spawn);
             }
+
+            // For donor-matching rows, capture the complete 160-byte HSM candidate
+            // so +0x70 can be compared with its surrounding candidate-specific data.
+            // This is passive memory observation only; it does not alter the row or
+            // the arguments passed to the native candidate builder.
+            if (donorRow && ReadableRange(nativeRow, 160u)) {
+                uint32_t words[40]{};
+                std::memcpy(words, reinterpret_cast<const void*>(nativeRow), sizeof(words));
+                for (uint32_t group = 0; group < 4; ++group) {
+                    const uint32_t base = group * 10u;
+                    LOGF("[addon][carswap-candidate-build] mode=passive phase=native-row-raw hit=%u index=%u row=%08X offset=+%02X words={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
+                         hit, i, static_cast<uint32_t>(nativeRow),
+                         static_cast<unsigned>(base * 4u),
+                         words[base + 0u], words[base + 1u], words[base + 2u],
+                         words[base + 3u], words[base + 4u], words[base + 5u],
+                         words[base + 6u], words[base + 7u], words[base + 8u],
+                         words[base + 9u]);
+                }
+            }
         }
     }
 
