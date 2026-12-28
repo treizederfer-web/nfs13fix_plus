@@ -6822,23 +6822,44 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         return;
     }
 
+    // The target setter runs immediately before the native HSM consumes the
+    // selected candidate. Refresh +0x70 from the same player entity accessor
+    // used by sub_758F00, so the candidate context stays paired with the latest
+    // player transform even if the player vehicle/entity changed after table build.
+    uint32_t playerEntityIndex = 0xFFFFFFFFu;
+    uint32_t playerContextValue = 0;
+    uintptr_t playerEntityObject = 0;
+    uint32_t playerEntityField164 = 0;
+    uint32_t playerEntityField168 = 0;
+    if (!ReadAddonPlayerEntityContext(hsmObject, playerEntityIndex,
+                                      playerContextValue, playerEntityObject,
+                                      playerEntityField164, playerEntityField168)) {
+        WriteU32Checked(row + 0x64, 0);
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=player-entity-context vehicle=%u index=%d",
+             targetKey, candidateIndex);
+        return;
+    }
+
     const bool positionWritten =
         WriteMemoryChecked(row + 0x40, transformA, sizeof(transformA));
     const bool orientationWritten =
         WriteMemoryChecked(row + 0x50, transformB, sizeof(transformB));
+    const bool contextWritten =
+        WriteU32Checked(row + 0x70, playerContextValue);
     const bool vehicleWritten =
-        positionWritten && orientationWritten &&
+        positionWritten && orientationWritten && contextWritten &&
         WriteU32Checked(row + 0x64, definition.vehicleId);
     if (!vehicleWritten) {
         WriteU32Checked(row + 0x64, 0);
-        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write vehicle=%u index=%d writes={%u,%u}",
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write vehicle=%u index=%d writes={position:%u,orientation:%u,context:%u}",
              targetKey, candidateIndex, positionWritten ? 1u : 0u,
-             orientationWritten ? 1u : 0u);
+             orientationWritten ? 1u : 0u, contextWritten ? 1u : 0u);
         return;
     }
 
-    LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player",
-         definition.vehicleId, candidateIndex);
+    LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player context=%08X entityIndex=%u",
+         definition.vehicleId, candidateIndex, playerContextValue,
+         playerEntityIndex);
 }
 
 int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
