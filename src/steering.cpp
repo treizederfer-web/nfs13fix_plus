@@ -13,6 +13,19 @@
 #include <vector>
 
 namespace steering {
+
+extern "C" __declspec(naked) void QuickSteerHook();
+extern "C" void __cdecl ApplySteeringFilter();
+
+extern "C" {
+volatile uint32_t g_quickSteerStructOffset = 0;
+volatile uint32_t g_quickSteerContinue = 0;
+volatile float g_rawSteering = 0.0f;
+volatile float g_filteredSteering = 0.0f;
+volatile float g_steeringMultiplier = -0.61f;
+volatile int g_steeringLinearity = 50;
+}
+
 namespace {
 
 constexpr uint8_t kQuickSteerPattern[] = {
@@ -32,14 +45,6 @@ constexpr uint8_t kOriginalSteerStore[] = {
     0xD9, 0x9C, 0x99, 0x70, 0x18, 0x00, 0x00, // fstp [ecx+ebx*4+0x1870]
 };
 
-extern "C" {
-volatile uint32_t g_quickSteerStructOffset = 0;
-volatile uint32_t g_quickSteerContinue = 0;
-volatile float g_rawSteering = 0.0f;
-volatile float g_filteredSteering = 0.0f;
-volatile float g_steeringMultiplier = -0.61f;
-volatile int g_steeringLinearity = 50;
-}
 
 std::vector<std::pair<uint8_t*, uint8_t*>> CodeRanges()
 {
