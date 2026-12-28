@@ -268,3 +268,12 @@ Do not mistake these observations for behavior that supplies the ADDON's live da
 6. Only after every mandatory path resolves package-owned or approved shared data should v2 parsing/writing omit `donorVehicleId`.
 
 The parser must not be cosmetically changed first. A v2 package is donorless only when the game can load it with no runtime donor reads or retries.
+
+
+## 11. Phase 1 research milestone — full-ID graph scan tooling ready (2026-12-28)
+
+The archived GT-R HI/LO graph has been expanded from historical v2 to all-data-type ResourceGraph v3. HI contains 167 nodes / 550 data edges; LO 174 / 584. There are 100 full IDs in common and 241 in the union. After root normalization, 66 HI-only and 73 LO-only identities and 146 stream-placement differences remain. The variants must be kept separate.
+
+The NFS13Fix runtime has **not** changed in this milestone. The related Maker update is a read-only research tool: exact full-64-bit target IDs from both graph variants can now be passed to the global import scanner with `--resource-graph-report`. Maker CI run `52311041288` passed (126 tests). The full BNDL scan against the user's installed game root is still pending; see `dumps-and-other-files/contexte/GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` for the PowerShell commands and caveats.
+
+The next runtime task remains package-context / request-key tracing and the donor fallback replacement sequence. Do not start v2 parser migration or resource ID allocation based solely on the local GT-R graph.

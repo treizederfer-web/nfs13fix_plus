@@ -413,3 +413,21 @@ For every mandatory lookup family, record: function/caller, incoming 32-bit key 
 8. Add v2 parser/writer only after the runtime can pass a donorless package without any donor read/fallback.
 
 Do not set the donor value to zero, use an arbitrary native vehicle as a universal template, or simply increase the old retargeter's ID window.
+
+
+## 16. GT-R 435169 ResourceGraph v3 + global import scanner preparation (2026-12-28)
+
+The read-only v3 ResourceGraph scan of the archived PC GT-R HI/LO BNDLs completed in dumps-and-other-files workflow [52309829600](https://github.com/treizederfer-web/dumps-and-other-files/actions/runs/52309829600). Full findings are in `dumps-and-other-files/contexte/GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md`.
+
+- HI: 167 nodes, 550 data edges, 235 imports unresolved inside HI, 916 schema-metadata edges, 78 own-identity GCID matches.
+- LO: 174 nodes, 584 data edges, 235 imports unresolved inside LO, 916 schema-metadata edges, 78 own-identity GCID matches.
+- HI and LO have 100 exact ResourceIDs in common and 241 in their union before root normalization.
+- After paired GraphicsSpec root normalization there remain 66 HI-only and 73 LO-only IDs plus 146 stream-placement differences.
+- The 235 pair-local unresolved imports per variant may refer to other game BNDLs or non-local resource domains; they are not established missing assets.
+
+NFS13 Addon Maker now supports scanning these exact graph IDs against a complete game BNDL root:
+- Maker commit `2f2ab4379d4c9e254427b8dbc1458b1486091441` adds `--resource-graph-report` to the read-only global import scanner. It reads full 64-bit ResourceIDs from both HI/LO node arrays and filters by exact ID, retaining variant/type/stream provenance.
+- Maker commit `a77082cbdd478c97738e0e32494a7a26b54134ea` restricts accepted graph versions to v1/v2/v3 and preserves multiple stream/depth values per variant.
+- CI [run 52311041288](https://github.com/treizederfer-web/NFS13-addon-maker/actions/runs/52311041288) passed compileall and all 126 tests.
+
+**Current status:** the scanner code is ready, but the GT-R global incoming-import catalog is still pending. The archive used to build the graph contains only the GT-R HI/LO pair, not the user's entire installed game BNDL tree. Run the exact PowerShell command in `GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` against `D:\EA\Need for Speed(TM) Most Wanted`. The classifier will reject incomplete exact-ID coverage or any bundle/resource scan error. No BNDL is modified. Its ownership labels will remain evidence about serialized importers only, not a definitive ownership oracle.
