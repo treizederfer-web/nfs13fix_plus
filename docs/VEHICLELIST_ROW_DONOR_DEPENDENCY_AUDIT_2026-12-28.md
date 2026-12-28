@@ -226,3 +226,31 @@ The read occurs only on the first two passive trace hits. It does not feed the A
 - ASI SHA-256: `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`.
 
 This only verifies compilation/tests. The passive calls to `sub_83BED0` and the raw native-row trace have not yet been validated in-game. New lines are `phase=player-context` and `phase=native-row-raw`, limited to the first two CarSwap candidate-table builds when `CarSwapCandidateBuildTrace=1`. No candidate builder arguments or controller state are modified by the trace code.
+
+
+## 10. PC static follow-up — entity +0x164 is pair-backed, not a proven scalar ID (2026-12-28)
+
+Further review of the same PC retail .text dump identified additional structure around the value read by sub_83BED0.
+
+### Evidence
+
+- sub_651460 copies both DWORDs at object offsets +0x164 and +0x168 to an output pair. Treating +0x164 in isolation as a scalar identifier is therefore unsafe.
+- Constructor-like routine sub_64AD00 initializes +0x164/+0x168 along with several neighboring two-DWORD fields (+0x16C/+0x170, +0x174/+0x178, +0x17C/+0x180, etc.) from the same global pair at 0x01177108/0x0117710C.
+- Lookup helper sub_643B40 returns a two-DWORD pair. On a miss it returns that global pair unchanged. Its companion resolution path compares both words with the sentinel pair; if not equal, it resolves through the first word's object at +0x28 and the second word as an offset into that object's data area (including an access at +0x18).
+- This establishes a pair-shaped reference/locator contract in the surrounding code. It does not yet prove that every object-table class uses exactly the same semantic type at +0x164, but it is enough to reject an unqualified label such as "VehicleId", "spawn ID" or a plain integer.
+- The CarSwap path sub_75F190 and baseline path sub_758F00 call sub_83BED0, which deliberately copies only the first DWORD at entity-object +0x164 to its caller. The event type 0x16 record created by sub_846400 carries that single DWORD at payload offset +0x60. The current caller therefore transports the first component only; it does not transport the complete pair.
+
+### Current interpretation and limits
+
+The values logged as 0x00124627, 0x00124660 and 0x0012465F are context values associated with individual resolved entity objects/candidates. They are not shown to be unique to VehicleId 435169, and they are not yet proven to be Jack Spot IDs or world-space spawn IDs.
+
+Do not rename the runtime field to a known semantic term or synthesize it from VehicleId. The direct no-spot ADDON path still needs to establish which event/context object the game expects and whether it can be produced from the player's current entity context.
+
+### Next static/runtime questions
+
+1. Identify the exact entity/object class represented by entries in dword_10EDB68 for the candidate and player indexes.
+2. Determine the semantic owner of its +0x164/+0x168 pair and the event 0x16 consumer.
+3. Compare the player's baseline first DWORD and the complete HSM rows from the new passive runtime capture.
+4. Only then decide whether the player baseline, a candidate-derived value, or a separately constructed package context is appropriate for a direct ADDON swap.
+
+The diagnostic ASI for steps 3–4 is recorded in section 9.1. It only logs; it does not change the ADDON builder input or game state.

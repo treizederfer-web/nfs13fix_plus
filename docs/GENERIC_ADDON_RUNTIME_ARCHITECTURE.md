@@ -319,3 +319,15 @@ Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive `phase=
 Commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded read-only sample of the player entity index and its `+0x164` context value, next to the existing full 160-byte raw dumps of donor-matching HSM rows. CI [52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145) passed Windows x86 build and tests. The verified ASI SHA-256 is `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`; archive SHA-256 `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`.
 
 This is diagnostics only and does not change the CarSwap builder inputs. The game has not yet been run with this build. The next runtime capture should contain both `phase=player-context` and `phase=native-row-raw` on trace hits 1 and 2. Compare the player's `context164` with the three prior GT-R values before deciding whether it is a candidate no-spot parameter.
+
+
+## 14. CarSwap entity context: +0x164 is pair-backed (2026-12-28)
+
+New PC .text review shows object +0x164 is not safely described as an isolated integer. sub_651460 reads +0x164/+0x168 together, and sub_64AD00 initializes this and adjacent pairs from the global two-DWORD sentinel 0x01177108/0x0117710C. sub_643B40 and its companion resolution path use this pair form as a base-plus-offset reference/locator: sentinel means no reference; otherwise the first word identifies the base object and the second contributes an offset into its data area.
+
+The native CarSwap path sub_83BED0 still deliberately copies only the first DWORD into the event 0x16 payload at +0x60. The current evidence therefore distinguishes:
+- the complete entity-side pair (+0x164/+0x168);
+- the first DWORD transported through the CarSwap candidate/transition path;
+- the semantic meaning of that first DWORD, which remains unknown.
+
+The candidate log values are context-derived, not unique to a vehicle. They must not be hardcoded or computed from VehicleId. The updated raw candidate and player-context capture remains the next evidence requirement; see audit section 9.1 and new section 10.

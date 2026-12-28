@@ -471,3 +471,15 @@ NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a passive `
 ## 21. Player-context passive trace build verification
 
 NFS13Fix Plus commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds `phase=player-context` to compare the current player's entity context (`sub_83BED0` / entity object `+0x164)) with donor-matched HSM raw rows. Windows x86 CI [run 52315968145](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52315968145) passed build and existing tests. The verified ASI SHA-256 is `addd04fbc8d425920c08c1e886ac7f190c741fe8892103470c21094361d8c894`; ZIP SHA-256 `76f0cd4b36cbb54dd1d5ae829cafd2b431336d87885ffb73d47e5f033685099f`. This remains **in-game untested**; no production CarSwap behavior uses the player-context value.
+
+
+## 19. Pair-backed entity context — refine the interpretation of CarSwap +0x70 (2026-12-28)
+
+The entity field currently sampled by the CarSwap path is more complex than a scalar DWORD:
+
+- sub_651460 returns both object words +0x164 and +0x168.
+- sub_64AD00 initializes this and adjacent pair fields from the global sentinel pair 0x01177108/0x0117710C.
+- sub_643B40 produces the same two-DWORD pair form; helper logic treats the pair as invalid when it matches the sentinel, otherwise it resolves through base-object +0x28 plus the second word as an offset.
+- However, sub_83BED0 intentionally reads only the first DWORD from entity-object +0x164; the native CarSwap controller/event path transports that DWORD only.
+
+Therefore the ADDON code's spawnParameter name is provisional. The field is demonstrably candidate/entity-context-derived and not vehicle-unique, but its exact event/engine meaning is not known. See the field-level audit, section 10. Do not select a fixed GT-R value, set zero or assume the player baseline is correct for direct swap.
