@@ -6493,10 +6493,16 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
 // bounded passive trace window; it does not alter HSM/controller state.
 bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
                                  uint32_t& playerEntityIndex,
-                                 uint32_t& contextValue)
+                                 uint32_t& contextValue,
+                                 uintptr_t& entityObject,
+                                 uint32_t& entityField164,
+                                 uint32_t& entityField168)
 {
     playerEntityIndex = 0xFFFFFFFFu;
     contextValue = 0;
+    entityObject = 0;
+    entityField164 = 0;
+    entityField168 = 0;
     if (!hsmObject)
         return false;
 
@@ -6509,6 +6515,8 @@ bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
     using PlayerProfileGetFn = uintptr_t (__thiscall*)(void* self);
     using EntityContextGetFn = void (__stdcall*)(uint32_t* output,
                                                  uint32_t entityIndex);
+    using EntityObjectGetFn = uintptr_t (__thiscall*)(void* self,
+                                                       uint32_t entityIndex);
 
     auto getManager = reinterpret_cast<EasyDriveManagerGetFn>(
         imageBase + 0x00374650); // sub_774650
@@ -6516,6 +6524,8 @@ bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
         imageBase + 0x002BF330); // sub_6BF330
     auto getEntityContext = reinterpret_cast<EntityContextGetFn>(
         imageBase + 0x0043BED0); // sub_83BED0
+    auto getEntityObject = reinterpret_cast<EntityObjectGetFn>(
+        imageBase + 0x00171160); // sub_571160
 
     const uintptr_t manager = getManager(reinterpret_cast<void*>(hsmObject));
     if (!manager)
@@ -6529,7 +6539,26 @@ bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
         playerEntityIndex > 0x7FFFu)
         return false;
 
+    // Keep the exact native value used by sub_758F00 as a baseline.
     getEntityContext(&contextValue, playerEntityIndex);
+
+    // sub_83BED0 reads only entityObject+0x164. Read the adjacent DWORD as a
+    // separate, passive observation; do not assume it belongs to a pair contract
+    // from another controller class and do not feed either value to CarSwap.
+    uint32_t entityManagerObject = 0;
+    if (ReadU32(imageBase + 0x00CEDAE4, entityManagerObject) &&
+        entityManagerObject) {
+        entityObject = getEntityObject(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(entityManagerObject)),
+            playerEntityIndex);
+        if (entityObject && ReadableRange(entityObject, 0x16C)) {
+            ReadU32(entityObject + 0x164, entityField164);
+            ReadU32(entityObject + 0x168, entityField168);
+        } else {
+            entityObject = 0;
+        }
+    }
+
     return true;
 }
 
@@ -6574,11 +6603,20 @@ void AppendAddonCarSwapCandidate(void* self)
         // record via sub_83BED0; this is a read-only observation, not a swap input.
         uint32_t playerEntityIndex = 0xFFFFFFFFu;
         uint32_t playerContextValue = 0;
+        uintptr_t playerEntityObject = 0;
+        uint32_t playerEntityField164 = 0;
+        uint32_t playerEntityField168 = 0;
         const bool playerContextReadable =
-            ReadAddonPlayerEntityContext(object, playerEntityIndex, playerContextValue);
-        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X",
+            ReadAddonPlayerEntityContext(object, playerEntityIndex,
+                                         playerContextValue, playerEntityObject,
+                                         playerEntityField164, playerEntityField168);
+        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X entity={object:%08X,readable:%u,field164:%08X,field168:%08X,matches:%u}",
              hit, playerContextReadable ? 1u : 0u,
-             playerEntityIndex, playerContextValue);
+             playerEntityIndex, playerContextValue,
+             static_cast<uint32_t>(playerEntityObject),
+             playerEntityObject ? 1u : 0u,
+             playerEntityField164, playerEntityField168,
+             playerEntityObject && playerEntityField164 == playerContextValue ? 1u : 0u);
 
         for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
             const uintptr_t nativeRow =
