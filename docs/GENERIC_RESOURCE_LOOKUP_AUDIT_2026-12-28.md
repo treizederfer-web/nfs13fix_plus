@@ -322,3 +322,20 @@ L'utilisateur a confirmé le contrôle A/B suivant : QuickSteer est resté activ
 Le traceur actuel installe un detour via `LM_HookCode` sur `sub_73B440` (`0x0073B440`), puis fait passer les appels natifs par `HookedCarSwapCandidateBuild`. Il n'est pas encore établi si la panne intervient dans l'installation du detour, l'ABI/trampoline ou l'exécution du callback. Le log n'avait pas de ligne callback, seulement la confirmation d'installation.
 
 Décision : remplacer cette instrumentation par une trace passive sans detour sur le constructeur natif. `AppendAddonCarSwapCandidate` dispose déjà du tableau des candidats natifs et effectue déjà l'appel ADDON au constructeur. Lire un échantillon borné de lignes candidates (premières lignes + ligne donneur explicitement), puis enregistrer les arguments et le résultat autour de l'appel ADDON direct. Cela doit fournir les observations comparatives nécessaires sans installer de hook additionnel sur `sub_73B440`.
+
+
+## 13. CarSwap trace crash fix — passive instrumentation replaces the detour
+
+The user's A/B test proved that the old `CarSwapCandidateBuildTrace=1` detour was the cause of the crash: QuickSteer remained enabled, and the game returned to normal when only the trace setting was changed to 0.
+
+The crashing implementation has been removed from the runtime:
+- no `HookedCarSwapCandidateBuild`;
+- no `LM_HookCode` call for `sub_73B440`;
+- no trace trampoline/pointer for that function;
+- the ADDON path still calls the same native builder directly as before.
+
+The setting remains for compatibility but now enables a **passive** snapshot inside `AppendAddonCarSwapCandidate`: first 32 native candidate rows plus any configured donor row, for at most the first two candidate-table rebuilds; then the arguments and output row for the existing ADDON native-builder call. No native arguments are changed. This records the relevant comparison without patching the builder entry point.
+
+Runtime fix commit: `1c89d9ac48bf938b34a3f0f27bf303d42eaf4c0f` plus cleanup commit `4b78dbdfade0de4f82a60686cc2f1a8039c61680`. The passive observation was introduced by `c8c8afd51b1011b9f4e84ab54298ac932089efb1`. Windows x86 CI for the final source commit is pending at workflow run `52303529454`; do not ask for an in-game retest until CI succeeds and the new artifact is packaged.
+
+The prior sections describing installation of the constructor detour are historical and superseded by this section.
