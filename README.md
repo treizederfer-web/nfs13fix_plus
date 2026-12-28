@@ -160,3 +160,10 @@ CarSwapCandidateBuildTrace=1
 **This trace does not install a detour or hook on `sub_73B440`.** The previous detour implementation caused a reproducible game crash and has been removed. The current trace observes the native candidate rows already present in the HSM table when the ADDON candidate is appended. It logs the first 32 native rows plus any row matching a configured ADDON's donor ID, then records the arguments and resulting ADDON row around the existing direct native-builder call. It is limited to the first two candidate-table rebuilds.
 
 Use it only for a short diagnostic session, then set `CarSwapCandidateBuildTrace=0` again. Inspect `NFS13Fix.log` for `mode=passive` records. Do not enable `AddonDiagnostics=1` for this test.
+
+
+## Donorless ADDON architecture
+
+The accepted target is a generic package runtime, not a per-car patch. The current legacy JSON/runtime still requires a native donor; Phase 1 is to remove this dependency end-to-end before starting the Forza Auto-Port, Garage/tuning, Career/Survival or optional DX11 roadmap.
+
+See [Generic ADDON Runtime Architecture](docs/GENERIC_ADDON_RUNTIME_ARCHITECTURE.md), [Generic Resource Lookup Audit](docs/GENERIC_RESOURCE_LOOKUP_AUDIT_2026-12-28.md), and the [master five-phase specification](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/MASTER_SPEC_NFS13_ADDON_PLATFORM.md).

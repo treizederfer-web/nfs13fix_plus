@@ -107,3 +107,14 @@ The agreed target is a declarative, versioned package consumed by a generic Pack
 The next manifest version is intentionally not frozen here. Its fields depend on the completed runtime lookup audit, especially the mapping between vehicle/package context, 32-bit native lookup keys, typed 64-bit BNDL ResourceIDs, streams and HI/LO variants. Any example schema v2 in the architecture document is illustrative only.
 
 See [Generic ADDON Runtime Architecture](GENERIC_ADDON_RUNTIME_ARCHITECTURE.md) for the accepted target, current code audit, migration sequence and donorless acceptance criteria.
+
+
+## Migration target — addon.json v2 (not yet implemented)
+
+The JSON example and required fields above describe the current **legacy schema v1**. The production parser currently accepts only schemaVersion 1 and requires `donorVehicleId`; this remains necessary while the runtime clones a native VehicleList row and contains donor resource/metadata/CarSwap paths.
+
+The target v2 manifest is a standalone package contract and must **not** require or use `donorVehicleId`. It will describe package identity, vehicle/manufacturer metadata, relative HI/LO bundle paths, resource catalog, explicitly approved shared dependencies, runtime capabilities and SHA-256 integrity records. ResourceID values use 16-character hexadecimal strings to preserve all 64 bits.
+
+Do not treat this target as a released format and do not merely make `donorVehicleId` optional in v1. NFS13Fix Plus must first resolve all mandatory resources and native metadata from the package or documented shared resources, and create its native list records without copying vehicle-specific data from a donor. The v1 parser remains a migration/compatibility path until that complete runtime is validated.
+
+Canonical roadmap and acceptance criteria: [MASTER_SPEC_NFS13_ADDON_PLATFORM.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/MASTER_SPEC_NFS13_ADDON_PLATFORM.md).

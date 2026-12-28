@@ -214,3 +214,57 @@ Deliver a table of: hook/function, incoming key semantics, context source, expec
 ## Companion source audit
 
 The detailed current-source inventory of donor lookups, package context, resource record lifecycle, EasyDrive and CarSwap is maintained in [GENERIC_RESOURCE_LOOKUP_AUDIT_2026-12-28.md](GENERIC_RESOURCE_LOOKUP_AUDIT_2026-12-28.md). Keep that audit as the implementation checklist; do not make a donorless parser change until its unresolved key/context mappings have been proven.
+
+
+## 10. Master roadmap alignment and Phase 1 implementation status (2026-12-28)
+
+Canonical product specification: `dumps-and-other-files/contexte/MASTER_SPEC_NFS13_ADDON_PLATFORM.md`.
+
+The five agreed phases are:
+1. **Phase 1 — donorless Package System (immediate priority):** `addon.json` v2 without `donorVehicleId`, separate HI/LO resource graphs, autonomous Package Registry and Resource Resolver, no native donor fallbacks.
+2. **Phase 2 — Forza Motorsport 2/4 Auto-Port:** Blender Headless extraction of models, modular pieces, HI/LO LODs, ConvexHull and physics; blocked until Phase 1 is validated donorless.
+3. **Phase 3 — Garage / ProStreet tuning:** modular body/aero and removed parts, stance, exhaust-to-sound, hybrid Shift 2 preset and DDS vinyl workflow, engine swaps, Grip/Drift tyres, specialization packs, exclusive kits and beta weapons.
+4. **Phase 4 — career/economy/survival:** reputation vs spendable SpeedPoints, Jackspots, extraction, impound/fines, fallback vehicle, HP/service stations, events and reworked Most Wanted rivals.
+5. **Phase 5 — optional visual polish:** native DX11 hooks for modern AO/filtering without ReShade.
+
+Phases 2–4 must not start before Phase 1 is validated. Phase 5 is optional.
+
+### Important scope clarification
+
+The ADDON loading/selection/custom-physics work already exists. The remaining Phase 1 problem is that the runtime still borrows data from a native donor. Do not spend the immediate effort re-proving that an ADDON can appear in the catalogue or that custom stats can be written. Replace the donor-dependent runtime contracts and resource routes.
+
+### Current donor dependency inventory confirmed in main source
+
+| Runtime path | Current donor use | Classification / required replacement |
+|---|---|---|
+| `addon_config.cpp::ParseDefinition` | Schema v1 requires positive `donorVehicleId`. | Manifest contract dependency; replace with v2 package descriptor after runtime consumer migration. |
+| VehicleList preflight | Searches for a playable native row matching the configured donor and aborts if missing. | Functional; validate package data and supported native defaults instead. |
+| ADDON VehicleList row | Copies all `0x70` bytes from the donor row, then replaces selected identity, localization and custom stat fields. | Major functional dependency; decode every field and build a package-owned row, using documented neutral defaults where safe. |
+| New ManufacturerList row | Finds donor's manufacturer ID and copies its region into the new manufacturer row. | Functional inheritance; region/country must be explicit package metadata or a verified neutral default. |
+| `HookedVehicleMetadataPropertyQuery` | Forwards ADDON property requests to `donorVehicleId`. | Functional; enumerate property indices/callers and provide package metadata or a proven default. |
+| `HookedSoloManufacturerConfigLookup` | Optional fallback to donor when config index 0 misses and `g_enableAddonNOnlineFallback` is enabled. | Functional but gated; flag is disabled by default in audited source. Remove after all config keys have package/shared mappings. |
+| `HookedVehicleResourceQueue2KeyLookup` | Tries the requested ADDON key first; on a miss, retries with `donorVehicleId`. For resource type 0, vehicle/competitor sound keys can be recomputed from donor ID. | Core functional dependency; replace with context-aware Resource Catalog lookup and explicit shared dependencies. |
+| `AppendAddonCarSwapCandidate` | Finds the native HSM candidate whose VehicleId equals the donor, reads its `+0x70` DWORD and passes it as ADDON `spawnParameter`. | Functional; decode producer/consumer semantics and construct the ADDON parameter without reading another vehicle. Do not guess zero or copy an arbitrary native car. |
+
+### Donor references that are diagnostic only in the audited source
+
+Do not mistake these observations for behavior that supplies the ADDON's live data:
+- `HookedEasyDriveSoloPopulate` resolves the ADDON pair from the ADDON's own VehicleList entry and uses it to append the ADDON model. It also samples the donor entry/pair for a bounded diagnostic comparison; the donor pair is not used to create the ADDON EasyDrive row.
+- The donor model/manufacturer/child snapshots in `HookedEasyDriveManufacturerListBuild`, marker-list and model-state observers are diagnostic snapshots.
+- `PrimaryAddonDonorVehicleId` / `IsConfiguredAddonDonor` also feed trace filters and diagnostic sampling. Their use must be classified per callsite, not treated automatically as a runtime fallback.
+- `HookedVehicleBundleLoadRequest` includes donor/handling IDs in a diagnostic tracking predicate; this is not itself a donor resource substitution.
+
+### Other non-donor assumption to remove
+
+`FindAddonHandlingResourceDefinition` still recognizes the HandlingBehaviour resource through the profile-specific `vehicleId + 23` rule. This is not a native donor fallback, but it is a vehicle-layout assumption and must be replaced with a graph/catalog mapping derived from the exact package.
+
+### Immediate engineering sequence
+
+1. Finish the native lookup lifecycle crosswalk: producer, key domain, request context, type, resource record, full ResourceID, stream, HI/LO and child imports.
+2. Run the Maker v3 graph inspector against real input pairs and cross-reference global BNDL imports; do not infer ownership from pair-local absence.
+3. Introduce a generated resource catalog and package/vehicle context propagation, initially in shadow/compare mode.
+4. Replace donor row cloning and manufacturer-region inheritance with schema-complete package data / verified neutral defaults.
+5. Replace metadata/config/audio/resource and CarSwap donor paths one by one.
+6. Only after every mandatory path resolves package-owned or approved shared data should v2 parsing/writing omit `donorVehicleId`.
+
+The parser must not be cosmetically changed first. A v2 package is donorless only when the game can load it with no runtime donor reads or retries.
