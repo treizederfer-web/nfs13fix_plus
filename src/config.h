@@ -8,6 +8,8 @@ struct Settings {
     int frameRate = 0;      // 0 = monitor refresh rate, 60 = stock
     bool borderless = true;
     bool sdlInput = true;
+    bool quickSteer = false; // optional game-side steering response hook; not a device polling change
+    int steeringLinearity = 50; // 0..100, 50 = neutral
     bool modLoader = true;
     bool soloMP = true; // speedlists alone in friends-only / invite-only games
     int standInCar = 1399539; // replaces a car without a bundle (ford focus st), 0 = off
