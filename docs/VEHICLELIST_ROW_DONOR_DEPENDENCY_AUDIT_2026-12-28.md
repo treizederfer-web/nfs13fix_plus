@@ -498,8 +498,8 @@ A further review of `sub_803BF0` and `sub_803B60` found a concrete stale-state e
 ### Native selection semantics
 
 - `sub_803BF0` receives the current event's child selection name as a decimal string.
-- It calls `sub_EDB8AA`, a wrapper around base-10 integer parsing, then decrements the parsed value by one.
-- It scans the currently selected model's child array at `model+0x18`, count `model+0x10`, with 12-byte entries. It compares the resulting key to each entry's first DWORD `child[0]`.
+- It calls `sub_EDB8AA`, a wrapper around base-10 signed integer parsing.
+- It scans the currently selected model's child array at `model+0x18`, count `model+0x10`, with 12-byte entries. It compares the parsed value directly to each entry's first DWORD `child[0]`; **there is no decrement in the child selector**.
 - Only on a match does it write `self+0xD8 = &child[i]`.
 - On no match it returns without clearing `self+0xD8).
 - `sub_803B60` changes the selected model pointer at `self+0xD4`, but does not clear `self+0xD8`. Thus a previously selected model's child pointer can remain after a model change until a new child match overwrites it.
@@ -519,14 +519,15 @@ The wrapper still calls native `sub_803BF0` first and only calls `sub_803C60` af
 This correction is entirely static-derived. It does not need a diagnostic hook or an intermediate in-game test. The consolidated final validation remains deferred until the remaining static transition review is complete.
 
 
-## 10.11 Signed decimal EasyDrive child-key range
+## 10.11 Signed decimal EasyDrive child-key range — corrected
 
-The native event-selection parser imposes a stricter VehicleId ceiling than the ADDON manifest parser previously enforced.
+The parser is signed, but the child selector does **not** add or subtract one from the parsed key.
 
-- `sub_803BF0` calls `sub_EDB8AA(selectionName)`, then subtracts one from the returned integer before comparing it with child `+0x00).
-- `sub_EDB8AA` is a short thunk to `sub_EDB87B`; that wrapper calls `sub_EE0060` with base 10 and flags 0. `sub_EE0060` calls the CRT-style signed integer parser `sub_EDFE35`.
-- The parser's overflow path saturates a positive value above signed LONG_MAX to `0x7FFFFFFF`. Consequently, a child with VehicleId `0x7FFFFFFF` would require selection name `2147483648`, which cannot be represented by this signed parser. It would parse as `0x7FFFFFFF`, then native `sub_803BF0` decrements it to `0x7FFFFFFE`, failing to match the child.
-- Therefore the directly selectable ADDON VehicleId range is `1..INT32_MAX-1` (maximum `2147483646`), so the native decimal selector can safely receive `VehicleId+1`.
-- Source commit `3c7dc4365c60e95bb2e2e2477fe295722649daba` changes manifest validation from `vehicleId > INT32_MAX` to `vehicleId >= INT32_MAX` and makes the error explicit. Existing IDs such as `2000000100` remain valid.
+- `sub_EDB8AA` is a thunk to `sub_EDB87B`; `sub_EDB87B` calls `sub_EE0060` with base 10 and flags 0. `sub_EE0060` calls the signed integer parser `sub_EDFE35`.
+- In `sub_803BF0` (the child selector), the parsed EAX is compared directly to each child record's first DWORD. There is no `dec eax` or `sub eax,1` in this function.
+- The decrement appears in a different function, `sub_803B60`, which selects a model row by one-based menu index. That model-selection rule must not be applied to child selection.
+- Manifest validation continues to enforce `vehicleId <= INT32_MAX`; `INT32_MAX` itself is representable by the signed parser and is a valid child key. The previous temporary restriction to `INT32_MAX-1` was incorrect and has been reverted.
+- Source commit `0116b5f49249db7d9f81a5be2487b12068b7fd4d` corrects the EasyDrive hook guard to require `parsedSelection == childVehicleId`. Source commit `19492d7fd4640fa540029308637e7fd65d2405de` restores the manifest bound to `vehicleId <= INT32_MAX`.
+- The stale child-pointer guards from `4da5144` and `141ead7` remain valid; only their parsed-key equality condition changed from the incorrect decremented comparison to the exact native comparison.
 
-This is a native interface constraint, not an arbitrary addon policy. Keep it aligned in Addon Maker / converter validation and documentation so they never generate IDs that can load but cannot be selected in EasyDrive.
+Keep the child-key and model-index semantics separate in future code and Addon Maker documentation.
