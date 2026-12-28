@@ -101,6 +101,18 @@ std::vector<uint8_t*> FindAll(
     return matches;
 }
 
+bool ContainsAddress(
+    const std::vector<std::pair<uint8_t*, uint8_t*>>& ranges,
+    const void* address,
+    size_t size)
+{
+    auto* p = static_cast<const uint8_t*>(address);
+    for (const auto& [lo, hi] : ranges)
+        if (p >= lo && p <= hi && size <= static_cast<size_t>(hi - p))
+            return true;
+    return false;
+}
+
 bool WriteCode(void* destination, const void* source, size_t size)
 {
     DWORD oldProtection = 0;
@@ -108,9 +120,10 @@ bool WriteCode(void* destination, const void* source, size_t size)
         return false;
     std::memcpy(destination, source, size);
     DWORD ignored = 0;
-    const bool restored = VirtualProtect(destination, size, oldProtection, &ignored) != FALSE;
+    if (!VirtualProtect(destination, size, oldProtection, &ignored))
+        LOGF("[steer] warning: could not restore original page protection after hook write");
     FlushInstructionCache(GetCurrentProcess(), destination, size);
-    return restored;
+    return std::memcmp(destination, source, size) == 0;
 }
 
 bool InstallJump(uint8_t* site, size_t overwritten, const void* target)
@@ -185,6 +198,10 @@ PatchResult TryInstall()
 
     uint8_t* const offsetAddress = quickSteerStruct[0] +
                                    sizeof(kQuickSteerStructPattern) + 3;
+    if (!ContainsAddress(ranges, offsetAddress, sizeof(uint32_t))) {
+        LOGF("[steer] refusing QuickSteer hook: structure offset operand is outside executable code");
+        return PatchResult::Refused;
+    }
     uint32_t structOffset = 0;
     std::memcpy(&structOffset, offsetAddress, sizeof(structOffset));
     // The original plugin treats this immediate as an offset from ESI. Reject
