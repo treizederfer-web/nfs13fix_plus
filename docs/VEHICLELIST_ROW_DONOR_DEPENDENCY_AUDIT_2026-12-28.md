@@ -517,3 +517,16 @@ Source commits:
 The wrapper still calls native `sub_803BF0` first and only calls `sub_803C60` after all of these conditions and the ADDON-specific three-DWORD child match pass. No native selection behavior is changed; the hook now verifies that the native selected pointer corresponds to the current request and current model.
 
 This correction is entirely static-derived. It does not need a diagnostic hook or an intermediate in-game test. The consolidated final validation remains deferred until the remaining static transition review is complete.
+
+
+## 10.11 Signed decimal EasyDrive child-key range
+
+The native event-selection parser imposes a stricter VehicleId ceiling than the ADDON manifest parser previously enforced.
+
+- `sub_803BF0` calls `sub_EDB8AA(selectionName)`, then subtracts one from the returned integer before comparing it with child `+0x00).
+- `sub_EDB8AA` is a short thunk to `sub_EDB87B`; that wrapper calls `sub_EE0060` with base 10 and flags 0. `sub_EE0060` calls the CRT-style signed integer parser `sub_EDFE35`.
+- The parser's overflow path saturates a positive value above signed LONG_MAX to `0x7FFFFFFF`. Consequently, a child with VehicleId `0x7FFFFFFF` would require selection name `2147483648`, which cannot be represented by this signed parser. It would parse as `0x7FFFFFFF`, then native `sub_803BF0` decrements it to `0x7FFFFFFE`, failing to match the child.
+- Therefore the directly selectable ADDON VehicleId range is `1..INT32_MAX-1` (maximum `2147483646`), so the native decimal selector can safely receive `VehicleId+1`.
+- Source commit `3c7dc4365c60e95bb2e2e2477fe295722649daba` changes manifest validation from `vehicleId > INT32_MAX` to `vehicleId >= INT32_MAX` and makes the error explicit. Existing IDs such as `2000000100` remain valid.
+
+This is a native interface constraint, not an arbitrary addon policy. Keep it aligned in Addon Maker / converter validation and documentation so they never generate IDs that can load but cannot be selected in EasyDrive.
