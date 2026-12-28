@@ -209,3 +209,8 @@ Continue the source audit, not parser changes. The highest-value next target is 
 - determine how resource context survives from a parent record into child requests.
 
 Deliver a table of: hook/function, incoming key semantics, context source, expected BNDL record, donor fallback behavior, proof/test, and unresolved questions. Implement only after this table is grounded in runtime evidence.
+
+
+## Companion source audit
+
+The detailed current-source inventory of donor lookups, package context, resource record lifecycle, EasyDrive and CarSwap is maintained in [GENERIC_RESOURCE_LOOKUP_AUDIT_2026-12-28.md](GENERIC_RESOURCE_LOOKUP_AUDIT_2026-12-28.md). Keep that audit as the implementation checklist; do not make a donorless parser change until its unresolved key/context mappings have been proven.
