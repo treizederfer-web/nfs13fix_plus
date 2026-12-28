@@ -428,3 +428,24 @@ The full native candidate and transition path was traced far enough to remove th
 - Continue static review of `sub_6C2020` callsites, the full target/transition state flow, and lifecycle/timer event producers where the binary permits. The captured function at `sub_6C2020` is an external/patched jump, so its body cannot be recovered from this image alone.
 - Do not add instrumentation or ask for another log while useful static reverse remains.
 - Once the complete static path and source implementation have been reviewed, perform one consolidated final in-game validation. The only live-only questions expected to remain are whether TimerRunning is set and the player lifecycle state is outside the blocked states at the actual selection instant, and whether the native external transition completes end-to-end.
+
+
+## 10.8 Native transition event ordering and no-spot sentinel timing
+
+The selected-target → HSM transition chain is now traced through the main executable's control flow:
+
+1. Native `sub_803C60` (JackIt) calls `sub_73B7E0`, `sub_73B7F0`, then `sub_73B7D0(child[0])). The target setter stores the ADDON selection key in both target globals. The ADDON hook then calls `ArmAddonCarSwapCandidate`, refreshes the player transforms and `row+0x70` context, and writes the ADDON VehicleId to `row+0x64` only after all writes succeed.
+2. Native HSM handler `sub_761C20` sees the target global in its event-record list, checks the event's VehicleId with `sub_68F190`, and initializes its transition state. The existing ADDON availability hook returns true for a configured, ready ADDON VehicleId at this gate.
+3. `sub_761C20` initializes controller fields, sets `+0x96BC = 0xFFFFFFFF` (no physical Jack Spot), and initially copies the event's third DWORD to `+0x96B8`. It then calls `sub_75D590`.
+4. `sub_75D590` performs transition-begin setup (including internal state/flags and setting controller `+0x9700 = 1`); the disassembled body does not call `sub_758F00` synchronously. Therefore `HookedCarSwapTransitionBegin`, which calls the native function first and then writes `+0x96B8 = 0xFFFFFFFF` for the synthetic ADDON row, completes before the later selected-row HSM tick consumes the candidate.
+5. The subsequent selected-row handler `sub_761F40` calls `sub_75D290(row)`. For row state `+0x78 != 3`, it takes the normal `sub_73B520(row)` key-validation path; that validator accepts the synthetic row because `row+0x60 = VehicleId` and the target setter set the same global target key. The alternate state-3 branch is not required.
+6. On success, `sub_761F40` calls `sub_758F00`. This reads selected candidate `+0x64` and `+0x70` and passes those two values together to external/patched `sub_6C2020`. It skips the physical Jack Spot route because controller `+0x96BC` remains `0xFFFFFFFF`.
+
+### Candidate eligibility details
+
+- `sub_742400` compares target key with candidate `+0x60/+0x68`, checks candidate VehicleId `+0x64` through the same `sub_68F190` availability gate, then updates row `+0x98`. A target-matching synthetic row has its selection key at `+0x60`; its `+0x68) spatial key remains zero as required for no-spot.
+- Native candidate constructor `sub_73B440` initializes the remaining candidate state fields, including `+0x74), `+0x78), `+0x98), and `+0x99). The ADDON arm path deliberately preserves these native defaults and only refreshes transforms, context, and VehicleId.
+- `sub_75D290` processes the candidate state before `sub_73B520). The branch that copies `row+0x74` to controller `+0x96BC` requires candidate state 3; that is an alternate physical-spot route. The normal selected-key route remains available while the synthetic row has state 0.
+- The two controller fields remain distinct: `+0x96B8) is the auxiliary spot/event key forced to `FFFFFFFF` by the ADDON transition hook; `+0x96BC) is the physical-spot sentinel already initialized to `FFFFFFFF` on the normal selected-key route. Do not interchange them.
+
+This ordering confirms that the current hooks are placed before the native selected-row consumer, and that the candidate's key and state defaults are consistent with the no-physical-spot path. The external/patched implementation reached through `sub_6C2020` remains the main static boundary in this captured image.
