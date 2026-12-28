@@ -486,3 +486,16 @@ For the entity-table path:
 The pair-like contract involving `sub_651460), `sub_64AD00), `sub_643B40) and sentinel globals `0x01177108/0x0117710C) is for a different controller/state object. Do not project that class layout onto entity-table objects without constructor/vtable evidence.
 
 A new diagnostic-only source commit `7628c4a9892a37102871de9122924582d39e129b) logs the player entity object pointer and raw `+0x164/+0x168), alongside the exact `sub_83BED0) output and a first-word comparison. The raw `+0x168) value is not interpreted. CI run `52318932676` was still running when this correction was written. No runtime swap input or state was changed.
+
+
+## 20. Two-DWORD entity observation build — CI verified (2026-12-28)
+
+NFS13Fix Plus commit `7628c4a9892a37102871de9122924582d39e129b) extends the bounded passive player-context trace. The log now includes:
+- player entity index and native `sub_83BED0) output;
+- resolved entity-object pointer via `sub_571160);
+- raw entity object `+0x164) and `+0x168);
+- a comparison showing whether raw `+0x164) matches the native accessor output.
+
+GitHub Actions [run 52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676) passed Windows x86 build, CTest and artifact upload. Artifact ID `18059941587`; ZIP SHA-256 `0f2b43725d3f5847dfb1cd8ef8103fcafedc1d605b71328f704d96670098bd6e`; ASI SHA-256 `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
+
+The build is not yet validated in-game. It only reads/logs entity data on the first two passive CarSwap candidate-table builds and does not change builder arguments or controller state. Do not interpret `+0x168) until the runtime capture is reviewed.
