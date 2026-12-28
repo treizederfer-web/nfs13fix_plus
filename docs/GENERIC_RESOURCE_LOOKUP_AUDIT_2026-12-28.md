@@ -1,0 +1,185 @@
+# Generic Resource Lookup Audit — 2026-12-28
+
+**Scope:** source-level audit of the current NFS13Fix Plus main branch. This is not yet a runtime trace of every resource family and must not be read as proof that the full package resolver exists.
+
+## 1. Executive conclusion
+
+The current ADDON implementation already has several useful pieces:
+- multiple manifests are discovered under immediate subfolders of mods/ at startup;
+- ADDON VehicleList entries can be found through the native vehicle index;
+- EasyDrive obtains the ADDON's own resource key from its VehicleList row and resolves a resource pair;
+- the resource request hook receives a vehicle ID and slot, and tracks ADDON pair addresses for up to 16 slots;
+- the native resource manager already processes root and nested resource lookups.
+
+However, current functionality is not donorless:
+- the parser requires donorVehicleId;
+- VehicleList/ManufacturerList registration derives data by copying/reading donor records;
+- the current CarSwap candidate builder searches the donor's native candidate row for a spawn parameter;
+- queue-2 key lookup retries failed ADDON root lookups against donor keys, including audio-derived donor keys;
+- some Solo/EasyDrive/metadata helper paths still use donor identity;
+- handling key recognition uses vehicleId + 23, a profile-specific observation.
+
+The highest-value next step is not editing the JSON parser. It is to finish the mapping from native resource request → package/vehicle context → 32-bit runtime key/type → BNDL resource record → full ResourceID/stream/variant. That mapping is the prerequisite to a safe generic Resource Resolver.
+
+## 2. Source inventory and code facts
+
+Audited source: `src/vehiclelist_addon.cpp` (15,501 lines), `src/addon_config.cpp` (687 lines), `src/addon_config.h`.
+
+### 2.1 Manifest discovery and parser
+
+| Area | Current source behavior | Implication |
+|---|---|---|
+| Folder discovery | `addon_config.cpp` scans immediate child directories under mods/ and looks for addon.json (LoadFromMods, around lines 553–617). | Multi-folder discovery already exists and should be retained. |
+| Schema | ParseDefinition accepts only schemaVersion 1 (around 401–403). | No v2 parser exists. |
+| Required identity | vehicleId, donorVehicleId and manufacturerId are required; model is also required (around 407–418). | Current ADDON cannot be declared donorless. |
+| Limits | kMaximumAddonDefinitions=256; kMaximumJsonBytes=1 MiB (lines 24–25). | Parser limits are current implementation choices, not proven engine limits. |
+
+### 2.2 Native VehicleList and ManufacturerList registration
+
+Relevant functions: ValidateExistingLayout (around 832–940) and the ADDON row allocation/publication path (around 1397–1605).
+
+Verified behavior:
+- The code validates VehicleList entry count and manufacturer array count against kMaxMappings=1024 and kMaxManufacturers=1024 (lines 32–33, 849–855).
+- VehicleList entries are 0x70-byte rows.
+- ValidateExistingLayout insists that each configured donor exists as a playable native VehicleList entry (around 893–915).
+- ADDON rows are copied byte-for-byte from that donor row, then the code rewrites selected fields including VehicleId, livery, display StringIds and ManufacturerId (around 1458–1490).
+- Custom ManufacturerList records are seeded using the donor vehicle's manufacturer to obtain the region ID (around 1495–1530).
+- This means donorVehicleId is currently a source of native row defaults and manufacturer-region data, not merely a fallback field in addon.json.
+
+Open questions:
+- Which copied fields are genuinely required by the game, which are vehicle-specific and which can be set using documented neutral/default values?
+- Can all optional properties be populated directly from package metadata or an existing native manufacturer record?
+- What are the actual native array/allocator limits and pointer lifetimes beyond the current code constants?
+
+Do not replace the donor row with a zeroed row until every field's semantics and native invariants are established.
+
+### 2.3 Metadata and Solo config paths
+
+| Source | Current behavior | Classification |
+|---|---|---|
+| HookedVehicleMetadataPropertyQuery (around 4041–4054) | For an ADDON vehicle, forwards the metadata property query to definition->donorVehicleId. | Direct donor-derived metadata. Property indices and consumers still need classification. |
+| HookedSoloManufacturerConfigLookup (around 4196–4212) | If the ADDON lookup fails and g_enableAddonNOnlineFallback is enabled, retries with the donor ID. | Optional gated fallback; default flag is initialized false in current source. Must not become a hidden v2 dependency. |
+| IsAddonSoloLookupId / filters (around 4100 onward) | Recognises both ADDON IDs and configured donor IDs in selected list/filter paths. | Donor is still part of candidate discovery/eligibility logic. |
+
+### 2.4 EasyDrive resource pair path — partly donor-independent already
+
+HookedEasyDriveSoloPopulate (around 5860–6010) is important because it distinguishes a useful existing path from a donor dependency:
+
+- For each ADDON, it finds the ADDON's own VehicleList entry by definition.vehicleId.
+- It reads the resource key from that ADDON entry at +0x2C.
+- It calls the native resource-pair resolver for that ADDON key.
+- It passes the resulting pair and ADDON entry to AppendEasyDriveAddonVehicle and then adds the direct no-spot SWAP CAR child.
+- The same wrapper also looks up PrimaryAddonDonorVehicleId and resolves donorPair, but those values are held for a one-off diagnostics snapshot/log. They are not passed into AppendEasyDriveAddonVehicle in the current body.
+
+Conclusion: retain and generalize the ADDON-owned pair resolution. Do not mistake every diagnostic donor read in this wrapper for the live EasyDrive resource path.
+
+This still does not prove all EasyDrive/CarSwap operations are donor-independent; the candidate build below has a separate donor input.
+
+### 2.5 CarSwap candidate construction — real remaining donor dependency
+
+AppendAddonCarSwapCandidate (around 6470–6635) currently:
+- appends ADDON candidates to a native candidate table with 160-byte rows;
+- validates a finite candidate table bound: nativeCandidateBase < 239 and candidateCount + addonDefinitionCount <= 240;
+- for each ADDON, scans native candidate rows to find vehicleId == definition.donorVehicleId;
+- reads that donor row's spawnParameter at +0x70;
+- passes the donor-derived spawnParameter into the native candidate builder (sub_73B440) to create the ADDON candidate row.
+
+This is not just a log. The donor candidate is a functional prerequisite for ADDON CarSwap candidate creation.
+
+Next investigation:
+- determine the semantic meaning of spawnParameter and whether it is generic spawn-context data, model-specific data or a required game lookup key;
+- inspect the native builder's output for multiple vanilla cars and ADDON candidates;
+- find a safe package-owned or neutral generation route;
+- verify the 240-row limit and how the table interacts with pre-existing native candidates.
+
+Do not simply pass zero or copy another vehicle's value without a contract and in-game validation.
+
+### 2.6 Resource request context and nested lookup lifecycle
+
+Current hooks of interest:
+
+| Function / location | Observed inputs and behavior | What this proves / does not prove |
+|---|---|---|
+| HookedVehicleResourceRequest (around 8068) | Receives vehicleId, slot, arg5 and resourceManager; for an ADDON vehicle, records the address of the slot pair at self + 0x428 + slot*8; then calls native function. | A root request has explicit vehicle ID and slot context. This is a potential attachment point for package identity. It does not yet expose a full resource mapping. |
+| HookedVehicleContextBatchUpdate (around 8085 onward) | Tracks up to 16 context slots; checks the required pair at self + 0x4A8 + slot*8 and defers the update if the resource object is absent. | The game has a slot-based asynchronous context lifecycle. Resolver state must follow slot ownership and handle retries/lifetime. |
+| HookedVehicleResourceRecordInsert (around 9868–10000) | Observes the 32-bit resourceKey/type and inserts records into manager tables. Diagnostic tracking records Handling when key is recognized as vehicleId+23, and Physical when key equals the ADDON vehicle ID with type 0x01000002. Current captured-record globals are gated to LastAddonVehicleId(). | The game resource record has runtime key and type fields distinct from the 64-bit BNDL ResourceID. Current last-ADDON logic is diagnostic and not a general package registry. |
+| HookedVehicleResourceRecordResolve (around 11864–11955) | Calls the native resolver. During selected ADDON Handling/Physical records, sets a thread-local parent-record pointer around the native call and restores it afterwards. | Parent/child request correlation is possible. Current instrumentation is only for the last ADDON's known roots, not a generic per-package context map. |
+| HookedVehicleResourceQueue2KeyLookup (around 10244–10500) | Receives 32-bit key and resourceType; calls native lookup first. If it succeeds, returns it. If key is a tracked Handling key, records it for diagnostics. If a parent record is being resolved, child lookups are tagged as Handling/Physical child keys. If root lookup misses, it may retry with donor vehicle ID or donor-derived sound key. | This is the main known donor resource alias path. The key passed by the runtime is not proven to equal ResourceID.low32. |
+| HookedVehicleBundleLoadRequest (around 10500 onward) | Receives vehicleId and highDetail (HI/LO) and calls the native request. | Confirms a vehicle-level bundle request boundary and variant input; no proof yet of catalog resolution for every resource inside it. |
+
+### 2.7 Current donor key mappings
+
+Helpers near the top of vehiclelist_addon.cpp:
+- VehicleResourceNameKey(vehicleId, suffix) computes a 32-bit CRC-based resource name key.
+- VehicleSoundKey and CompetitorSoundKey derive resource keys from vehicle IDs and fixed suffixes.
+- FindAddonHandlingResourceDefinition maps a 32-bit key to a definition when key == vehicleId + 23.
+
+The key families have different meanings. The resolver must not use a single numeric rule for vehicle ID, handling resource, vehicle sound or competitor sound.
+
+### 2.8 Exact donor retry in queue-2 lookup
+
+In HookedVehicleResourceQueue2KeyLookup:
+1. Native lookup is attempted with (key, resourceType).
+2. If it succeeds, the native record is returned unchanged.
+3. If it misses and key itself is the ADDON VehicleId, the retry key becomes donorVehicleId.
+4. If resourceType is 0 and the key matches an ADDON vehicle-sound or competitor-sound name key, a new key is computed from donorVehicleId.
+5. The native lookup is called again with the donor key and the same manager/context arguments.
+
+This is the clearest resource-loading behavior that must disappear for a truly standalone package. For v2 packages, a missing package-owned key should produce a deterministic package error/diagnostic, not a donor retry.
+
+## 3. What we know about the current request context
+
+Established:
+- Vehicle-level requests expose the vehicle ID and one of 16 slots.
+- Native context update later checks a pair associated with the same slot.
+- During a selected parent ResourceRecordResolve call, the thread-local parent record allows nested Queue2 lookups to be identified as children of Handling or Physical.
+- Queue2 itself receives a 32-bit key plus 32-bit resourceType.
+- BNDL Resource entries expose 64-bit ResourceID, type_id and stream in the Addon Maker reader.
+
+Not established yet:
+- whether a child Queue2 key is a low32 GCID, a CRC/name hash, a table symbol, or another manager-local identity;
+- how a resource record's key/type maps back to one or more HI/LO BNDL entries;
+- whether the same request key can be valid in multiple streams or variants;
+- how child context should be recovered when a request occurs outside the tracked parent-resolve scope;
+- how audio, camera, upgrade, collision, model/material/texture and other resources enter the same or different lookup APIs;
+- the exact game ownership/lifetime constraints for the resource pair and manager records.
+
+## 4. Resource-resolution mapping table — initial evidence
+
+| Resource family | Runtime trigger observed | Current package relation | Donor behavior | Next proof needed |
+|---|---|---|---|---|
+| Vehicle root / bundle | VehicleResourceRequest(vehicleId, slot, manager), BundleLoadRequest(vehicleId, HI/LO) | ADDON VehicleId and row key +0x2C | ADDON bundle request is passed to native game; other root lookup can retry donor key | Map row key and bundle name to HI/LO BNDL resources |
+| HandlingBehaviour | Queue2 key recognized by vehicleId+23; parent record tracked | Current profile-specific ID rule | On failed direct request, queue2 can retry donorVehicleId for a root ADDON lookup | Trace key production across two structurally different vehicles; map exact resource type, GCID and BNDL record |
+| RaceCarPhysicalDefinition | Queue2 root key equals vehicle ID with resourceType 0x01000002 in diagnostic capture | ADDON root key + type | Root key miss can retry donor vehicle ID | Validate key/type semantics across vehicles and nested collision resources |
+| Nested physical/handling children | Queue2 called while thread-local parent record is set | Only parent record correlation for last ADDON currently | Child lookup is traced; no general package ownership mapping established | Correlate each child key/type with import offset and typed BNDL target |
+| Vehicle sound | resourceType 0 plus VehicleSoundKey(vehicleId) | CRC-style name key derived from vehicle ID | Failed lookup retries VehicleSoundKey(donorVehicleId) | Determine required sound resource set, optionality and native path |
+| Competitor sound | resourceType 0 plus CompetitorSoundKey(vehicleId) | CRC-style name key | Failed lookup retries donor competitor-sound key | Same as vehicle sound; determine whether optional/global |
+| EasyDrive model display | Native manufacturer/model rows; ADDON row can resolve its own resource pair | Own ADDON VehicleList row and resource key | DonorPair is also sampled for diagnostics; separate CarSwap candidate requires donor spawnParameter | Validate all EasyDrive actions from own package and remove donor candidate template |
+| Generic metadata property | VehicleMetadataPropertyQuery(vehicleId, propertyIndex) | ADDON definition found | Forwards property query to donor ID | Enumerate property indexes/callers; replace with package metadata or documented default |
+| Solo config | SoloManufacturerConfigLookup(vehicleId, configIndex) | ADDON config first | Optional fallback to donor if feature flag enabled | Identify config index 0 semantics and all callers |
+| Native CarSwap candidate | AppendAddonCarSwapCandidate; native candidate row selected by donor ID | ADDON candidate row is built via native sub_73B440 | Required spawnParameter is read from donor native candidate at +0x70 | Decode spawnParameter semantics, build package-independent candidate template and verify finite table bound |
+
+The table is deliberately explicit about unknowns. Do not claim a fully mapped resource resolver until every mandatory family has evidence.
+
+## 5. Engineering consequences
+
+1. Preserve the existing ADDON-owned EasyDrive resource-pair path; make it one consumer of the future Package Registry.
+2. Remove CarSwap's donor-candidate dependency only after decoding the spawn parameter and native builder contract.
+3. Replace all direct donor metadata/property/config routing with package metadata and verified neutral values.
+4. Build per-request/package context tracking that is keyed by vehicle/package and resource-manager slot, survives nested lookups, supports concurrent ADDONs and handles asynchronous request lifetimes.
+5. Create a diagnostic mode that logs intended resolution as (package, lookup domain, key, type, variant, stream, ResourceID, ownership) before changing any lookup result.
+6. Only then route package-owned resources to their own records and remove donor retries.
+7. Keep package-global resource references explicit and separately validated.
+
+## 6. Next audit targets
+
+The following are highest priority:
+- callsites that produce VehicleResourceRequest and assign its slot;
+- complete VehicleContextBatchUpdate and context-pair lifetime;
+- native Queue2 and descriptor/record lookup internals, including how key/type become a record;
+- vehicle, handling, physical, sound and competitor sound BNDL imports and record identities;
+- CarSwap native builder sub_73B440 inputs/outputs across multiple native candidates;
+- EasyDrive candidate and jackspot child behavior;
+- all calls to VehicleMetadataPropertyQuery and SoloManufacturerConfigLookup for property/config indexes.
+
+Expected deliverable before implementation: a proven crosswalk from native lookup to BNDL record, with at least two vehicle layouts and no assumed ID deltas.
