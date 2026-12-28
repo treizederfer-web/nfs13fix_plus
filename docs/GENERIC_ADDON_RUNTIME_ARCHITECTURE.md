@@ -277,3 +277,10 @@ The archived GT-R HI/LO graph has been expanded from historical v2 to all-data-t
 The NFS13Fix runtime has **not** changed in this milestone. The related Maker update is a read-only research tool: exact full-64-bit target IDs from both graph variants can now be passed to the global import scanner with `--resource-graph-report`. Maker CI run `52311041288` passed (126 tests). The full BNDL scan against the user's installed game root is still pending; see `dumps-and-other-files/contexte/GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` for the PowerShell commands and caveats.
 
 The next runtime task remains package-context / request-key tracing and the donor fallback replacement sequence. Do not start v2 parser migration or resource ID allocation based solely on the local GT-R graph.
+
+
+## 12. VehicleList row is still donor-inherited — field audit (2026-12-28)
+
+The runtime field map and unresolved fields are recorded in [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md). The important distinction: the user-validated custom stats replace only selected named fields, while the rest of the 0x70-byte row (and any stats omitted from the manifest mask) still comes from the donor. The ManufacturerList 0x14-byte record also copies its region value from the donor manufacturer.
+
+No VehicleList constructor has been made donorless yet. Decoding the complete row and its flags/property lookups is still required; unknown fields must not be blindly zeroed. The CarSwap HSM row's +0x70 spawnParameter is a separate 160-byte structure and remains a different donor dependency.

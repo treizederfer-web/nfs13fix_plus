@@ -431,3 +431,8 @@ NFS13 Addon Maker now supports scanning these exact graph IDs against a complete
 - CI [run 52311041288](https://github.com/treizederfer-web/NFS13-addon-maker/actions/runs/52311041288) passed compileall and all 126 tests.
 
 **Current status:** the scanner code is ready, but the GT-R global incoming-import catalog is still pending. The archive used to build the graph contains only the GT-R HI/LO pair, not the user's entire installed game BNDL tree. Run the exact PowerShell command in `GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` against `D:\EA\Need for Speed(TM) Most Wanted`. The classifier will reject incomplete exact-ID coverage or any bundle/resource scan error. No BNDL is modified. Its ownership labels will remain evidence about serialized importers only, not a definitive ownership oracle.
+
+
+## 17. VehicleList / ManufacturerList row donor inheritance — field-level audit
+
+The new field-level report is [VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md](VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md). The key point is that custom stat writes do not remove the row donor: current code copies all 0x70 bytes, then overrides IDs/localization and only stats present in the mask. Omitted stats and unknown fields remain inherited. The report separates the VehicleList 0x70-byte row from the unrelated 160-byte CarSwap candidate structure whose +0x70 DWORD is passed as spawnParameter.
