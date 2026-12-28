@@ -219,14 +219,15 @@ PatchResult TryInstall()
     g_quickSteerContinue = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(site + sizeof(kOriginalSteerStore)));
 
+    // Initialise filter state before the patch becomes reachable by the game thread.
+    g_responseFilter.Reset();
+    g_lastSteeringSample.QuadPart = 0;
+
     if (!InstallJump(site, sizeof(kOriginalSteerStore),
                      reinterpret_cast<const void*>(&QuickSteerHook))) {
         LOGF("[steer] QuickSteer hook patch could not be written");
         return PatchResult::Refused;
     }
-
-    g_responseFilter.Reset();
-    g_lastSteeringSample.QuadPart = 0;
     LOGF("[steer] QuickSteer hook installed (structure offset=0x%X, linearity=%d, smoothing=%dms)",
          structOffset, g_steeringLinearity, g_steeringSmoothingMs);
     return PatchResult::Installed;
