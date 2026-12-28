@@ -183,3 +183,52 @@ The following are highest priority:
 - all calls to VehicleMetadataPropertyQuery and SoloManufacturerConfigLookup for property/config indexes.
 
 Expected deliverable before implementation: a proven crosswalk from native lookup to BNDL record, with at least two vehicle layouts and no assumed ID deltas.
+
+
+## 7. CarSwap spawnParameter remains a separate donor dependency
+
+A further source/log pass distinguishes the EasyDrive resource-pair path from CarSwap candidate construction.
+
+### Verified current source path
+
+In AppendAddonCarSwapCandidate:
+1. The native HSM candidate table is read as 160-byte rows, with the current bound of 240 total rows.
+2. For each ADDON, the code scans the native candidate rows for row vehicleId at +0x64 equal to definition.donorVehicleId.
+3. It reads that donor row's DWORD at +0x70 into spawnParameter.
+4. It calls sub_73B440 at RVA 0x0033B440 with:
+   - destination row;
+   - initialVehicleId = 0;
+   - spawnParameter = donor row +0x70;
+   - selectionKey = ADDON vehicleId;
+   - noSpotKey = 0;
+   - reservedKey = 0;
+   - two transform pointers.
+5. The returned row is checked for key/vehicle/spatial/spawn/transform/state invariants. In particular, output +0x70 must equal the donor-derived input value; transform mode +0x74 must equal 0xFFFFFFFF; state +0x78 must be zero.
+
+This is a functional donor dependency and is distinct from HookedEasyDriveSoloPopulate, which in the previously audited path resolves the ADDON's own VehicleList resource pair.
+
+### Current runtime log evidence
+
+The published NFS13Fix.log blob SHA is `3ab91643ed74ec96ee055d411f0b81fec5ba41b3` (235 lines in the retrieved snapshot).
+
+The log records two ADDON definitions, both configured with donorVehicleId 435169. For both candidate rows:
+- native candidate base = 183;
+- ADDON candidate indices = 184 and 185;
+- logged spawn parameter = 0x00124627;
+- the second candidate-table rebuild repeats the same value.
+
+This proves only that the currently tested donor row supplies 0x00124627 to the ADDON candidate constructor. It does **not** establish the semantic meaning of that field or whether a neutral/package-owned value can replace it.
+
+### Diagnostic gap / next proof
+
+The source contains HookedCarSwapCandidateBuild for sub_73B440, which can record its five scalar arguments and resulting row fields for the first 32 calls. The retrieved log does not contain the corresponding candidate-row-build hook installation line or any [addon][carswap-candidate-build] record, so it does not establish those constructor arguments independently.
+
+The IDA Pro MCP health/analysis endpoint returned HTTP 429 during this pass. No decompilation-based semantic claim about spawnParameter is made.
+
+Next:
+1. Confirm the currently deployed build contains and installs the candidate-row-build trace with diagnostics disabled (or add a dedicated opt-in trace switch if its installation is gated).
+2. Capture native builder input/output for several vanilla candidates, not only the current donor.
+3. Identify the producer and consumer of candidate +0x70; determine whether it is a spawn descriptor, vehicle class/lookup key, or another native parameter.
+4. Only then replace the donor lookup with a documented package-owned/default value and validate CarSwap on at least two structurally different ADDONs.
+
+Do not pass zero, invent a value, or borrow a value from an arbitrary vanilla vehicle as a workaround.
