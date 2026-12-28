@@ -2,6 +2,7 @@
 // for MW2012. This is NOT a Windows Raw Input API hook: it intercepts the game's
 // player-car steering state after controller/keyboard input has been acquired.
 #include "steering.h"
+#include "steering_response.h"
 #include "log.h"
 
 #include <windows.h>
@@ -23,10 +24,35 @@ volatile uint32_t g_quickSteerContinue = 0;
 volatile float g_rawSteering = 0.0f;
 volatile float g_filteredSteering = 0.0f;
 volatile float g_steeringMultiplier = -0.61f;
-volatile int g_steeringLinearity = 50;
+volatile int g_steeringLinearity = 52;
+volatile int g_steeringSmoothingMs = 32;
 }
 
 namespace {
+
+response::Filter g_responseFilter;
+LARGE_INTEGER g_qpcFrequency{};
+LARGE_INTEGER g_lastSteeringSample{};
+
+float SteeringDeltaSeconds()
+{
+    LARGE_INTEGER now{};
+    if (!QueryPerformanceCounter(&now) || g_qpcFrequency.QuadPart <= 0)
+        return 1.0f / 60.0f;
+
+    if (g_lastSteeringSample.QuadPart == 0) {
+        g_lastSteeringSample = now;
+        return 1.0f / 60.0f;
+    }
+
+    const LONGLONG elapsed = now.QuadPart - g_lastSteeringSample.QuadPart;
+    g_lastSteeringSample = now;
+    if (elapsed <= 0)
+        return 0.0f;
+
+    return static_cast<float>(
+        static_cast<double>(elapsed) / static_cast<double>(g_qpcFrequency.QuadPart));
+}
 
 constexpr uint8_t kQuickSteerPattern[] = {
     0x0F, 0x28, 0x40, 0x30, 0x0F, 0x29, 0x47, 0x10,
@@ -142,30 +168,7 @@ bool InstallJump(uint8_t* site, size_t overwritten, const void* target)
     return WriteCode(site, patch, overwritten);
 }
 
-float ShapeSteering(float input, int linear)
-{
-    const float sign = std::signbit(input) ? -1.0f : 1.0f;
-    float v = std::fabs(input);
-    v = std::clamp(v, 0.0f, 1.0f);
-    if (linear == 0)
-        return sign * v;
 
-    // Same response curve as the original plugin. A positive value sharpens
-    // response near centre; a negative value softens it. 50 in the INI is neutral.
-    const float hs = 1.0f - static_cast<float>(std::abs(linear) * 2) * 0.01f;
-    const float hs2 = 0.5f; // plugin offset = 0
-    if (hs <= 0.0f)
-        return sign * v;
-
-    const float c1 = v - (1.0f - std::pow(1.0f - v, 1.0f / hs));
-    const float c2 = v - std::pow(v, hs);
-    const float c3 = v - (1.0f - std::pow(1.0f - v, hs));
-    const float c4 = v - std::pow(v, 1.0f / hs);
-    const float y = linear < 0
-        ? v - ((1.0f - hs2) * c3 + hs2 * c4)
-        : v - ((1.0f - hs2) * c1 + hs2 * c2);
-    return sign * std::clamp(y, 0.0f, 1.0f);
-}
 
 enum class PatchResult {
     WaitingForDecryptedCode,
@@ -222,8 +225,10 @@ PatchResult TryInstall()
         return PatchResult::Refused;
     }
 
-    LOGF("[steer] QuickSteer hook installed (structure offset=0x%X, linearity=%d)",
-         structOffset, g_steeringLinearity);
+    g_responseFilter.Reset();
+    g_lastSteeringSample.QuadPart = 0;
+    LOGF("[steer] QuickSteer hook installed (structure offset=0x%X, linearity=%d, smoothing=%dms)",
+         structOffset, g_steeringLinearity, g_steeringSmoothingMs);
     return PatchResult::Installed;
 }
 
@@ -245,8 +250,9 @@ DWORD WINAPI WaitForGameCode(LPVOID)
 
 extern "C" void __cdecl ApplySteeringFilter()
 {
-    g_filteredSteering = ShapeSteering(
-        g_rawSteering, g_steeringLinearity - 50);
+    g_filteredSteering = g_responseFilter.Update(
+        g_rawSteering, g_steeringLinearity, g_steeringSmoothingMs,
+        SteeringDeltaSeconds());
 }
 
 extern "C" __declspec(naked) void QuickSteerHook()
@@ -283,16 +289,18 @@ extern "C" __declspec(naked) void QuickSteerHook()
     }
 }
 
-void Init(bool enabled, int linearity)
+void Init(bool enabled, int linearity, int smoothingMs)
 {
     if (!enabled) {
         LOGF("[steer] QuickSteer disabled");
         return;
     }
 
-    // Slider-compatible range. 50 is stock/neutral; avoid the singular endpoints.
     g_steeringLinearity = std::clamp(linearity, 1, 99);
-    LOGF("[steer] QuickSteer requested (linearity=%d, neutral=50)", g_steeringLinearity);
+    g_steeringSmoothingMs = std::clamp(smoothingMs, 10, 100);
+    QueryPerformanceFrequency(&g_qpcFrequency);
+    LOGF("[steer] QuickSteer requested (linearity=%d, smoothing=%dms)",
+         g_steeringLinearity, g_steeringSmoothingMs);
 
     if (HANDLE thread = CreateThread(nullptr, 0, WaitForGameCode, nullptr, 0, nullptr))
         CloseHandle(thread);
