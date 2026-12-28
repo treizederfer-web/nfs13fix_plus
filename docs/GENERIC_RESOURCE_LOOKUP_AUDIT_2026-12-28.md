@@ -297,3 +297,19 @@ Artifact verification:
 - Package includes the exact CI-built ASI and README; no modified INI is bundled.
 
 The remaining required evidence is a short in-game NFS13Fix.log capture with the targeted setting enabled. Do not remove the donorVehicleId +0x70 lookup or guess a replacement until the native trace and consumers have been analyzed.
+
+
+## 11. Crash du test de trace CarSwap — log et régression potentielle (28 décembre 2026)
+
+Le log publié après le test est le blob GitHub `dumps-and-other-files/NFS13Fix.log`, SHA `61e448e8cf737353e91b1fbc0cfe1b4d20f442c3` (175 lignes). Les réglages runtime montrent `QuickSteer=1`, linearity 25, smoothing 55 ms, et `CarSwapCandidateBuildTrace=1`. Le traceur est installé sur `0073B440` (trampoline `04E10000`). Le journal valide la ligne ADDON puis termine par `[vehiclelist] snapshot complete`. Aucune trace du callback candidat ou d'exception n'est enregistrée.
+
+### Changements de runtime nouveaux dans le build
+Le compare Git `c762755...c3ea656` contient 24 commits, mais les changements qui modifient effectivement le runtime se ramènent à :
+- QuickSteer progressif : `2e9726c` + série de réimplémentations se terminant à `f5eff77`, puis `fb31e4d`. Nouveau `steering_response.h`, appel C++ de filtrage depuis le hook naked, calcul du delta via QueryPerformanceCounter et smoothing. Le log prouve que cette voie est demandée et installée. Les tests CI vérifient uniquement les fonctions mathématiques, pas le hook/ABI en jeu.
+- Trace CarSwap isolée : `6302e49`, puis `bc9e10f`. Le setting permet d'installer `HookedCarSwapCandidateBuild` séparément du groupe de diagnostics détaillés. Le hook appelle le trampoline natif puis inspecte/journalise le résultat. Cette voie est nouvelle/activée dans le log ; la trace peut être absente si le natif ne retourne pas.
+- `c3ea656` corrige uniquement le type passé à LOGF. HEAD `31038ae` ne change que les documents.
+
+Ces deux hooks sont les suspects ciblés ; aucune causalité n'est démontrée. Le CarSwap trace est un candidat de risque car il patche `sub_73B440`; QuickSteer est également à isoler car actif et nouvellement réimplémenté. Le log seul ne permet pas de choisir.
+
+### Procédure d'isolation
+Désactiver temporairement QuickSteer et le traceur CarSwap ensemble sur le même binaire. Ensuite, si le jeu démarre, tester chaque option seule dans des démarrages séparés. Si le crash persiste alors que les deux options sont à 0, chercher le code d'exception/module/offset via Windows Error Reporting avant toute nouvelle modification runtime. Ne pas modifier le spawnParameter au hasard.
