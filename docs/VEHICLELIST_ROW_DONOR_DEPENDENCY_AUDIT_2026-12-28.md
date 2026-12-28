@@ -286,3 +286,52 @@ The exact next static/runtime steps are:
 - ASI SHA-256: `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
 
 The diagnostic log now records the raw player entity object pointer, `+0x164), `+0x168), the native accessor output, and a match check. It remains in-game untested and read-only.
+
+ 
+## 10.2 Runtime capture — player context and candidate-row correlation (2026-12-28)
+
+The new runtime log is present at `treizederfer-web/dumps-and-other-files/NFS13Fix.log` on `main` (blob SHA `2bb4d7723c81a21dc25f2a139911b517e1fd8ee8`, 311 lines). It contains both expected passive hits with `CarSwapCandidateBuildTrace=1`.
+
+### Player entity observation
+
+On both hits:
+- Player entity index: `0`.
+- Native `sub_83BED0` output: `0x00124628`.
+- Resolved player entity object: `0x18EB4410`.
+- Raw entity `+0x164): `0x00124628`, matching the native accessor.
+- Raw entity `+0x168): `0x0F0E94B0` (observed, still semantically unknown).
+
+The matching accessor/raw value validates that the diagnostic is reading the intended player entity field.
+
+### Newly observed native HSM row correlation
+
+Native HSM row index 6 logs:
+`keys={00113BD2,122701,00113BD3,001E59D3,00124628}`.
+
+The fifth DWORD is row `+0x70), and it exactly matches the player entity's `+0x164` value `0x00124628`. Given the static result that candidate row `+0x70) is populated from a resolved entity object's `+0x164), this suggests that row 6 may correspond to the current player entity/current vehicle. This is not yet proven because the current trace does not print row 6's source entity index or resolved entity-object pointer. Do not label `VehicleId=122701` as the player's current VehicleId solely from this correlation.
+
+In contrast, donor VehicleId `435169` still appears in three HSM rows with different values:
+- index 22: `+0x70 = 0x00124627`;
+- index 54: `+0x70 = 0x00124660`;
+- index 92: `+0x70 = 0x0012465F`.
+
+This is direct runtime confirmation that the context value is per candidate/entity instance, not a vehicle-level field.
+
+### ADDON candidate construction status
+
+On both passive hits:
+- Existing code passes `spawn=0x00124627` (the first donor-matching row, index 22) to the native ADDON row initializer.
+- The resulting ADDON row is readable.
+- The ADDON is appended at HSM index 184 (count 184→185).
+- The ADDON candidate is armed with the player's transform.
+
+This establishes that table construction and arming work. The log contains no ADDON selection/transition activation event, so it does not prove the final CarSwap or a direct no-Jack-Spot swap.
+
+### Next steps
+
+1. Trace the source entity index and resolved entity-object pointer that produced native HSM row 6; compare it to player object `0x18EB4410`.
+2. Continue through the selected-row branch in `sub_75F190) / `sub_747A00) and the consumer of event type `0x16).
+3. Determine whether the player context `0x00124628) is an appropriate ADDON transition input only after the native consumer path is understood.
+4. Do not change the production builder argument, set it to zero, or toggle the no-spot flag based only on the current correlation.
+
+The requested runtime capture is complete; no additional runtime log is required yet.
