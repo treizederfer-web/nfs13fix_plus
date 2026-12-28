@@ -25,8 +25,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         const config::Settings& cfg = config::Load(module);
         fixlog::Init(module, cfg.log);
         LOGF("=== NFS13Fix ===");
-        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d QuickSteer=%d SteeringLinearity=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d RolloutTrace=%d",
-             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.quickSteer, cfg.steeringLinearity, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace, cfg.rolloutTrace);
+        LOGF("[ini] FrameRate=%d Borderless=%d SDLInput=%d QuickSteer=%d SteeringLinearity=%d SteeringSmoothing=%d ModLoader=%d Upscaler=%d UpscaleQuality=%d Sharpness=%d DLSSPreset=%d Log=%d AddonDiagnostics=%d CarSelectTrace=%d AddonNOnlineFallback=%d ResourceDescriptorLookupTrace=%d VehicleContextTrace=%d AddonLoadPerformanceTrace=%d RolloutTrace=%d",
+             cfg.frameRate, cfg.borderless, cfg.sdlInput, cfg.quickSteer, cfg.steeringLinearity, cfg.steeringSmoothing, cfg.modLoader, cfg.upscaler, cfg.upscaleQuality, cfg.sharpness, cfg.dlssPreset, cfg.log, cfg.addonDiagnostics, cfg.carSelectTrace, cfg.addonNOnlineFallback, cfg.resourceDescriptorLookupTrace, cfg.vehicleContextTrace, cfg.addonLoadPerformanceTrace, cfg.rolloutTrace);
         if (cfg.modLoader) {
             modloader::Init();
             const bool addonDiagnostics = cfg.log && cfg.addonDiagnostics;
@@ -44,7 +44,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
             borderless::Init();
         if (cfg.sdlInput)
             input::Init();
-        steering::Init(cfg.quickSteer, cfg.steeringLinearity);
+        steering::Init(cfg.quickSteer, cfg.steeringLinearity, cfg.steeringSmoothing);
         framerate::Init(cfg.frameRate);
         volume::Init();
         httpretry::Init();
