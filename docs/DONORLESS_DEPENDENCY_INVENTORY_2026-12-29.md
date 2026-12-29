@@ -158,25 +158,25 @@ The descriptor lookup is therefore no longer an arbitrary unknown key/value map:
 `sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
 ### 6.5 Remaining uncertainty
 
-The static path has now established the full ResourceID lookup pair, BNDL import/type metadata retention, raw-offset import relocation, and stream-to-context selection. It has **not** yet established:
+The static path has now established the full ResourceID lookup pair, BNDL type_id→descriptor mapping, import_offset retention, raw-offset import relocation, and stream-to-context selection. It has **not** yet established:
 - the full schema and semantic name of the `sub_ACFDE0` type_id→descriptor table, including the special `0x20` descriptor and its `+0x28` field;
 - how the selected stream context is associated with HI versus LO at the outer bundle-load boundary;
 - how package identity and parent resource context persist through asynchronous nested Queue2 requests;
 - how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
 
-The full ResourceID-to-record path is no longer the blocker. The remaining blocker is **descriptor semantics + parent/child context lifetime + HI/LO association**.
+The full ResourceID-to-record path and two descriptor-transfer fields are now partly established. The remaining blocker is **descriptor object semantics/consumers + parent/child context lifetime + HI/LO association**.
 
 ## 7. Priority and next static action
 
 **Next blocker:** complete the context-local descriptor mapping and prove how stream/HI-LO plus parent package context govern nested imports.
 
-**One next action:** reverse the descriptor object returned by `sub_ACFDE0` for a BNDL `type_id` and for special key `0x20`, then trace how `sub_ADEB10` uses both values while registering a row and resolving its imports through `sub_AD29C0`. Establish the exact descriptor field contract and how stream/parent package context survives the nested asynchronous request. Do not change runtime routing or add hooks meanwhile.
+**One next action:** trace consumers of runtime record `+0x18` and `+0x38` to identify the two descriptor values supplied by the BNDL `type_id` lookup and the special key `0x20` lookup. Then follow one import through `sub_AD29C0` to prove how the stream/parent package context survives the nested asynchronous request. Do not change runtime routing or add hooks meanwhile.
 
 Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
 
 ## 8. Historical assumptions explicitly superseded
 
 - The HSM CarSwap candidate row `+0x70` is a VehiclePaint selection key validated against `VehiclePaint+0x74`; it is not a generic spawnParameter and not a 64-bit BNDL ResourceID.
-- A VehicleList row has size `0x70) and ends at `+0x6F`; it has no VehicleList `+0x70) field.
+- A VehicleList row has size `0x70` and ends at `+0x6F`; it has no VehicleList `+0x70` field.
 - ResourceID (64-bit), GameChangerID/selection keys (32-bit), runtime ResourceID low/high pair, BNDL `type_id`, stream, import `raw_offset`, VehicleList/HSM offsets and VehiclePaint GameChangerID are separate domains.
 - GT-R's +23/+4..+8 identity profile is not a universal contract.
