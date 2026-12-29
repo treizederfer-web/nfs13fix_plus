@@ -223,3 +223,28 @@ The bytes at `sub_ADEB10` do show a load from `[esi+0x4C]` before the BNDL `type
 **Current result:** no reliable `type_id → handler` rows or handler vtables have yet been enumerated. Do not assign handlers for GenesysObject `0x015`, Model `0x051`, ConvexHull `0x303` or VehicleSound `0x207` from this address until the actual parser object's +0x4C provenance and pointer target are proven. No runtime code, hooks or in-game tests were involved.
 
 Next static action: trace every caller of `sub_ADEB10`, identify the concrete object passed in `esi`, locate its constructor/initializer and the origin of its +0x4C value; then map that exact target using the same PE segment layout before enumerating its 8-byte key/value entries.
+
+
+## 2026-12-29 — Follow-up static crosswalk: sub_ADEB10 caller and state-method table
+
+Further read-only scanning of the same PE32/i386 dump (preferred base `0x00400000`, SHA/blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`) found one direct relative-call site to `sub_ADEB10` in the captured `.text`: VA `0x00ADF22F`, inside `sub_ADF170`. The latter uses `esi` as its current object and reads `[esi+0x4C]` on the BNDL-loading path.
+
+The pointer to `sub_ADF170` is present at VA `0x00F98F70`, within a function-pointer table beginning at `0x00F98F64`. Its observed DWORD entries are:
+
+```
+F98F64  sub_AD7C80
+F98F68  sub_ADB7A0
+F98F6C  sub_AD7C80
+F98F70  sub_ADF170
+F98F74  sub_AD7C80
+F98F78  sub_ADD1F0
+F98F7C  sub_AD7C80
+F98F80  sub_ADE240
+F98F84  sub_AD7C80
+F98F88  sub_ADC980
+F98F8C  0
+```
+
+Constructor-like routine `sub_424B20` writes `0x00F98F64` to `object+0x68` and `0x00F98F6C` to `object+0x188`. This is consistent with method/state tables attached to subobjects; it is **not** evidence that `0x00F98F64` is the BNDL `type_id→handler` registry. The exact relationship between the `sub_ADF170` `esi` instance, the object initialized by `sub_424B20`, and the producer of its `+0x4C` field still requires a constructor/caller crosswalk.
+
+Combined with the earlier PE mapping, `0x00F90D60` remains excluded as a proven registry address because it maps to UTF-16 `spike strip deploy` in `.rdata`. No `type_id→handler` entries or resource-handler vtables have been certified yet. The next static step is to identify the exact subobject passed to `sub_ADF170` and trace the value stored at its `+0x4C`; only then enumerate the descriptor entries and handler slots. No runtime hook, code change or in-game test was performed.
