@@ -819,3 +819,16 @@ Registry reverse correction: the full `NFS13_dump.exe` PE32/i386 dump (base `0x0
 ## 2026-12-29 — Donorless registry reverse: latest static handoff
 
 Read the latest [START HERE — NFS13Fix Plus / ADDON donorless](START_HERE_NFS13_DONORLESS.md) on `main` first; it is the mandatory cold-start authority. The direct call to `sub_ADEB10` is at `0x00ADF22F` inside `sub_ADF170`; `sub_ADF170` reads its current object's `+0x4C`. Its function address appears in the method/state pointer table at `0x00F98F64), which `sub_424B20` installs at object `+0x68` (and installs `0x00F98F6C` at `+0x188`). This table is not the BNDL type registry. The old candidate `0x00F90D60` maps to UTF-16 `spike strip deploy` in the full PE dump and is not accepted as that registry. Actual `type_id→handler` entries remain unknown; next trace the `sub_ADF170` subobject and producer of `[esi+0x4C]`. See the current START HERE and the refreshed resource lookup audit for offsets/evidence. No hooks/runtime tests.
+
+---
+
+## Normalisation des symboles CarSwap / VehiclePaint dans l'IDB (29 décembre 2026)
+
+Les noms normalisés de toutes les fonctions et globals CarSwap/VehiclePaint sont consignés dans le [registre IDA Chameleon](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md). Les principales correspondances sont :
+
+- `sub_584EA0` (`0x00584EA0`) → `VehiclePaint_ValidateSelectionKey_584EA0` ; `sub_58EDD0` (`0x0058EDD0`) → `VehiclePaint_LoadMaterialState_58EDD0` ; `sub_58B9A0` (`0x0058B9A0`) → `VehiclePaint_ResolveSelectedPaint_58B9A0`.
+- `sub_73B440` (`0x0073B440`) → `CarSwap_InitializeCandidateRow_73B440` ; `sub_747AA0` (`0x00747AA0`) → `CarSwap_RebuildCandidateTable_747AA0` ; `sub_73B7D0` (`0x0073B7D0`) → `CarSwap_SetTargetVehicleId_73B7D0`.
+- `sub_7615F0` (`0x007615F0`) → `CarSwap_HandleTargetEvent_7615F0` ; `sub_761D70` (`0x00761D70`) → `CarSwap_HandleSelectedCandidate_761D70` ; `sub_758F00` (`0x00758F00`) → `CarSwap_DispatchSelectedCandidateContext_758F00`.
+- `sub_75D590` (`0x0075D590`) → `CarSwap_BeginTransition_75D590`; `sub_73B520` (`0x0073B520`) → `CarSwap_ValidateCandidateTargetKey_73B520`.
+
+Attention : les anciens labels documentaires `sub_594560`, `sub_761C20` et `sub_761F40` sont des adresses intérieures et non des frontières de fonction dans l'IDB courant ; commentaires IDA ajoutés. Ne pas les utiliser comme nom de fonction autonome.
