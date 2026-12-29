@@ -9,7 +9,7 @@
 
 The ADDON runtime is still donor-backed. The dependency is not a single field that can be removed from JSON: it spans native catalogue construction, metadata, full-ResourceID lookup retries, CarSwap candidate paint selection, and package graph retargeting/ownership.
 
-The **next blocking subsystem** is the generic resource resolver. The current native resource manager accepts the full 64-bit ResourceID split into low/high DWORDs and returns an indexed 72-byte resource record. The current C++ hook typedef names the high DWORD `resourceType`, but static analysis identifies it as ResourceID.high32, not BNDL `type_id`. Addon Maker inventories full ResourceIDs, BNDL type IDs, streams, imports and HI/LO variants. The remaining contract is the mapping from the returned record/descriptor to the exact BNDL entry, stream/variant and nested package context.
+The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is copied into resource-record `+0x3C`; `import_offset` is copied into `+0x38`; stream is the separate BNDL row byte `+0x43`. The remaining contract is the semantic mapping behind the descriptor key/value table, stream-context ownership, parent/child request context across async work, and HI/LO selection.
 
 The static reverse has started at:
 - `sub_ADB7A0` — Queue2 worker consumer;
@@ -20,7 +20,7 @@ The static reverse has started at:
 - `sub_ACFDE0` — descriptor key/value table lookup;
 - `sub_ADEB10` — bundle parsing.
 
-The full-ResourceID-pair-to-record mechanics are partly established; the record/descriptor-to-BNDL type, stream, HI/LO variant and package-child context relation is not. Do not change runtime routing until that crosswalk is proved.
+The full-ResourceID-pair-to-record mechanics, BNDL import_offset/type_id retention and stream-to-context selection are now partly established. The exact context-local descriptor mapping, HI/LO association and nested async package ownership remain unresolved. Do not change runtime routing until that crosswalk is proved.
 
 ## 2. Functional donor dependencies in NFS13Fix Plus
 
@@ -125,7 +125,7 @@ Initial disassembly facts:
 | Descriptor key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Linear scan over a context-local array of 8-byte key/value entries: compares the requested DWORD against the first word and returns the associated second DWORD. Exact semantic name of this descriptor mapping remains open. |
 | Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL resource-table entries. Reads `stream` from entry `+0x43`; uses a stream-indexed context path when it differs from the active stream. Reads `import_offset` `+0x38`, `type_id` `+0x3C`, `import_count` `+0x40` and flags `+0x42` while building runtime records. |
 
-**What this proves:** Queue2's native map operates on the full ResourceID split into low/high 32-bit halves and returns an internal 72-byte runtime record. The hook typedef's second parameter name `resourceType` is misleading: the pair represents ResourceID.low32/high32. BNDL `type_id` is separate metadata in the resource record (record `+0x3C` in the audited insertion path), not ResourceID.high32.
+**What this proves:** Queue2's native map operates on the full ResourceID split into low/high 32-bit halves and returns an internal 72-byte runtime record. The hook typedef's second parameter name `resourceType` is misleading: the pair represents ResourceID.low32/high32. BNDL `type_id` is separate metadata stored in record `+0x3C`, while BNDL `import_offset` is at record `+0x38`.
 
 **What it does not prove:** the exact semantic name/value mapping of the context-local descriptor key/value table, how HI/LO selection is attached to stream contexts, how nested package ownership survives asynchronous child requests, or which unresolved graph imports are global/shared.
 
@@ -138,6 +138,17 @@ Initial disassembly facts:
 - `sub_AD29C0` consumes an import entry's ResourceID low/high pair and `raw_offset +0x08). The raw-offset top bit selects the 8-byte handle-slot relocation branch; the non-handle branch writes the ordinary resolved pointer form.
 - `sub_ACFDE0` searches a context-local 8-byte key/value table (count at `+0x04`, array pointer at `+0x08)); it returns the second DWORD for a matching first-DWORD key. The native semantic names for this map's keys/values are not yet proven.
 - The stream field and the HI/LO bundle variant remain separate. This pass establishes stream-to-context routing, but does not yet prove the exact outer selection rule that associates the contexts with HI versus LO or how package identity is retained across asynchronous nested requests.
+
+### 6.1 Current resource-context findings (2026-12-29)
+
+- BNDL resource-table row size is `0x48). Fields confirmed by the Maker reader `bndl.py`: ResourceID QWORD at `+0x00`, `import_offset` DWORD at `+0x38`, BNDL `type_id` DWORD at `+0x3C`, `import_count` u16 at `+0x40), flags byte at `+0x42), stream byte at `+0x43`.
+- `sub_AD0FD0` first searches the primary ResourceID-pair map at `manager+0x198), then attached bundle contexts. Count is at `manager+0x16C); context pointers are at `manager+0x170 + index*4). Each context has a ResourceID map at `context+0x198) and 0x48-byte records at `context+0x140 + index*0x48`.
+- `sub_ACFDD0` selects a context from a 0x210-byte-stride table using an index.
+- `sub_ADEB10` walks 0x48-byte BNDL rows and reads stream from `row+0x43). If it differs from the active stream, it resolves a stream-indexed context via the table selected by `sub_ACFDD0`.
+- `sub_AD27F0` copies BNDL `import_offset` and `type_id` (source row `+0x38/+0x3C`) into runtime record `+0x38/+0x3C`. The ResourceID map remains keyed only by low/high DWORDs.
+- `sub_AD29C0` resolves imports from their ResourceID low/high DWORDs and consumes the import `raw_offset` at entry `+0x08). The raw-offset top bit selects an 8-byte handle relocation; the ordinary path writes a 4-byte resolved pointer form.
+- `sub_ACFDE0` searches a context-local array of 8-byte key/value entries (count `+0x04), compares the query with the first DWORD, and returns the second DWORD. The semantic names of these keys/values are not yet established.
+- The stream field and HI/LO variant are not interchangeable. This pass proves stream-to-context selection but does not yet prove the rule associating those contexts with HI versus LO or how an ADDON/package identity survives asynchronous child requests.
 
 ## 7. Priority and next static action
 
