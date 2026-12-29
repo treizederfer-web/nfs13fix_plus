@@ -401,3 +401,17 @@ L'IDB actif `NFS13_dump.exe.i64` utilise désormais les noms documentés dans le
 - `off_FA18F0` à `0x00FA18F0` → `Handler_Model_vtbl_FA18F0`; `off_FA1D90` à `0x00FA1D90` → `Handler_ConvexHull_vtbl_FA1D90`; `off_FA1C50` à `0x00FA1C50` → `Handler_VehicleSound_vtbl_FA1C50`.
 
 Le registre donne la totalité des 135 alias (110 fonctions + 25 données/vtables), l'ancien nom IDB, l'adresse exacte et les références statiques. Les routines Model/VehicleSound/Wave/WaveContainerTable/SurfaceSounds qui n'ont pas de frontière fonction dans l'IDB restent annotées mais non renommées.
+
+---
+
+## 12. Queue2 audio resource identity and VehicleSound package dependency (29 December 2026)
+
+Pour GT-R 435169, les clés CRC générées par `VehicleSoundKey` / `CompetitorSoundKey` sont respectivement `0x642D499F` et `0xC5F44DA8`. Elles correspondent aux ResourceID BND2 complets `0x00000000642D499F` et `0x00000000C5F44DA8`, BNDL `type_id=0x207 VehicleSound`. Ces records existent dans `VEHICLES/VEH_435169_HI.BNDL` (et pour competitor sound LO aussi), et leurs copies existent dans les BNDL HI/LO du package `ADDON_Skyline_V38_2000000100`.
+
+Le record `0x642D499F` importe 5 `GenesysObject` (`0x15`) et 3 `Wave` (`0x81`), notamment les Waves `0x01000000001D1C65/67/68` qui correspondent au tableau Genesys `Vehicle_Sound`. Le record `0xC5F44DA8` importe 3 `GenesysObject` (`0x15`). Aucun `Ginsu` (`0x80`) observé pour ces deux roots GT-R.
+
+Le hook Queue2 tente d'abord le key CRC du VehicleId ADDON avec `resourceType=0` (ResourceID high32) puis, si l'entrée n'existe pas, retrouve la définition ADDON par exact CRC et recommence avec le key calculé à partir du donneur. Les clés propres à `2000000100` (`0x5E16FEAF`, `0xFB107959`) sont différentes ; elles n'ont pas de record type `0x207` dans le catalogue précédent. Le package d'exemple conserve donc des racines `VehicleSound` dérivées du donneur et utilise le fallback.
+
+Les deux clés CRC ne désignent pas le scalar `Vehicle_Sound+0x10=0x226BE`, qui est séparément un ResourceID type `0x15` dans `SOUND/METALCAR.BNDL` et consommé par l'initialisation audio MetalCar/TrafficData. Voir `CROSS_BNDL_REFERENCE_ANALYSIS_2026-12-28.md` §13.
+
+Le full ResourceID `0x642D499F` et `0xC5F44DA8` est dupliqué dans le bundle vanilla donneur et dans le package ADDON. Le resolver manager-wide ne porte pas de contrainte de bundle parent ; le contexte/copie effectivement choisi n'est pas prouvé par les seules tables statiques. Ceci demeure un point d'attention majeur pour un contrat package-owned/donorless.
