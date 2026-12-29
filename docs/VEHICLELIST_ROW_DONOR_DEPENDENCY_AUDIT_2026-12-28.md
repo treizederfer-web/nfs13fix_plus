@@ -607,7 +607,7 @@ This proves the exact ResourceID pair required for native BNDL object/import vis
 
 ### A. VehiclePaint field roles in the inspected schema/sample
 - Genesys schema 0x2AA7 declares VehiclePaint object size 0xB0. The six inline vector fields occupy +0x10, +0x20, +0x30, +0x40, +0x50 and +0x60 (each 16 bytes).
-- Field +0x70 is a CgsCore.UniqueId (name hash 0xED6F3C90). In all six GT-R 435169 paint objects its values resolve, through the global cross-BNDL catalogue, to type-0x1 resources in UI/IMAGES/STREAMED. Treat it as a UI image reference, not as the CarSwap livery key.
+- Field +0x70 is the schema-named UniqueId `Display_Texture` (hash 0xED6F3C90). In all six GT-R 435169 paint objects its values resolve through the global cross-BNDL catalogue to type-0x1 image resources in UI/IMAGES/STREAMED. It is a swatch/image reference, not the CarSwap livery key; its global null-safety remains unproven (see section 10.15).
 - Field +0x74 is a separate CgsCore.UniqueId (name hash 0x655D3F5F). sub_584EA0 compares this DWORD against the requested/current livery key. In all six inspected GT-R paints it equals the low DWORD of that paint's full BNDL ResourceID, but this equality is an observed sample convention, not a universal generation rule.
 - Remaining fields +0x78..+0xA1 include another UniqueId, eight 32-bit typed scalar fields, and two 16-bit/byte-sized typed values. The semantics of all visual/material parameters are not yet decoded; a generator must not zero or fabricate them.
 
@@ -632,12 +632,12 @@ This proves the exact ResourceID pair required for native BNDL object/import vis
 
 ### E. Donorless package/resource design — revised
 1. addon.json should carry two distinct required values: defaultVehiclePaintResourceId (full 64-bit BNDL ResourceID of the GenesysObject) and defaultVehiclePaintSelectionId (32-bit value from that object at +0x74, used as HSM row+0x70). Keep them separate even though the six GT-R examples have equal low ResourceID DWORD and +0x74.
-2. Optionally carry a separate defaultVehiclePaintImageResourceId/image key for VehiclePaint+0x70. This is a UI dependency, not the CarSwap selection. Validate the referenced image resource independently; it may be a valid shared/global UI image where appropriate.
+2. Carry a separate defaultVehiclePaintDisplayTextureId for VehiclePaint+0x70. This is a UI dependency, not the CarSwap selection. Validate the referenced global image resource independently; current evidence supports a shared UI image reference and does not require embedding a duplicate texture in the car BNDL.
 3. Addon Maker must create a VehiclePaint GenesysObject (BNDL type_id 0x015; schema import ResourceID 0x0100000000002AA7) and a VehicleColourPalette GenesysObject (BNDL type_id 0x015; schema import ResourceID 0x0100000000002AA0), then rewrite the ADDON VehicleComponent's +0x1C import to the package palette.
 4. For the initial donorless/default-only package, use the simple primary palette layout: one primary reference, +0x19=1, +0x18=0. The default livery key is the generated paint object's +0x74, and native initialization uses it as fallback when the current key is invalid.
 5. Append the new resource objects and imports to both HI and LO bundles with consistent full ResourceIDs, then reopen each BNDL and validate resource count/table, chunks, schema imports, palette primary/secondary array counts, and that the default paint is an actual member of the new palette.
 6. The BND2 serializer already rebuilds entry/import offsets from its resource list and save(verify=True) reopens and checks the output. The current workflow is still resource-preserving and genesys.py has no generic Genesys object/pointer-array writer, so this is a Maker feature gap, not a BNDL-format blocker.
-7. VehiclePaint+0x10..+0x60 visual vectors and +0x78..+0xA1 scalar/enum members need schema/consumer analysis or a verified neutral template before a genuinely independent paint object can be created. Copying a paint object into the package and changing only +0x74 makes it package-local but still inherits the source paint's visual/material parameters; do not call that a fully independent paint authoring workflow.
+7. VehiclePaint+0x10..+0x60 vectors and +0x78..+0xA1 fields are now partly decoded in section 10.15. The eight floats +0x7C..+0x98 are live render-state parameters but their public names/units remain unknown; PaintColour/Type are enum-typed and their allowed values have not been decoded. V1 therefore remains template-preserving. Copying a paint object and changing only +0x74 makes it package-local but still inherits its source visual/material parameters; do not call this from-scratch or neutral paint authoring.
 
 ### F. CarSwap relationship — no high-DWORD in HSM
 - Full 64-bit ResourceID low/high DWORDs are used by the BNDL resource map and import resolution. That is how the package's VehicleComponent, palette and paint objects are loaded.
@@ -649,3 +649,81 @@ This proves the exact ResourceID pair required for native BNDL object/import vis
 - Addon Maker still cannot construct and append generic Genesys objects with schema-typed array/import metadata, despite its BND2 writer being able to serialize a larger resource list.
 - This work proves the native default-selection mechanism for a simple palette; it does not prove a full standalone paint authoring UI or remove donor use elsewhere in ADDON vehicle identity, physical, model, graphics or handling resources.
 - No runtime change or in-game test was performed or is justified while the static schema consumers/material parameter fields and object writer remain researchable.
+
+
+## 10.15 — 2026-12-29 static reverse: VehiclePaint material fields and Display_Texture consumers
+
+This section extends 10.14 with the exact field schema, the native material loader and the evidence boundary for the swatch image. It does not change runtime code.
+
+### A. Exact PC schema field table
+
+The extracted PC GenesysType resource `0x0100000000002AA7` (HI and LO; chunk0 0x400 bytes) identifies the field types and offsets below. The separate schema-name registry supplies `DirtColour`, `DustColour`, `Display_Texture`, `GameChangerID`, `Name`, `PaintColour`, `Type` and `ExpungeCityscape`.
+
+| Offset | Field/name hash | Type resource | Type/role |
+|---|---|---|---|
+| +0x10 | DirtColour `0x98E122F0` | `0x0000000028209F12` | 16-byte vector |
+| +0x20 | DustColour `0xA64332CE` | `0x0000000028209F12` | 16-byte vector |
+| +0x30 | `0x9DA3C1DC` | `0x0000000028209F12` | 16-byte vector; native diffuse |
+| +0x40 | `0xAFE77A43` | `0x0000000028209F12` | 16-byte vector; native pearlescent/secondary colour |
+| +0x50 | `0x19F88A2D` | `0x0000000028209F12` | 16-byte vector; specular colour |
+| +0x60 | `0xDA86606A` | `0x0000000028209F12` | 16-byte vector; second diffuse/flake channel |
+| +0x70 | Display_Texture `0xED6F3C90` | `0x00000000B92285F2` | 4-byte UniqueId / image swatch reference |
+| +0x74 | GameChangerID `0x655D3F5F` | `0x00000000B92285F2` | 4-byte UniqueId / 32-bit selection key |
+| +0x78 | Name `0x4E616D65` | `0x00000000B92285F2` | 4-byte UniqueId; zero in every record in the inspected 443-record inventory |
+| +0x7C..+0x98 | eight distinct hashes | `0x00000000530A6D87` | eight 4-byte typed scalar values |
+| +0x9C | PaintColour `0x3CA4110C` | `0x01000000000031F6` | 2-byte enum-typed field |
+| +0x9E | Type (literal name hash `0x54797065`) | `0x01000000000031F0` | 2-byte enum-typed field |
+| +0xA0 | ExpungeCityscape `0xB7CC0017` | `0x000000005246D78C` | 1-byte field; semantics unclassified |
+| +0xA1 | `0x6A83DC34` | `0x000000005246D78C` | 1-byte field; name unresolved |
+
+The schema proves `PaintColour` and `Type` are enum-typed fields linked to separate GenesysType resources. Their observed numeric values do not prove enum labels. Do not equate Type=1 with a PBR metalness scalar. The current external 443-record inventory calls 0/1 solid/metallic but marks those labels as unconfirmed.
+
+### B. Native material-state dataflow
+
+`sub_58EDD0` loads the paint object into the vehicle's material state:
+- +0x10 (`DirtColour`) and +0x20 (`DustColour`) are copied only when the owning `VehicleComponent+0x93` feature flag is active; otherwise those state vectors are set to zero by the loader.
+- +0x30, +0x40, +0x50 and +0x60 are copied into distinct vector slots used by the body-paint state. They are not one shared colour field.
+- The eight 32-bit scalar values are copied in reverse offset order into state slots: `+0x7C → state+0xBC`, `+0x80 → state+0xB8`, `+0x84 → state+0xB4`, `+0x88 → state+0xB0`, `+0x8C → state+0xAC`, `+0x90 → state+0xA8`, `+0x94 → state+0xA4`, `+0x98 → state+0xA0`.
+- The downstream state update/calculation path consumes those material slots. The current static pass has not proven a one-to-one semantic name/unit for the eight scalar fields or completed the trace from each slot to its final shader constant. The IDA MCP follow-up was unavailable (429) during this pass; do not invent meanings such as roughness, clearcoat weight or metallic amount.
+- The swatch UI uses `+0x30` and `+0x60` to compute the main swatch (average, clamp 0..1, ×255) and reads `+0x40` for the pearlescent swatch. Those are UI colour operations; they do not prove that the rendered material shader uses the same average.
+
+### C. Exact six-paint GT-R evidence
+
+The six HI and LO payloads are byte-identical across variants. Their exact float32 values, sRGB conversions and scalar tuples are recorded in Addon Maker `research/VEHICLE_PAINT_CONSTRUCTOR_SPEC.md` sections 3–4. A useful abbreviated view of diffuse `+0x30` is:
+
+| GT-R ResourceID | Derived sRGB | Description indicative (not PaintPack name) | Type | PaintColour |
+|---|---:|---|---:|---:|
+| `0x0100000000124627` | `(200,204,197)` | argent / blanc cassé | 0 | 1 |
+| `0x0100000000124660` | `(147,11,22)` | rouge sombre | 1 | 4 |
+| `0x010000000012465F` | `(209,165,41)` | or / jaune | 0 | 6 |
+| `0x0100000000163210` | `(6,40,76)` | bleu foncé | 1 | 7 |
+| `0x010000000012462A` | `(100,97,102)` | gris | 1 | 2 |
+| `0x0100000000124661` | `(56,56,56)` | charbon | 1 | 0 |
+
+These are six distinct records from one vanilla car bundle, not a complete raw cross-vehicle sample. The external 47PADO47 dataset reports 443 records across 93 cars and one shared paint ID (`0x0012462A`) used in a Veyron Super Sport paint pack, but the inspected repository does not include that second car's raw BNDL payload. No exact cross-vehicle vector comparison is claimed here.
+
+### D. Display_Texture — native consumer audit and null-safety boundary
+
+The six GT-R `Display_Texture` values are `0x001B8B5A`, `0x001B8B61`, `0x001B8B59`, `0x001B8B84`, `0x001B8B5B`, `0x001B8B82`. The global import scan resolves each to a BNDL type-0x1 image resource under `UI/IMAGES/STREAMED`.
+
+The PC call paths inspected for the paint selection/render/UI lifecycle do not dereference this field directly:
+- paint/component resolution `sub_58B9A0` resolves the selected paint resource and routes it into the render-state loader;
+- `sub_58EDD0` reads the paint vectors, scalars and enum fields but does not read `+0x70`;
+- palette membership/default `sub_584EA0` / `sub_594560` use the paint `+0x74` selection key and the palette arrays;
+- customization selection/name getters use `+0x74` (`GameChangerID`) and `+0x78` (`Name`);
+- swatch colour getters use `+0x30`, `+0x60` and `+0x40` rather than `Display_Texture`.
+
+No direct native consumer of `VehiclePaint+0x70` was demonstrated in these routes. This is **not** proof that every Scaleform/FNG/UI framework path accepts null, nor that no untraced image-list consumer exists elsewhere in the executable. Every vanilla sample uses a valid non-zero global image key.
+
+**Decision v1:** require `Display_Texture != 0` and validate that the ID resolves to an existing global UI image resource under `UI/IMAGES/STREAMED`. Keep it as an external/shared game reference. Current evidence gives no reason to copy the image resource into the vehicle BNDL; the field is an ID reference, while the car bundle contains the paint object. A future zero/null option requires a full xref/consumer proof or a specific schema/runtime null contract.
+
+### E. Consequence for the Addon Maker constructor
+
+The first safe constructor is **template-preserving**, not from-scratch material authoring:
+1. Clone a verified vanilla `VehiclePaint` object (candidate seed `0x0100000000124627`, silver/white-ish diffuse, nonzero `Display_Texture`).
+2. Allocate a new full 64-bit BNDL ResourceID and a distinct 32-bit `GameChangerID` at `+0x74`; do not assume the GameChangerID must equal ResourceID.low32 even though the six GT-R samples do.
+3. Keep `Display_Texture` nonzero and globally resolvable. Preserve `Name+0x78` and every unclassified scalar/enum/byte/vector byte unless a future field-level writer proves its semantics.
+4. Add a package-owned `VehicleColourPalette` with one primary paint handle and empty secondary ColourGroup list, then rewire `VehicleComponent+0x1C` in both HI and LO.
+5. Unit-test schema offsets, field types, import handles, BNDL entry metadata, HI/LO identity and `Bundle.save(verify=True)` read-back before any runtime integration.
+
+The candidate silver seed is a **known vanilla template**, not a proven neutral PBR material. A material neutral-from-scratch and editable metallic/clearcoat/roughness controls remain unresolved.
