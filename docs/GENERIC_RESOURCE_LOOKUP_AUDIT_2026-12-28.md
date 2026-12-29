@@ -21,7 +21,7 @@ However, current functionality is not donorless:
 - some Solo/EasyDrive/metadata helper paths still use donor identity;
 - handling key recognition uses vehicleId + 23, a profile-specific observation.
 
-The highest-value next step is not editing the JSON parser. It is to finish the mapping from native resource request → package/vehicle context → 32-bit runtime key/type → BNDL resource record → full ResourceID/stream/variant. That mapping is the prerequisite to a safe generic Resource Resolver.
+The highest-value next step is not editing the JSON parser. It is to finish the mapping from native ResourceID low/high → stream-specific bundle context → type_id-selected handler descriptor → child import lookup, while proving whether parent package/HI-LO context constrains child resolution. This is the prerequisite to a safe generic Resource Resolver.
 
 ## 2. Source inventory and code facts
 
@@ -534,4 +534,18 @@ The native parser `sub_ADEB10` walks these entries at a `0x48` stride. This conf
 - `sub_ACFDE0` searches an 8-byte key/value table (count `+0x04`, pointer `+0x08`, stride 8). Its first callsite in `sub_ADEB10` at `0x00ADECDE` passes the BNDL row `type_id` (`row+0x3C`); that returned value becomes parser-input `+0x2C` and is copied by `sub_AD27F0` to runtime record `+0x38`. The second callsite at `0x00ADEDC6` passes constant `0x20`; its returned descriptor's `+0x28` member becomes parser-input `+0x18` and is copied to runtime record `+0x18`. The descriptor structures and consumers of record `+0x18/+0x38` still need decoding.
 - The code establishes stream-to-context selection, type_id→descriptor lookup into record `+0x38`, the special 0x20 descriptor member→record `+0x18`, import_offset→record `+0x3C`, and import-handle relocation. It does not establish the descriptor structures' semantic names/consumers, the complete HI/LO selection policy, or durable package ownership across asynchronous child lookups.
 
-**Next static action:** trace consumers of runtime record `+0x18` and `+0x38` to identify the two descriptor values supplied by the BNDL `type_id` lookup and the special key `0x20` lookup. Then follow one import through `sub_AD29C0` to prove how the stream and parent package context survive the nested asynchronous request. Do not add runtime hooks or tests while static work remains.
+**Next static action:** trace the producer/populator of the BNDL `type_id`→handler-descriptor map and identify the vtable implementations reached through `handler+0x1C` for core types (GenesysObject, Model, ConvexHull, VehicleSound). In the same static path, prove whether `sub_AD2AC0` child lookup is constrained to its parent context or may resolve from any attached context. Do not change runtime routing or add hooks meanwhile.
+### 22.1 Handler descriptor dispatch and chunk allocation (2026-12-29)
+
+- `sub_ACFE80` (`0x00ACFE80`) iterates attached bundle contexts, selects resource records with state byte `2`, reads the type-handler pointer from `record+0x38`, and checks `handler+0x24 == 1`. When enabled, it calls handler vtable slot `+0x1C` with `record+0x28` (the first chunk data buffer) and the caller's extra argument. The only direct callsite to this dispatcher in the scanned `.text` is `0x0086CFB9`, inside the function at `0x0086CF80`.
+- Cleanup calls the same handler vtable slot `+0x18` with `record+0x28`. This is visible in `sub_AD2710` (`0x00AD2710`), `sub_AD0E50` (`0x00AD0E50`) and other context teardown paths. Current evidence therefore supports an interface with `+0x1C` as the processing/dispatch method and `+0x18` as the cleanup method; the handler class and public method names remain unknown.
+- `sub_AD27F0` copies the descriptor chosen from BNDL `type_id` into `record+0x38`. Thus type_id selects the resource-type handler object, not just a BNDL metadata number.
+- The special `sub_ACFDE0(0x20)` result contributes its member `+0x28` to `record+0x18`. `sub_AD2650` (`0x00AD2650`) then processes four chunk buffers (sizes in record `+0x08/+0x0C/+0x10/+0x14`) and calls `sub_AD1AC0` (`0x00AD1AC0`) for each. It passes `record+0x18` as the third allocation argument.
+- At the start of `sub_AD1AC0`, that third argument is used in `(size + alignment - 1) & ~(alignment - 1)` before the allocator path is selected. This strongly indicates that record `+0x18` supplies an allocation alignment/granularity value. The exact Genesys field name and the supported value set are not established; the allocator has a separate path for values `<= 0x10`.
+
+### 22.2 Nested import materialization (2026-12-29)
+
+- `sub_AD2AC0` (`0x00AD2AC0`) iterates attached contexts and their resource records with state flag bit `2` set. Per-context import counts are read from `context+0x160[index]`.
+- For each resource record, the import table begins at `record+0x28 + record+0x3C` (chunk-data buffer plus the BNDL `import_offset` copied into record `+0x3C`). Each serialized import entry is 16 bytes; ResourceID low/high are at `+0x00/+0x04`, `raw_offset` at `+0x08`.
+- Each child is resolved by calling `sub_AD0FD0` with its full ResourceID low/high pair. If `raw_offset` has the high bit set, the routine patches an 8-byte handle slot in the parent chunk buffer; otherwise it writes the child record's chunk-data pointer (`childRecord+0x28`) into a 4-byte pointer slot.
+- This proves that root loading is followed by explicit child import materialization. The lookup is made through the resource manager and its attached contexts; the inspected call shape does not yet prove whether a child must resolve from the same package/variant as its parent or may resolve from another attached context. That is a key donorless isolation question.
