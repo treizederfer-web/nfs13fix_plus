@@ -609,7 +609,7 @@ Combined with the earlier PE mapping, `0x00F90D60` remains excluded as a proven 
 
 ## 23. 2026-12-29 — IDA complet : registry BNDL type_id → descripteur → vtable
 
-L'IDB actif est `D:\EA\\Need for Speed(TM) Most Wanted\\NFS13_dump.exe.i64` (PE32/i386, imagebase `0x00400000`, SHA-256 IDB `a66cf8ed4c8e9af3ffffb23cd6dbfbda3282a9915f0e614e727b0f6f7aa87f2d`). Le dump complet contient `.text`, `.rdata` et `.data` ; cette conclusion ne dépend d'aucun hook ou comportement runtime.
+L'IDB actif est `D:\EA\Need for Speed(TM) Most Wanted\NFS13_dump.exe.i64` (PE32/i386, imagebase `0x00400000`, SHA-256 IDB `a66cf8ed4c8e9af3ffffb23cd6dbfbda3282a9915f0e614e727b0f6f7aa87f2d`). Le dump complet contient `.text`, `.rdata` et `.data` ; cette conclusion ne dépend d'aucun hook ou comportement runtime.
 
 ### Provenance de la registry
 
