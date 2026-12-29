@@ -9,7 +9,7 @@
 
 The ADDON runtime is still donor-backed. The dependency is not a single field that can be removed from JSON: it spans native catalogue construction, metadata, full-ResourceID lookup retries, CarSwap candidate paint selection, and package graph retargeting/ownership.
 
-The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is copied into resource-record `+0x3C`; `import_offset` is copied into `+0x38`; stream is the separate BNDL row byte `+0x43`. The remaining contract is the exact descriptor structure returned for each BNDL type_id (and special key 0x20), stream-context ownership, parent/child request context across async work, and HI/LO selection.
+The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is used as the key to `sub_ACFDE0`; the returned type descriptor value is stored in resource-record `+0x38`, while BNDL `import_offset` is stored in record `+0x3C`. The special lookup key `0x20` supplies a descriptor member at `+0x28` that is copied to record `+0x18`. Stream is the separate BNDL row byte `+0x43`. The remaining contract is the descriptor layouts/consumers, stream-context ownership, parent/child async context and HI/LO selection.
 
 The static reverse has started at:
 - `sub_ADB7A0` — Queue2 worker consumer;
@@ -122,7 +122,7 @@ The Maker reader `src/nfs13_addon_maker/bndl.py` and native parser agree on an e
 | `+0x42` | Resource flags | u8 |
 | `+0x43` | Stream | u8 |
 
-Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type_id` and `stream` are separate fields; neither is ResourceID.high32.
+Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type_id` and `stream` are separate fields; neither is ResourceID.high32. The type_id is a lookup key into the parser's descriptor table.
 
 ### 6.2 Native functions and established fields
 
@@ -132,7 +132,7 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 | Queue2 manager lookup `sub_AD0FD0` | `0x00AD0FD0` | `0x006D0FD0` | Searches ResourceID-pair maps and returns a 0x48-byte resource record. |
 | Primary map lookup `sub_AD0F60` | `0x00AD0F60` | `0x006D0F60` | Calls `sub_AD4810` against the primary ResourceID map at `manager+0x198`. |
 | ResourceID-pair helper `sub_AD4810` | `0x00AD4810` | `0x006D4810` | Searches a sorted table for an exact match of both ResourceID DWORDs. |
-| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes ResourceID low/high to runtime record `+0x00/+0x04`; copies BNDL `import_offset` to record `+0x38` and BNDL `type_id` to `+0x3C`; inserts the ResourceID pair into the selected context map. |
+| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes ResourceID low/high to runtime record `+0x00/+0x04`; copies the descriptor value resolved from BNDL `type_id` to record `+0x38`, and the BNDL `import_offset` to record `+0x3C`; inserts the ResourceID pair into the selected context map. |
 | Import resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Resolves an import from ResourceID low/high and uses import-entry `raw_offset +0x08` to relocate the referring chunk. High bit selects an 8-byte handle slot; the ordinary branch writes the resolved pointer form. |
 | Bundle context selector `sub_ACFDD0` | `0x00ACFDD0` | `0x006CFDD0` | Selects a context entry by index from a table with 0x210-byte stride. |
 | Context-local key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Searches 8-byte key/value entries (count at `+0x04`, pointer at `+0x08`), returns the second DWORD for a matching first-DWORD key. Exact semantic names remain unresolved. |
@@ -153,10 +153,10 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 - `0x00ADECDE` inside `sub_ADEB10`: the caller loads the BNDL row DWORD at `row+0x3C` (the BNDL `type_id`) into the argument register and calls `sub_ACFDE0`. The helper searches its local 8-byte key/value table and returns the second DWORD for that `type_id`. The return is saved into the parser's local resource-description structure and participates in the subsequent record-preparation path. This is strong evidence that the first table is a **BNDL type_id → parser descriptor value** map.
 - `0x00ADEDC6` in the same parser: the caller passes constant `0x20` to the same helper. The returned pointer-like value is dereferenced at `+0x28` and copied into the subsequent resource preparation structure. The semantic label of this special `0x20` entry and its `+0x28` field are not established yet; do not call it a parser callback/function pointer without more proof.
 
-The descriptor lookup is therefore no longer an arbitrary unknown key/value map: at least one proven use indexes it with the BNDL `type_id`. The exact schema/descriptor type, the special `0x20` record, and how its result affects supported resource classes remain unresolved.
+The descriptor lookup is therefore no longer an arbitrary unknown key/value map: one proven use indexes it with the BNDL `type_id` and stores the returned DWORD in runtime record `+0x38`. The `0x20` lookup dereferences the returned descriptor at `+0x28` and stores that value in runtime record `+0x18`. The descriptor layout and the consumers of record `+0x18/+0x38` remain unresolved.
 
 `sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
-### 6.4 Remaining uncertainty
+### 6.5 Remaining uncertainty
 
 The static path has now established the full ResourceID lookup pair, BNDL import/type metadata retention, raw-offset import relocation, and stream-to-context selection. It has **not** yet established:
 - the full schema and semantic name of the `sub_ACFDE0` type_id→descriptor table, including the special `0x20` descriptor and its `+0x28` field;
