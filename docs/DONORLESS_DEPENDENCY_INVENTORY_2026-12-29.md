@@ -111,26 +111,39 @@ Local source dump:
 
 Initial disassembly facts:
 
+**PC BND2 resource-table row (verified against Maker's `bndl.py`):** entry stride `0x48`; ResourceID QWORD at `+0x00`; `import_offset` DWORD at `+0x38); BNDL `type_id` DWORD at `+0x3C); `import_count` u16 at `+0x40); flags byte at `+0x42); stream byte at `+0x43`. The two ResourceID DWORDs are the Queue2 map key. The BNDL `type_id` is separate metadata.
+
+
 | Function | IDA VA | PE RVA | Static finding |
 |---|---:|---:|---|
-| Queue2 consumer `sub_ADB7A0` | `0x00ADB7A0` | `0x006DB7A0` | Calls Queue2 lookup with the runtime ResourceID low/high DWORDs. |
+| Queue2 consumer `sub_ADB7A0` | `0x00ADB7A0` | `0x006DB7A0` | Consumes the 64-bit ResourceID as two DWORDs and calls Queue2 lookup with the low/high pair. |
 | Queue2 manager lookup `sub_AD0FD0` | `0x00AD0FD0` | `0x006D0FD0` | Resolves a full ResourceID pair, then iterates additional per-manager maps; on success validates index/active flags/refcount and returns a record from `self+0x140 + index*0x48`. |
-| Primary map lookup `sub_AD0F60` | `0x00AD0F60` | `0x006D0F60` | Calls `sub_AD4810` against a map at `self+0x198`. |
+| Primary map lookup `sub_AD0F60` | `0x00AD0F60` | `0x006D0F60` | Calls `sub_AD4810` against the primary ResourceID map at `self+0x198`. |
 | ResourceID-pair table helper `sub_AD4810` | `0x00AD4810` | `0x006D4810` | Searches a table of ResourceID low/high DWORD pairs and returns a matched entry or null. |
-| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes a 0x48-byte record in the manager table. ResourceID low/high lead the record; context fields are copied; input `+0x2C/+0x30` are copied to record `+0x38/+0x3C` (the separate descriptor/type-tail fields); then the ResourceID pair is indexed through the manager map. |
-| Record resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Uses the same ResourceID-pair table and can obtain/create a record through the Queue2/record-add path. |
-| Descriptor key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Linear scan over entries with 8-byte stride: compares input key against first DWORD and returns second DWORD. |
-| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Uses descriptor/list helper calls while reconciling resource entries; exact mapping from its descriptor values to full ResourceID still open. |
+| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes a 0x48-byte record. ResourceID low/high are at `+0x00/+0x04`; the parser-sourced BNDL `import_offset` and `type_id` are stored at record `+0x38/+0x3C`; the full ResourceID pair is inserted into the current context map. |
+| Record resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Resolves an import from its ResourceID low/high pair. It also consumes the BNDL import `raw_offset` at import entry `+0x08` and relocates the target chunk slot (8-byte handle when the top bit is set; 4-byte pointer branch otherwise). |
+| Descriptor key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Linear scan over a context-local array of 8-byte key/value entries: compares the requested DWORD against the first word and returns the associated second DWORD. Exact semantic name of this descriptor mapping remains open. |
+| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL resource-table entries. Reads `stream` from entry `+0x43`; uses a stream-indexed context path when it differs from the active stream. Reads `import_offset` `+0x38`, `type_id` `+0x3C`, `import_count` `+0x40` and flags `+0x42` while building runtime records. |
 
 **What this proves:** Queue2's native map operates on the full ResourceID split into low/high 32-bit halves and returns an internal 72-byte runtime record. The hook typedef's second parameter name `resourceType` is misleading: the pair represents ResourceID.low32/high32. BNDL `type_id` is separate metadata in the resource record (record `+0x3C` in the audited insertion path), not ResourceID.high32.
 
-**What it does not prove:** which record field or descriptor resolves to the 64-bit BNDL ResourceID, how stream and HI/LO are chosen for each request, how nested imports get their parent package context, or which missing edges are global/shared.
+**What it does not prove:** the exact semantic name/value mapping of the context-local descriptor key/value table, how HI/LO selection is attached to stream contexts, how nested package ownership survives asynchronous child requests, or which unresolved graph imports are global/shared.
+
+### 6.1 Current resource-context findings (2026-12-29)
+
+- `sub_AD0FD0` first searches the manager's primary ResourceID-pair map at `manager+0x198`, then iterates attached bundle contexts. The context count is at `manager+0x16C`; context pointers are read from `manager+0x170 + index*4`. Each context has its own ResourceID map at `context+0x198` and 0x48-byte resource records at `context+0x140 + recordIndex*0x48`.
+- `sub_ACFDD0` returns a context entry using a 32-bit index into a 0x210-byte-stride table.
+- `sub_ADEB10` walks BNDL resource rows at a 0x48 stride. It reads row stream at `+0x43); when it differs from the current stream selection, it resolves the corresponding context via the stream-indexed context table before continuing resource registration.
+- `sub_AD27F0` copies BNDL row `import_offset +0x38` and `type_id +0x3C` into the runtime record at the same offsets. Queue2's ResourceID map key remains only the full ResourceID low/high pair.
+- `sub_AD29C0` consumes an import entry's ResourceID low/high pair and `raw_offset +0x08). The raw-offset top bit selects the 8-byte handle-slot relocation branch; the non-handle branch writes the ordinary resolved pointer form.
+- `sub_ACFDE0` searches a context-local 8-byte key/value table (count at `+0x04`, array pointer at `+0x08)); it returns the second DWORD for a matching first-DWORD key. The native semantic names for this map's keys/values are not yet proven.
+- The stream field and the HI/LO bundle variant remain separate. This pass establishes stream-to-context routing, but does not yet prove the exact outer selection rule that associates the contexts with HI versus LO or how package identity is retained across asynchronous nested requests.
 
 ## 7. Priority and next static action
 
 **Next blocker:** complete the runtime-key → record/descriptor → BNDL-resource crosswalk.
 
-**One next action:** continue the static trace from `sub_AD27F0` / `sub_AD29C0` through record fields `+0x38/+0x3C`, `sub_ACFDE0` and `sub_ADEB10`, to identify the descriptor payload, BNDL type_id, stream and HI/LO source selected for the already-known full ResourceID pair. Then compare a root and one child request for Vehicle_Sound, HandlingBehaviour and RaceCarPhysicalDefinition.
+**One next action:** continue the static trace through `sub_ADEB10`/`sub_ACFDE0` to name the descriptor mapping and follow the `stream` byte into its 0x210-stride bundle context (`sub_ACFDD0`). Then trace the import `raw_offset` relocation and how a parent record selects the correct package/context for nested asynchronous requests. Do not change runtime routing or add hooks meanwhile.
 
 Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
 
