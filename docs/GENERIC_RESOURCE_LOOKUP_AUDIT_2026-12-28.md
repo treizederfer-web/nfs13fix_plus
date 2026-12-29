@@ -729,3 +729,17 @@ Le tableau Genesys `Vehicle_Sound` `0x5B91DF69` (`+0x20`, count `+0x24`) fournit
 `sub_6077C0` transforme chaque ID du tableau TrafficData en `%d_COMPETITORSOUND`, le hash via `sub_ACEEA0`, et forme les demandes audio competitor. La relation exacte avec les clés ADDON `_competitorsound` de NFS13Fix n'est pas démontrée. Le champ payload `Vehicle_Sound+0x18=0x22FFC` n'a pas de correspondance IDA probante ; `+0x14=0x6A40C` concorde avec le low32 du ResourceID propriétaire.
 
 Enfin, le global cross-BNDL catalog scan de 2 067 BNDL a résolu les 2 237 arêtes filtrées sur les références nested et les ressources source `0x207`, mais il n'incluait pas le filtre exact des 235 imports unresolved du rapport ResourceGraph v3 GT-R. Leur classification package-owned/game-shared demeure en attente d'un scan exact via `--resource-graph-report` sur le root complet. Cela ne constitue pas un échec du resolver ni une preuve d'absence.
+
+---
+
+## Normalisation des symboles IDA — 29 décembre 2026
+
+Les noms IDA correspondants à ce reverse sont centralisés dans le [registre Chameleon IDA](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md). En particulier :
+
+- `sub_AD2AC0` (`0x00AD2AC0`) s'appelle maintenant `BNDL_MaterializeChildImports_AD2AC0`.
+- `sub_AD0FD0` (`0x00AD0FD0`) s'appelle `BNDL_ResolveResourceID_Thunk_AD0FD0` ; c'est un thunk 5-byte vers `0x61A43F30`, pas le corps local de la fonction.
+- `sub_AD11D0` → `BNDL_BuildTypeHandlerRegistry_AD11D0`; `sub_ACFDE0` → `BNDL_FindTypeHandlerByID_ACFDE0`; `sub_ADEB10` → `BNDL_ParseBundleResourceTable_ADEB10`.
+- `sub_AD27F0` → `BNDL_ConstructResourceRecord_AD27F0`; `sub_AD1AC0` → `BNDL_AllocateAlignedChunk_AD1AC0`; `sub_AD2650` → `BNDL_AllocateRecordChunks_AD2650`.
+- La vtable VehicleSound `off_FA1C50` est `Handler_VehicleSound_vtbl_FA1C50`; la routine inverse réelle `sub_42E0B0` est `Handler_VehicleSound_RelocatePointersInverse_42E0B0`. La slot +0 `0x42E040` n'est pas définie comme fonction dans l'IDB et est commentée.
+
+Les noms des factories, handlers Model/ConvexHull/audio, slots communs, vtables et globals figurent dans le registre. Les anciennes adresses internes et cibles externes non définies ne sont pas renommées.
