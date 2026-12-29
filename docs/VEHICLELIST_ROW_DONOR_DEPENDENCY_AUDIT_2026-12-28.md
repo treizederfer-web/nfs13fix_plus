@@ -1,8 +1,10 @@
 # VehicleList / ManufacturerList donor-inheritance audit — MW2012 PC
 
-**Date:** 2026-12-28  
+**Date:** 2026-12-28 (consolidated with static corrections through 2026-12-29)  
 **Scope:** NFS13Fix Plus current `main` runtime source, PC MW2012 VehicleList integration.  
 **Status:** static source audit. This document maps fields that the patch writes/reads; it does not claim that every unknown field's native semantics are established.
+
+> **Current-state guide:** read [START HERE — donorless](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [the donorless dependency inventory](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. Sections 1–6 below are the current VehicleList/ManufacturerList code audit. Sections 7–10.11 preserve chronological CarSwap investigation, including hypotheses later superseded. The current CarSwap/paint identity and schema findings are in §§10.13–10.15. Do not copy older descriptions of HSM `+0x70` as a generic spawn parameter: it is the package's 32-bit VehiclePaint selection key (`VehiclePaint+0x74`) but the current runtime still sources it from the donor row. The Queue2 second DWORD is ResourceID.high32, not BNDL `type_id`.
 
 ## 1. VehicleList row size and current construction
 
