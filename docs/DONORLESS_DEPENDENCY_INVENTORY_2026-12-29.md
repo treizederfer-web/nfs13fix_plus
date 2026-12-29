@@ -210,3 +210,16 @@ Only after that crosswalk is proved should implementation begin for a package-ow
 - A VehicleList row has size `0x70` and ends at `+0x6F`; it has no VehicleList `+0x70` field.
 - ResourceID (64-bit), GameChangerID/selection keys (32-bit), runtime ResourceID low/high pair, BNDL `type_id`, stream, import `raw_offset`, VehicleList/HSM offsets and VehiclePaint GameChangerID are separate domains.
 - GT-R's +23/+4..+8 identity profile is not a universal contract.
+
+
+## 7. Static correction — registry pointer provenance unresolved (2026-12-29)
+
+The complete archived `NFS13_dump.exe` was read as Base64 from the exact `main` blob `730eb908cb730cde52ae6d102c2240b1e38d66b9` (14,529,536 bytes). Its PE header reports PE32/i386 and preferred image base `0x00400000`.
+
+Direct byte inspection confirms that the instruction sequence at VA `0x00410820` includes `C7 46 4C 60 0D F9 00`, i.e. `mov dword ptr [esi+0x4C], 0x00F90D60`. However, under the PE section mapping, VA `0x00F90D60` is in `.rdata` (RVA `0x00B90D60`, file offset `0x00B90160`) and begins the UTF-16 string `spike strip deploy`; it is not visibly a key/value table header.
+
+The bytes at `sub_ADEB10` do show a load from `[esi+0x4C]` before the BNDL `type_id` descriptor lookup. This is not sufficient to prove that the `esi` parser instance is the same object initialized by `sub_410820`: matching a field offset is not object-provenance evidence. The earlier conclusion that `0x00F90D60` is definitively the BNDL handler registry is therefore **withdrawn pending constructor/caller crosswalk and IDA segment-map verification**.
+
+**Current result:** no reliable `type_id → handler` rows or handler vtables have yet been enumerated. Do not assign handlers for GenesysObject `0x015`, Model `0x051`, ConvexHull `0x303` or VehicleSound `0x207` from this address until the actual parser object's +0x4C provenance and pointer target are proven. No runtime code, hooks or in-game tests were involved.
+
+Next static action: trace every caller of `sub_ADEB10`, identify the concrete object passed in `esi`, locate its constructor/initializer and the origin of its +0x4C value; then map that exact target using the same PE segment layout before enumerating its 8-byte key/value entries.
