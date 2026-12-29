@@ -551,3 +551,16 @@ Queue2's map key is the full ResourceID split into low/high DWORDs. In `HookedVe
 - Global data at `0x00F90D60`, including actual type_id entries and handler vtable pointers, is outside the captured `.text`-only dump. The full unpacked executable dump `NFS13_dump.exe` is archived in `treizederfer-web/dumps-and-other-files`, blob SHA `730eb908cb730cde52ae6d102c2240b1e38d66b9`, 14,529,536 bytes.
 
 **Next static action:** open the archived full `NFS13_dump.exe` in IDA and inspect global registry `0x00F90D60`. Enumerate BNDL `type_id`→handler entries and resolve handler vtable slot `+0x1C` for GenesysObject (`0x015`), Model (`0x051`), ConvexHull (`0x303`) and VehicleSound (`0x207`). Do not add runtime hooks, change resolver code or run an in-game test until this static table has been inspected.
+
+
+## 22.6. Static correction — do not equate the sub_410820 field with the BNDL registry yet (2026-12-29)
+
+The full archived `NFS13_dump.exe` was parsed from the exact `main` blob `730eb908cb730cde52ae6d102c2240b1e38d66b9` (14,529,536 bytes). PE32/i386 preferred image base: `0x00400000`.
+
+- At VA `0x00410820`, the bytes `C7 46 4C 60 0D F9 00` prove a write of `0x00F90D60` to `[esi+0x4C]`.
+- Under the PE section map, VA `0x00F90D60` maps to `.rdata`, RVA `0x00B90D60`, file offset `0x00B90160`; the bytes there begin UTF-16 `spike strip deploy`, not an apparent descriptor-table header.
+- `sub_ADEB10` does load `[esi+0x4C]` before the `type_id` descriptor lookup. The identity of this `esi` object has not been proven to be the object initialized by `sub_410820`; a same-offset match is insufficient.
+
+Accordingly, the prior assertion that `sub_410820` establishes global registry `0x00F90D60` is not accepted as a proven cross-function dataflow. It is now an unresolved object-provenance/address contradiction. The actual `type_id → handler` table and the vtables for GenesysObject `0x015`, Model `0x051`, ConvexHull `0x303` and VehicleSound `0x207` remain **not enumerated**. IDA MCP was unavailable during this pass (HTTP 429), so the PE byte/section result has not yet been cross-checked against the loaded IDB segment map.
+
+Next static task: trace all callers of `sub_ADEB10`, identify its `esi` object constructor and exact +0x4C producer, validate that pointer target against this PE's sections, and only then enumerate the key/value entries and handler vtable slots. No hook, runtime modification or game test was performed.
