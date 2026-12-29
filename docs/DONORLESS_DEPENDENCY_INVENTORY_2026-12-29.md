@@ -55,8 +55,8 @@ These must not be mixed with the hard dependencies above:
 The separate field audit remains authoritative for exact offsets: `VEHICLELIST_ROW_DONOR_DEPENDENCY_AUDIT_2026-12-28.md`.
 
 - VehicleList row size: `0x70` bytes. Known overwritten fields include VehicleId `+0x00`, livery/default `+0x04`, name/description strings `+0x08/+0x0C`, short name `+0x10`, ManufacturerId `+0x14`, and optional named stats from `+0x38) onward.
-- Still inherited unless replaced by an explicit stat mask: category/unknown area `+0x18), opaque `+0x1C..+0x37), adjacent field `+0x3C`, eligibility/flags `+0x64), and `+0x6E`. Omitted optional stat fields are inherited too.
-- ManufacturerList record size: `0x14`. Fields `+0x00) and `+0x04) are interpreted as ManufacturerId and name StringId; `+0x08) is donor-derived region; `+0x0C/+0x10) are currently zero but not semantically decoded.
+- Still inherited unless replaced by an explicit stat mask: category/unknown area `+0x18`, opaque `+0x1C..+0x37`, adjacent field `+0x3C`, eligibility/flags `+0x64`, and `+0x6E`. Omitted optional stat fields are inherited too.
+- ManufacturerList record size: `0x14`. Fields `+0x00` and `+0x04` are interpreted as ManufacturerId and name StringId; `+0x08) is donor-derived region; `+0x0C/+0x10) are currently zero but not semantically decoded.
 
 Do not zero-initialize the row or use one native row as a universal template.
 
@@ -70,7 +70,7 @@ This table distinguishes **explicit donor aliases in NFS13Fix code** from **mand
 | Engine audio / competitor audio | Genesys `Vehicle_Sound` object; type registry labels `VehicleSound` 0x207, `GinsuEngineSound` 0x80, `Wave` 0x81, `WaveContainerTable` 0x82. | Yes: Queue2 sound-key fallback recalculates both audio keys from donor ID. | Producer/caller paths, ResourceID.low/high pair, BNDL type_id, record/descriptor mapping, wave/container imports, shared-vs-owned classification. |
 | Wheels / tyres / rims | `SuspensionWheel` ×4, `WheelDamage` ×4, `WheelSizes` ×2, two `WheelSuspensionConstraint`, two `WheelSuspensionSpringConstraint`, `TyreVfxBehaviour`; HandlingBehaviour contains Tyres. | No separate wheel-specific donor fallback name was found in the audited runtime source. Generic root/child Queue2 misses may still reach donor aliases. | Trace model/rim visual resources through GraphicsSpec/Model; distinguish tyre physics, wheel constraints, damage, VFX and rendered rim geometry. |
 | Physics / handling | `RaceCarPhysicalDefinition` and `HandlingBehaviour`, whose object graph links aero, engine, braking, steering, suspension, tyres and related behaviours. | Yes at the root on miss via generic VehicleId→donor Queue2 fallback; Handling key identity still uses +23 heuristic. | Prove root and child key producers, actual object/array links and type/stream mapping across a second structurally different car. |
-| Camera | `VehicleCameraContainer` and `CameraGameplayShakeEffect`. | No dedicated camera donor alias found in the current runtime source inventory. | Trace camera key producers, container dependencies, runtime resourceType and package ownership. |
+| Camera | `VehicleCameraContainer` and `CameraGameplayShakeEffect`. | No dedicated camera donor alias found in the current runtime source inventory. | Trace camera key producers, container dependencies, runtime ResourceID pair, BNDL type_id and package ownership. |
 | Collision | `RaceCarPhysicalDefinition` imports physical child data; graph includes ConvexHull type 0x303. | No explicit ConvexHull donor alias identified. Generic parent/child key resolution may still be donor-backed. | Resolve the physical import closure, ConvexHull ownership and HI/LO variants; map each child key to its typed BNDL target. |
 | Model / materials / textures / LOD | HI/LO VehicleGraphicsSpec roots; graph type registry includes Model 0x051, Material 0x002, Texture 0x001, Renderable 0x005 and related rendering resources. | No separate per-LOD donor alias found. Generic root-key miss fallback and incomplete package graphs remain risks. | Follow GraphicsSpec through all models/LODs, material/texture/renderable/shader dependencies and identify shared game resources. |
 
@@ -109,52 +109,59 @@ Local source dump:
 - SHA-256 `7736093c9cbc517139f78deef4edb35a08dbc9b408f1a7a6c4e33ac161ffdde4`
 - IDA image base `0x00400000`; raw segment begins at `0x00401000`.
 
-Initial disassembly facts:
+### 6.1 PC BND2 resource-table row
 
-**PC BND2 resource-table row (verified against Maker's `bndl.py`):** entry stride `0x48`; ResourceID QWORD at `+0x00`; `import_offset` DWORD at `+0x38); BNDL `type_id` DWORD at `+0x3C); `import_count` u16 at `+0x40); flags byte at `+0x42); stream byte at `+0x43`. The two ResourceID DWORDs are the Queue2 map key. The BNDL `type_id` is separate metadata.
+The Maker reader `src/nfs13_addon_maker/bndl.py` and native parser agree on an entry stride of `0x48`:
 
+| Entry offset | Field | Type |
+|---:|---|---|
+| `+0x00` | Full ResourceID | u64 |
+| `+0x38` | `import_offset` | u32 |
+| `+0x3C` | BNDL `type_id` | u32 |
+| `+0x40` | `import_count` | u16 |
+| `+0x42` | Resource flags | u8 |
+| `+0x43` | Stream | u8 |
+
+Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type_id` and `stream` are separate fields; neither is ResourceID.high32.
+
+### 6.2 Native functions and established fields
 
 | Function | IDA VA | PE RVA | Static finding |
 |---|---:|---:|---|
-| Queue2 consumer `sub_ADB7A0` | `0x00ADB7A0` | `0x006DB7A0` | Consumes the 64-bit ResourceID as two DWORDs and calls Queue2 lookup with the low/high pair. |
-| Queue2 manager lookup `sub_AD0FD0` | `0x00AD0FD0` | `0x006D0FD0` | Resolves a full ResourceID pair, then iterates additional per-manager maps; on success validates index/active flags/refcount and returns a record from `self+0x140 + index*0x48`. |
-| Primary map lookup `sub_AD0F60` | `0x00AD0F60` | `0x006D0F60` | Calls `sub_AD4810` against the primary ResourceID map at `self+0x198`. |
-| ResourceID-pair table helper `sub_AD4810` | `0x00AD4810` | `0x006D4810` | Searches a table of ResourceID low/high DWORD pairs and returns a matched entry or null. |
-| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes a 0x48-byte record. ResourceID low/high are at `+0x00/+0x04`; the parser-sourced BNDL `import_offset` and `type_id` are stored at record `+0x38/+0x3C`; the full ResourceID pair is inserted into the current context map. |
-| Record resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Resolves an import from its ResourceID low/high pair. It also consumes the BNDL import `raw_offset` at import entry `+0x08` and relocates the target chunk slot (8-byte handle when the top bit is set; 4-byte pointer branch otherwise). |
-| Descriptor key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Linear scan over a context-local array of 8-byte key/value entries: compares the requested DWORD against the first word and returns the associated second DWORD. Exact semantic name of this descriptor mapping remains open. |
-| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL resource-table entries. Reads `stream` from entry `+0x43`; uses a stream-indexed context path when it differs from the active stream. Reads `import_offset` `+0x38`, `type_id` `+0x3C`, `import_count` `+0x40` and flags `+0x42` while building runtime records. |
+| Queue2 worker `sub_ADB7A0` | `0x00ADB7A0` | `0x006DB7A0` | Consumes resource work items and passes the ResourceID low/high pair to Queue2 lookup. |
+| Queue2 manager lookup `sub_AD0FD0` | `0x00AD0FD0` | `0x006D0FD0` | Searches ResourceID-pair maps and returns a 0x48-byte resource record. |
+| Primary map lookup `sub_AD0F60` | `0x00AD0F60` | `0x006D0F60` | Calls `sub_AD4810` against the primary ResourceID map at `manager+0x198`. |
+| ResourceID-pair helper `sub_AD4810` | `0x00AD4810` | `0x006D4810` | Searches a sorted table for an exact match of both ResourceID DWORDs. |
+| Record insertion `sub_AD27F0` | `0x00AD27F0` | `0x006D27F0` | Writes ResourceID low/high to runtime record `+0x00/+0x04`; copies BNDL `import_offset` to record `+0x38` and BNDL `type_id` to `+0x3C`; inserts the ResourceID pair into the selected context map. |
+| Import resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Resolves an import from ResourceID low/high and uses import-entry `raw_offset +0x08` to relocate the referring chunk. High bit selects an 8-byte handle slot; the ordinary branch writes the resolved pointer form. |
+| Bundle context selector `sub_ACFDD0` | `0x00ACFDD0` | `0x006CFDD0` | Selects a context entry by index from a table with 0x210-byte stride. |
+| Context-local key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Searches 8-byte key/value entries (count at `+0x04`, pointer at `+0x08`), returns the second DWORD for a matching first-DWORD key. Exact semantic names remain unresolved. |
+| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL rows, reads the stream byte at `+0x43), and selects a stream-specific context when it differs from the active stream. |
 
-**What this proves:** Queue2's native map operates on the full ResourceID split into low/high 32-bit halves and returns an internal 72-byte runtime record. The hook typedef's second parameter name `resourceType` is misleading: the pair represents ResourceID.low32/high32. BNDL `type_id` is separate metadata stored in record `+0x3C`, while BNDL `import_offset` is at record `+0x38`.
+### 6.3 Resource-manager context layout
 
-**What it does not prove:** the exact semantic name/value mapping of the context-local descriptor key/value table, how HI/LO selection is attached to stream contexts, how nested package ownership survives asynchronous child requests, or which unresolved graph imports are global/shared.
+- `sub_AD0FD0` first searches the primary ResourceID-pair map at `manager+0x198`, then iterates attached bundle contexts.
+- Attached-context count is at `manager+0x16C`; the context-pointer array begins at `manager+0x170` with 4-byte pointer entries.
+- Each context has its own ResourceID-pair map at `context+0x198` and its own 0x48-byte resource records at `context+0x140 + recordIndex*0x48`.
+- `sub_ACFDD0` selects a context using an index into a 0x210-byte-stride table.
+- `sub_ADEB10` reads each BNDL row's stream at `+0x43`. If it differs from the active stream selection, it follows a stream-indexed context path using `sub_ACFDD0`.
+- The current Queue2 C++ hook calls its second DWORD parameter `resourceType`. Static code shows that it is ResourceID.high32. The sound fallback predicate `resourceType==0` is therefore `ResourceID.high32==0`. The observed Physical root uses low32=VehicleId / high32=`0x01000002`.
 
-### 6.1 Current resource-context findings (2026-12-29)
+### 6.4 Remaining uncertainty
 
-- `sub_AD0FD0` first searches the manager's primary ResourceID-pair map at `manager+0x198`, then iterates attached bundle contexts. The context count is at `manager+0x16C`; context pointers are read from `manager+0x170 + index*4`. Each context has its own ResourceID map at `context+0x198` and 0x48-byte resource records at `context+0x140 + recordIndex*0x48`.
-- `sub_ACFDD0` returns a context entry using a 32-bit index into a 0x210-byte-stride table.
-- `sub_ADEB10` walks BNDL resource rows at a 0x48 stride. It reads row stream at `+0x43); when it differs from the current stream selection, it resolves the corresponding context via the stream-indexed context table before continuing resource registration.
-- `sub_AD27F0` copies BNDL row `import_offset +0x38` and `type_id +0x3C` into the runtime record at the same offsets. Queue2's ResourceID map key remains only the full ResourceID low/high pair.
-- `sub_AD29C0` consumes an import entry's ResourceID low/high pair and `raw_offset +0x08). The raw-offset top bit selects the 8-byte handle-slot relocation branch; the non-handle branch writes the ordinary resolved pointer form.
-- `sub_ACFDE0` searches a context-local 8-byte key/value table (count at `+0x04`, array pointer at `+0x08)); it returns the second DWORD for a matching first-DWORD key. The native semantic names for this map's keys/values are not yet proven.
-- The stream field and the HI/LO bundle variant remain separate. This pass establishes stream-to-context routing, but does not yet prove the exact outer selection rule that associates the contexts with HI versus LO or how package identity is retained across asynchronous nested requests.
+The static path has now established the full ResourceID lookup pair, BNDL import/type metadata retention, raw-offset import relocation, and stream-to-context selection. It has **not** yet established:
+- the semantic names and intended producer of keys/values in the `sub_ACFDE0` context-local table;
+- how the selected stream context is associated with HI versus LO at the outer bundle-load boundary;
+- how package identity and parent resource context persist through asynchronous nested Queue2 requests;
+- how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
 
-### 6.1 Current resource-context findings (2026-12-29)
-
-- BNDL resource-table row size is `0x48). Fields confirmed by the Maker reader `bndl.py`: ResourceID QWORD at `+0x00`, `import_offset` DWORD at `+0x38`, BNDL `type_id` DWORD at `+0x3C`, `import_count` u16 at `+0x40), flags byte at `+0x42), stream byte at `+0x43`.
-- `sub_AD0FD0` first searches the primary ResourceID-pair map at `manager+0x198), then attached bundle contexts. Count is at `manager+0x16C); context pointers are at `manager+0x170 + index*4). Each context has a ResourceID map at `context+0x198) and 0x48-byte records at `context+0x140 + index*0x48`.
-- `sub_ACFDD0` selects a context from a 0x210-byte-stride table using an index.
-- `sub_ADEB10` walks 0x48-byte BNDL rows and reads stream from `row+0x43). If it differs from the active stream, it resolves a stream-indexed context via the table selected by `sub_ACFDD0`.
-- `sub_AD27F0` copies BNDL `import_offset` and `type_id` (source row `+0x38/+0x3C`) into runtime record `+0x38/+0x3C`. The ResourceID map remains keyed only by low/high DWORDs.
-- `sub_AD29C0` resolves imports from their ResourceID low/high DWORDs and consumes the import `raw_offset` at entry `+0x08). The raw-offset top bit selects an 8-byte handle relocation; the ordinary path writes a 4-byte resolved pointer form.
-- `sub_ACFDE0` searches a context-local array of 8-byte key/value entries (count `+0x04), compares the query with the first DWORD, and returns the second DWORD. The semantic names of these keys/values are not yet established.
-- The stream field and HI/LO variant are not interchangeable. This pass proves stream-to-context selection but does not yet prove the rule associating those contexts with HI versus LO or how an ADDON/package identity survives asynchronous child requests.
+The full ResourceID-to-record path is no longer the blocker. The remaining blocker is **descriptor semantics + parent/child context lifetime + HI/LO association**.
 
 ## 7. Priority and next static action
 
-**Next blocker:** complete the runtime-key → record/descriptor → BNDL-resource crosswalk.
+**Next blocker:** complete the context-local descriptor mapping and prove how stream/HI-LO plus parent package context govern nested imports.
 
-**One next action:** continue the static trace through `sub_ADEB10`/`sub_ACFDE0` to name the descriptor mapping and follow the `stream` byte into its 0x210-stride bundle context (`sub_ACFDD0`). Then trace the import `raw_offset` relocation and how a parent record selects the correct package/context for nested asynchronous requests. Do not change runtime routing or add hooks meanwhile.
+**One next action:** statically trace the producer and consumers of `sub_ACFDE0`'s context-local key/value entries, then follow one import through `sub_ADEB10` → stream context → `sub_AD29C0` and its nested Queue2 child. Establish where the parent package/HI-LO selection survives. Do not change runtime routing or add hooks meanwhile.
 
 Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
 
@@ -162,5 +169,5 @@ Only after that crosswalk is proved should implementation begin for a package-ow
 
 - The HSM CarSwap candidate row `+0x70` is a VehiclePaint selection key validated against `VehiclePaint+0x74`; it is not a generic spawnParameter and not a 64-bit BNDL ResourceID.
 - A VehicleList row has size `0x70) and ends at `+0x6F`; it has no VehicleList `+0x70) field.
-- ResourceID (64-bit), GameChangerID/selection keys (32-bit), runtime Queue2 key/type and VehicleList/HSM offsets are separate domains.
+- ResourceID (64-bit), GameChangerID/selection keys (32-bit), runtime ResourceID low/high pair, BNDL `type_id`, stream, import `raw_offset`, VehicleList/HSM offsets and VehiclePaint GameChangerID are separate domains.
 - GT-R's +23/+4..+8 identity profile is not a universal contract.
