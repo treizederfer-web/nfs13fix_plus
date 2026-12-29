@@ -68,15 +68,16 @@ The first three fields are the current code's interpretation. The semantic meani
 - `HookedSoloManufacturerConfigLookup` can optionally retry donor config index 0 when the ADDON's config lookup misses. Its enable flag is disabled by default in the audited source.
 - The VehicleList manager preflight rejects the entire ADDON registration if any required native playable donor row is absent.
 
-## 5. Do not confuse VehicleList +0x70 with CarSwap candidate +0x70
+## 5. Do not confuse VehicleList +0x70 with CarSwap HSM +0x70
 
-The VehicleList row ends at `+0x6F`; it has **no** `+0x70` field.
+The VehicleList row ends at +0x6F; it has no +0x70 field.
 
-CarSwap HSM candidate rows are a different structure with a 160-byte stride. In that structure:
-- `+0x64` is read as VehicleId when searching native candidates;
-- `+0x70` is passed as `spawnParameter` to the native candidate builder `sub_73B440` when constructing the ADDON candidate.
+CarSwap HSM candidate rows are a separate 160-byte structure. In that structure:
+- +0x64 is the candidate VehicleId.
+- +0x70 is copied by sub_73B440 from its second input argument. The older source comments called that argument spawnParameter, but the newer native paint reverse demonstrates that this DWORD is a 32-bit VehiclePaint selection/livery key: it is compared against VehiclePaint+0x74 by sub_584EA0.
+- The player entity's +0x164 stores that same kind of 32-bit livery selection key for the player's active vehicle; it is not automatically the correct key for a different ADDON's palette.
 
-This is a distinct, still-unresolved donor dependency. Do not conflate it with VehicleList metadata, and do not replace it with zero or a guessed constant. Trace the field's native producer and all consumers first.
+Keep this distinct from VehicleList metadata and from the full 64-bit BNDL ResourceID. The latest native validation/default logic is in section 10.14.
 
 ## 6. Required next reverse-engineering work
 
@@ -84,51 +85,29 @@ This is a distinct, still-unresolved donor dependency. Do not conflate it with V
 2. Trace the native registration/use of the `+0x64` eligibility flags and determine what an ADDON row needs to be selectable without borrowing flags.
 3. Map every caller and property index passed to `sub_32D740`; replace donor forwarding with package-owned metadata or proven defaults.
 4. Confirm the full five-DWORD ManufacturerList record layout and the meaning/default policy for `+0x0C` / `+0x10`; replace donor-derived `+0x08` region with package data.
-5. Separately trace CarSwap HSM `+0x70` (the `spawnParameter`) from native producer through `sub_73B440` consumers.
+5. The HSM +0x70 livery key's semantics are now established by section 10.14: it matches the VehiclePaint+0x74 selection field. The remaining work is to provide a package-owned VehiclePaint/VehicleColourPalette and wire its +0x74 value into the ADDON candidate instead of selecting a donor row.
 6. Only after these fields have a complete package contract should the runtime stop copying the donor row.
 
 **Safety rule:** no donorless VehicleList constructor should be committed by filling unknown bytes with zero, copying one universal native template, or assuming that optional stats omitted from JSON are harmless. Every field must be populated from package data or an evidenced native default.
 
 
-## 7. CarSwap HSM +0x70 — new log evidence: not a vehicle-unique donor value
+## 7. CarSwap HSM +0x70 — passive capture reinterpreted as a per-paint livery key (updated 2026-12-29)
 
-The user's passive runtime log `dumps-and-other-files/NFS13Fix.log` (blob SHA `f975577f62e4abfb668a8c233d43706d923935e9`, 285 lines) contains three native HSM rows for the **same** donor VehicleId `435169`:
+The 2026-12-28 passive runtime capture contains three native HSM rows for the same GT-R VehicleId 435169:
 
 | HSM candidate index | VehicleId at +0x64 | DWORD at +0x70 |
 |---:|---:|---:|
-| 22 | 435169 | `0x00124627` |
-| 54 | 435169 | `0x00124660` |
-| 92 | 435169 | `0x0012465F` |
+| 22 | 435169 | 0x00124627 |
+| 54 | 435169 | 0x00124660 |
+| 92 | 435169 | 0x0012465F |
 
-The rows are logged at lines 194, 204 and 205 of that capture. The current `AppendAddonCarSwapCandidate` loop scans native candidate rows in order and breaks on the first row whose `+0x64` VehicleId equals `definition.donorVehicleId`; it therefore selects index 22 and forwards `0x00124627` as `spawnParameter`.
+These three DWORDs are not a single vehicle-wide constant. The 2026-12-29 static comparison resolves the ambiguity: each value matches a VehiclePaint+0x74 selection key in the extracted GT-R 435169 palette, and sub_584EA0 validates current livery values by comparing them against VehiclePaint+0x74 entries. The rows therefore represent distinct paint/livery selections associated with different native candidate entities/contexts; they are not arbitrary Jack Spot IDs.
 
-The same log proves the exact current call/result:
-- line 206: ADDON `2000000100` receives `initialVehicleId=0`, `spawnParameter=0x00124627`, `selectionKey=2000000100`, `noSpotKey=0`, `reservedKey=0`;
-- line 207: `sub_73B440` returns 0 and the output row is readable with spawnParameter still `0x00124627`, transform mode `0xFFFFFFFF`, state 0;
-- line 208: ADDON candidate is added at index 184 (`184 -> 185`);
-- line 216: the ADDON candidate is armed with player transform.
+The historical runtime log showed that AppendAddonCarSwapCandidate selected the first donor row matching donorVehicleId and copied its +0x70 value (0x00124627) into the synthetic ADDON row. That explains why the source was donor-catalogue dependent: it borrowed one of the donor's paint selection IDs. It does not show that this particular paint is a universal default.
 
-### Interpretation
+Current source direction: use the ADDON package's own default VehiclePaint+0x74 selection key for HSM row+0x70. Do not use the player's entity+0x164 unless it is independently validated as a member of the ADDON's own palette; it ordinarily belongs to the player's active vehicle/component.
 
-This is direct evidence that the current `+0x70` HSM value is **not a unique property of VehicleId 435169**. Three native candidate rows carrying the same VehicleId have three different values. It may be a per-candidate Jack Spot / spawn context / action parameter, but its exact semantics are not yet established.
-
-Do not:
-- describe `0x00124627` as the GT-R's canonical spawn parameter;
-- keep the current "first matching VehicleId" rule as a generic donorless implementation;
-- substitute zero, a fixed literal, or a value from a different native vehicle;
-- assume that one of these values is valid for a direct no-spot CarSwap action.
-
-### Required next trace
-
-Trace the native producer of the HSM row's `+0x70` and every consumer that reads it before or inside `sub_73B440` and the subsequent CarSwap transition. Determine whether the field is:
-- a Jack Spot / world spawn identifier;
-- a per-candidate action/config key;
-- a transform or spawn profile selector;
-- or another context-dependent value.
-
-Then establish what a donorless ADDON with no physical Jack Spot should pass, using native call-path evidence and a controlled runtime test. Keep this distinct from the 0x70-byte VehicleList row documented in sections 1–3: the HSM candidate is a separate 160-byte structure.
-
-
+Earlier hypotheses in sections 7–9 that described +0x70 as a generic unresolved spawn/action context are superseded by section 10.14. The raw correlation between native entity+0x164 and candidate row+0x70 remains valid; its semantic meaning is now identified as a paint/livery selection key.
 
 ## 8. PC 1.5.0.0 native disassembly — the CarSwap spawnParameter dataflow
 
@@ -170,7 +149,7 @@ In the native `0x75F3E1` call:
 - HSM row `+0x64` (arg1) is derived from the selected 0x80-byte table entry via its `+0x40` pointer, a nested `+0x28) pointer, the entry's `+0x44` index, and a DWORD at nested `+0x34). This is the identity value that appears as VehicleId in the HSM row.
 - HSM row `+0x70` (arg2) is **not** that nested `+0x34` DWORD. The caller separately resolves an object using `sub_5EA2C0` / `sub_5EA5D0`, reads the object's DWORD at `+0x164`, and supplies that result as arg2.
 
-Thus `+0x70` is a value belonging to the resolved candidate object/context, not a constant derived from the vehicle ID. The exact semantic name of the object's `+0x164` field has not yet been established.
+The object's +0x164 field is now identified by section 10.14: it stores the active vehicle's 32-bit VehiclePaint selection/livery key and is checked against VehiclePaint+0x74. The earlier capture correlation was valid, but the field is not an arbitrary spawn context.
 
 The native caller supplies zeros for args 3–5 (`+0x60`, `+0x68`, `+0x6C`) and supplies the selected/player transforms for args 6–7. This is the native call shape; the ADDON path intentionally uses a custom `+0x60) selection key, so the two rows are not identical contracts.
 
@@ -189,7 +168,7 @@ A separate setup path (`sub_758F00`) can initialize `self + 0x9704` from the cur
 
 The passive log's three values for GT-R 435169 (`0x00124627`, `0x00124660`, `0x0012465F`) are now explained structurally: the native game can create distinct HSM candidates for the same vehicle, and the `+0x70) parameter is obtained from the resolved context object for the selected candidate before being forwarded into the transition event. The field is not a per-vehicle property.
 
-**Still unknown:** the type/name and exact runtime meaning of the object `+0x164) field, the complete mapping between the 431 proximity records and their candidate objects, and which no-physical-Jack-Spot transition path should be used for a standalone ADDON. Do not copy the first donor row, use zero, or invent a fixed parameter.
+**Superseded by section 10.14:** the object's +0x164 is the current vehicle's paint-selection key, not an unidentified spawn parameter. The remaining no-spot question is whether every ADDON transition prerequisite is satisfied; it is separate from the now-known paint key.
 
 ### 8.6 New passive capture build
 
@@ -206,7 +185,7 @@ Additional disassembly around `sub_747A00` and `sub_758F00` clarifies where cont
 - In `sub_75F190`'s selected-context branch (`0x75F47A)), the controller's `+0x9704` value is selected from either the active HSM row's `+0x70) when the selected candidate slot is valid, or the context descriptor's `+0x34) when the slot index is negative.
 - `sub_758F00` separately obtains the current player's entity index from the player profile at `+0xA0), calls `sub_83BED0` to read that entity object's `+0x164), and initializes controller `+0x9704) and `+0x9708) with that value.
 
-This establishes that `+0x164) is used as per-entity context data in both the current-player baseline and selected spatial-candidate paths. It is not a VehicleList property or a per-vehicle statistic. Its exact engine-level semantic name remains unknown.
+This establishes that +0x164 carries a per-entity paint/livery selection key in both the current-player baseline and selected spatial-candidate paths. The newer sub_584EA0/sub_594560 analysis identifies that key as VehiclePaint+0x74; it is neither a VehicleList property nor a generic spawn statistic.
 
 ### New diagnostic comparison
 
@@ -421,7 +400,7 @@ Current correction:
 - The current AppendAddonCarSwapCandidate therefore uses a donor-owned paint key as a temporary compatibility source; it no longer reads the player's entity+0x164 as its paint value. This still depends on the donor's palette and is not donorless.
 - The older player-context commits and log remain historical evidence about entity context, but they do not prove that entity+0x164 is the correct paint resource for a synthetic ADDON. Do not reintroduce that earlier assumption.
 
-The exact universal meaning of the native descriptor's +0x10 remains an area for broader vehicle validation. For the inspected GT-R palette, VehiclePaint+0x70 is now correlated with UI image resources, and VehiclePaint+0x74 is statically proven as the livery-selection key. See sections 10.14 and 10.15.
+See section 10.14 for the native livery/default rule and package construction implications.
 
 
 ## 10.8 Native transition event ordering and no-spot sentinel timing
@@ -541,7 +520,7 @@ Static disassembly of sub_747AA0 (0x747AA0) establishes the native descriptor-to
 - The HSM row stride is 0xA0; candidate +0x70 is therefore populated from an existing descriptor field, not computed from the player's transform or by enumerating the palette in this function.
 - The function resolves/validates entity state and transforms while building candidate rows, but it does not itself enumerate VehicleColourPalette or select a VehiclePaint import by array order.
 
-The GT-R resource extraction provides the key cross-check for the +0x70 interpretation: each of the six sampled paint objects has its own +0x74 UniqueId equal to the low 32 bits of that paint object's 64-bit BNDL ResourceID. The observed GT-R HSM paint values correspond to those resource keys. This supports treating the ADDON candidate +0x70 as the paint-resource key to be provided for the candidate. It does not yet prove the semantics of every unrelated field in the source descriptor or every VehiclePaint variant.
+The GT-R resource extraction provides the key cross-check for the HSM livery-key interpretation: each of the six sampled paint objects has its own +0x74 UniqueId equal to the low 32 bits of that paint object's 64-bit BNDL ResourceID. The observed GT-R HSM row+0x70 values match these +0x74 selection values. This supports treating ADDON candidate +0x70 as the package-owned 32-bit livery-selection key, not as the full ResourceID. The field +0x70 inside each VehiclePaint is a separate UI image reference, as established in section 10.14.
 
 ### B. Native sub_68C480: selected customization value is committed, not defaulted
 
@@ -599,7 +578,7 @@ The package contract should stop borrowing the donor's palette by making the def
 5. The full ResourceID pair is used by BNDL resource registration and import resolution; the BNDL type_id=0x015 is a separate record field. The HSM livery value is a different 32-bit selection key stored at VehiclePaint+0x74. sub_584EA0 compares it to the current livery and palette entries, while the HSM/CarSwap event path carries it as a DWORD. Do not append the ResourceID high DWORD to the HSM candidate or event. Package-local exposure is provided by the VehicleComponent → package-owned VehicleColourPalette → package-owned VehiclePaint imports, parsed/indexed under their full ResourceIDs.
 6. In the simple palette case (secondary count +0x18=0), the engine fallback rule is the first primary array entry. Still retain defaultVehiclePaintResourceId and defaultVehiclePaintSelectionId explicitly in addon.json so validation does not depend on assuming that the BNDL import-table ordering mirrors the primary array.
 
-This removes the donor paint-catalogue dependency from the CarSwap candidate path once implemented. It does not yet remove all donor dependencies from the overall ADDON platform: VehicleList metadata, physical/model/render resources, handling fallbacks and other package references remain separate audit items. No code change or in-game test is justified until the typed lookup and field semantics are finished statically.
+This removes the donor paint-catalogue dependency from the CarSwap candidate path once package-owned paint/palette construction and runtime wiring are implemented. The current source still selects a donor row's +0x70 paint key provisionally. It does not yet remove other donor dependencies from the overall ADDON platform: VehicleList metadata, physical/model/render resources, handling fallbacks and other package references remain separate audit items. No runtime change or in-game test is justified while the VehiclePaint material fields and schema-safe object builder can still be researched statically.
 
 ### G. Current source behavior / CI checkpoint
 
