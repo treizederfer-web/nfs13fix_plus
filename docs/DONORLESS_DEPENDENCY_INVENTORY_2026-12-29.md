@@ -9,7 +9,7 @@
 
 The ADDON runtime is still donor-backed. The dependency is not a single field that can be removed from JSON: it spans native catalogue construction, metadata, full-ResourceID lookup retries, CarSwap candidate paint selection, and package graph retargeting/ownership.
 
-The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is copied into resource-record `+0x3C`; `import_offset` is copied into `+0x38`; stream is the separate BNDL row byte `+0x43`. The remaining contract is the semantic mapping behind the descriptor key/value table, stream-context ownership, parent/child request context across async work, and HI/LO selection.
+The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is copied into resource-record `+0x3C`; `import_offset` is copied into `+0x38`; stream is the separate BNDL row byte `+0x43`. The remaining contract is the exact descriptor structure returned for each BNDL type_id (and special key 0x20), stream-context ownership, parent/child request context across async work, and HI/LO selection.
 
 The static reverse has started at:
 - `sub_ADB7A0` — Queue2 worker consumer;
@@ -20,7 +20,7 @@ The static reverse has started at:
 - `sub_ACFDE0` — descriptor key/value table lookup;
 - `sub_ADEB10` — bundle parsing.
 
-The full-ResourceID-pair-to-record mechanics, BNDL import_offset/type_id retention and stream-to-context selection are now partly established. The exact context-local descriptor mapping, HI/LO association and nested async package ownership remain unresolved. Do not change runtime routing until that crosswalk is proved.
+The full-ResourceID-pair-to-record mechanics, BNDL import_offset/type_id retention and stream-to-context selection are now partly established. The BNDL type_id→descriptor lookup is now identified at its callsite; the returned descriptor structure (including special key 0x20), HI/LO association and nested async package ownership remain unresolved. Do not change runtime routing until that crosswalk is proved.
 
 ## 2. Functional donor dependencies in NFS13Fix Plus
 
@@ -136,7 +136,7 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 | Import resolver `sub_AD29C0` | `0x00AD29C0` | `0x006D29C0` | Resolves an import from ResourceID low/high and uses import-entry `raw_offset +0x08` to relocate the referring chunk. High bit selects an 8-byte handle slot; the ordinary branch writes the resolved pointer form. |
 | Bundle context selector `sub_ACFDD0` | `0x00ACFDD0` | `0x006CFDD0` | Selects a context entry by index from a table with 0x210-byte stride. |
 | Context-local key/value lookup `sub_ACFDE0` | `0x00ACFDE0` | `0x006CFDE0` | Searches 8-byte key/value entries (count at `+0x04`, pointer at `+0x08`), returns the second DWORD for a matching first-DWORD key. Exact semantic names remain unresolved. |
-| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL rows, reads the stream byte at `+0x43), and selects a stream-specific context when it differs from the active stream. |
+| Bundle parser `sub_ADEB10` | `0x00ADEB10` | `0x006DEB10` | Walks 0x48-byte BNDL rows, reads the stream byte at `+0x43` and selects a stream-specific context when it differs from the active stream. |
 
 ### 6.3 Resource-manager context layout
 
@@ -147,10 +147,19 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 - `sub_ADEB10` reads each BNDL row's stream at `+0x43`. If it differs from the active stream selection, it follows a stream-indexed context path using `sub_ACFDD0`.
 - The current Queue2 C++ hook calls its second DWORD parameter `resourceType`. Static code shows that it is ResourceID.high32. The sound fallback predicate `resourceType==0` is therefore `ResourceID.high32==0`. The observed Physical root uses low32=VehicleId / high32=`0x01000002`.
 
+### 6.4 Descriptor lookup evidence
+
+`sub_ACFDE0` has only two direct callsites in the scanned PC `.text`:
+- `0x00ADECDE` inside `sub_ADEB10`: the caller loads the BNDL row DWORD at `row+0x3C` (the BNDL `type_id`) into the argument register and calls `sub_ACFDE0`. The helper searches its local 8-byte key/value table and returns the second DWORD for that `type_id`. The return is saved into the parser's local resource-description structure and participates in the subsequent record-preparation path. This is strong evidence that the first table is a **BNDL type_id → parser descriptor value** map.
+- `0x00ADEDC6` in the same parser: the caller passes constant `0x20` to the same helper. The returned pointer-like value is dereferenced at `+0x28` and copied into the subsequent resource preparation structure. The semantic label of this special `0x20` entry and its `+0x28` field are not established yet; do not call it a parser callback/function pointer without more proof.
+
+The descriptor lookup is therefore no longer an arbitrary unknown key/value map: at least one proven use indexes it with the BNDL `type_id`. The exact schema/descriptor type, the special `0x20` record, and how its result affects supported resource classes remain unresolved.
+
+`sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
 ### 6.4 Remaining uncertainty
 
 The static path has now established the full ResourceID lookup pair, BNDL import/type metadata retention, raw-offset import relocation, and stream-to-context selection. It has **not** yet established:
-- the semantic names and intended producer of keys/values in the `sub_ACFDE0` context-local table;
+- the full schema and semantic name of the `sub_ACFDE0` type_id→descriptor table, including the special `0x20` descriptor and its `+0x28` field;
 - how the selected stream context is associated with HI versus LO at the outer bundle-load boundary;
 - how package identity and parent resource context persist through asynchronous nested Queue2 requests;
 - how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
@@ -161,7 +170,7 @@ The full ResourceID-to-record path is no longer the blocker. The remaining block
 
 **Next blocker:** complete the context-local descriptor mapping and prove how stream/HI-LO plus parent package context govern nested imports.
 
-**One next action:** statically trace the producer and consumers of `sub_ACFDE0`'s context-local key/value entries, then follow one import through `sub_ADEB10` → stream context → `sub_AD29C0` and its nested Queue2 child. Establish where the parent package/HI-LO selection survives. Do not change runtime routing or add hooks meanwhile.
+**One next action:** reverse the descriptor object returned by `sub_ACFDE0` for a BNDL `type_id` and for special key `0x20`, then trace how `sub_ADEB10` uses both values while registering a row and resolving its imports through `sub_AD29C0`. Establish the exact descriptor field contract and how stream/parent package context survives the nested asynchronous request. Do not change runtime routing or add hooks meanwhile.
 
 Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
 
