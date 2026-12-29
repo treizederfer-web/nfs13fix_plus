@@ -1,6 +1,6 @@
 # Generic Resource Lookup Audit — 2026-12-28
 
-> **Current-state note — 29 December 2026:** this file preserves the chronological first audit and earlier CarSwap hypotheses. For a cold start, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. The current Queue2 pair is the full ResourceID split into low/high DWORDs; the old parameter name `resourceType` is misleading. Child lookups are manager-wide (primary map, then all attached contexts), not scoped to the parent resource context. HSM `+0x70` is now identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter. The old sections 7–9 / 18–20 are historical CarSwap snapshots. Sections 1–6 and 15–21 are also dated investigation snapshots; later ResourceID, BNDL descriptor and stream-context corrections in §22 and the 2026-12-29 donorless inventory take precedence wherever they differ.
+> **Current-state note — 29 December 2026:** this file preserves the chronological first audit and earlier CarSwap hypotheses. For a cold start, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. The current Queue2 pair is the full ResourceID split into low/high DWORDs; the old parameter name `resourceType` is misleading. Child lookups are manager-wide (primary map, then all attached contexts), not scoped to the parent resource context. HSM `+0x70` is now identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter. The old sections 7–9 / 18–20 are historical CarSwap snapshots. Sections 1–6 and 15–21 are also dated investigation snapshots; later ResourceID, BNDL descriptor and stream-context corrections in §§22–23 and the 2026-12-29 donorless inventory take precedence wherever they differ.
 
 **Scope:** source-level audit of the current NFS13Fix Plus main branch. This is not yet a runtime trace of every resource family and must not be read as proof that the full package resolver exists.
 
@@ -21,7 +21,7 @@ However, current functionality is not donorless:
 - some Solo/EasyDrive/metadata helper paths still use donor identity;
 - handling key recognition uses vehicleId + 23, a profile-specific observation.
 
-The highest-value next step is not editing the JSON parser. It is to finish the mapping from native ResourceID low/high → stream-specific bundle context → type_id-selected handler descriptor → child import lookup, while proving whether parent package/HI-LO context constrains child resolution. This is the prerequisite to a safe generic Resource Resolver.
+The BNDL type_id→handler-descriptor registry is now statically resolved in §23. The next static target is the remaining vtable-slot consumers and the payload/fixup contracts for Model, ConvexHull and VehicleSound; this is not yet a complete generic Resource Resolver.
 
 ## 2. Source inventory and code facts
 
@@ -605,3 +605,42 @@ F98F8C  0
 Constructor-like routine `sub_424B20` writes `0x00F98F64` to `object+0x68` and `0x00F98F6C` to `object+0x188`. This is consistent with method/state tables attached to subobjects; it is **not** evidence that `0x00F98F64` is the BNDL `type_id→handler` registry. The exact relationship between the `sub_ADF170` `esi` instance, the object initialized by `sub_424B20`, and the producer of its `+0x4C` field still requires a constructor/caller crosswalk.
 
 Combined with the earlier PE mapping, `0x00F90D60` remains excluded as a proven registry address because it maps to UTF-16 `spike strip deploy` in `.rdata`. No `type_id→handler` entries or resource-handler vtables have been certified yet. The next static step is to identify the exact subobject passed to `sub_ADF170` and trace the value stored at its `+0x4C`; only then enumerate the descriptor entries and handler slots. No runtime hook, code change or in-game test was performed.
+
+
+## 23. 2026-12-29 — IDA complet : registry BNDL type_id → descripteur → vtable
+
+L'IDB actif est `D:\\EA\\Need for Speed(TM) Most Wanted\\NFS13_dump.exe.i64` (PE32/i386, imagebase `0x00400000`, SHA-256 IDB `a66cf8ed4c8e9af3ffffb23cd6dbfbda3282a9915f0e614e727b0f6f7aa87f2d`). Le dump complet contient `.text`, `.rdata` et `.data` ; cette conclusion ne dépend d'aucun hook ou comportement runtime.
+
+### Provenance de la registry
+
+- `0x00F90D60` n'est pas la registry. `sub_40F310` crée l'objet nommé `Input Device Manager`, puis appelle `sub_410820`; ce dernier assigne `&off_F90D60` à `object+0x4C`. Les octets de `0x00F90D60` commencent par la chaîne UTF-16 `spike strip deploy`. L'adresse est dans `.rdata` et la seule xref utile est l'initialisation Input Device Manager.
+- La registry réelle est un index dynamique construit par `sub_AD11D0`, appelé depuis `sub_AD16A0` dans le setup effectué par `sub_487700`. `sub_486D00` crée d'abord une liste de factories de descripteurs ; `sub_487700` passe sa base et son nombre à `sub_AD16A0`.
+- `sub_AD11D0` initialise l'objet à `manager+0x27D00`. Ses champs : `+0x04` = count des entrées, `+0x08` = pointeur vers tableau de paires 8 bytes. Pour chaque descripteur `d` créé par les factories, l'entrée contient clé `DWORD d+0x24` et valeur `d`.
+- `sub_ACFDE0` fait une recherche linéaire sur cette table (clé/valeur). Les workers reçoivent le pointeur `manager+0x27D00` dans `worker+0x4C` via `sub_AD7BE0`. `sub_ADEB10` lit le BNDL `type_id` à `row+0x3C`, appelle `sub_ACFDE0` à `0x00ADECDE`, et transmet le descripteur retourné à `sub_AD27F0`, qui le place en `record+0x38`. La liaison entre le BNDL `type_id`, la clé du descripteur et le pointeur de handler est donc démontrée.
+
+### Correspondances demandées
+
+| BNDL type_id | Type | Factory / initializer | Vtable handler | vtable +0x18 cleanup | vtable +0x1C callback |
+|---:|---|---|---|---|---|
+| `0x001` | `Texture` | `sub_491E20 → sub_409500` | `off_FA1610` | `sub_4095C0` | `sub_409630` |
+| `0x002` | `Material` | `sub_491E90 → sub_9E3BC0` | `off_FA1630` | `sub_9E3BF0` (nullsub) | `sub_ACF480` (nullsub) |
+| `0x015` | `GenesysObject` | `sub_4927C0 → sub_AC52F0` | `off_FA18D0` | `sub_ACF430` (nullsub) | `sub_ACF480` (nullsub) |
+| `0x051` | `Model` | `sub_492830 → sub_9E3C00` | `off_FA18F0` | `sub_ACF430` (nullsub) | `sub_ACF480` (nullsub) |
+| `0x207` | `VehicleSound` | `sub_493400 → sub_42B860` | `off_FA1C50` | `sub_43AD00` | `sub_43AD30` |
+| `0x303` | `ConvexHull` | `sub_493860 → sub_42B530` | `off_FA1D90` | `sub_42B550` (nullsub) | `sub_ACF480` (nullsub) |
+
+Le pointeur de handler enregistré dans `record+0x38` est une instance construite à l'initialisation ; `off_FA...` désigne la vtable statique de cette instance. Les valeurs de type viennent des wrappers `sub_ACFF30` / équivalents, qui affectent le champ `+0x24` et le nom de type.
+
+### Comportement des dispatchers
+
+- `sub_ACFE80` teste `handler+0x24 == 1` avant d'appeler `vtable+0x1C` avec `record+0x28`. Comme le champ `+0x24` est le type numérique, ce chemin est déclenché spécifiquement pour `Texture` (`type_id=1`) ; il n'est pas le dispatcher universel de tous les handlers.
+- Le callback Texture `sub_409630` vérifie l'état via `dword_10EAC98/sub_414A50`, puis appelle `sub_D8E5B0`. Son cleanup `sub_4095C0` appelle `sub_D8E7D0`, `sub_407170`, `sub_D8E790`.
+- Le callback VehicleSound `sub_43AD30` soustrait la base `*a1` aux DWORD de payload `a2[2]`, `a2[8]`, `a2[12]` et, si non nul, `a2[10]`. Les noms sémantiques de ces champs restent inconnus.
+- Les slots `+0x1C` des vtables GenesysObject, Model, Material et ConvexHull pointent vers des nullsubs. Ce fait ne démontre pas que ces familles n'ont pas d'autres traitements : les autres slots virtuels et dispatchers ne sont pas encore recensés.
+- Le lookup spécial `type_id=0x20` est conservé : factory `sub_491DB0`, vtable `off_FA15F0`; son champ `+0x28` fournit `record+0x18`, transmis aux allocateurs. `sub_AD1AC0` arrondit les tailles selon cette valeur ; rôle d'alignement/granularité étayé, valeurs/contrat exacts à établir.
+
+Ce résultat prouve le mapping type_id→descripteur/vtable pour les types de la table, mais pas la fermeture des imports, ni la suffisance de leurs payloads pour un package standalone. HI/LO restent deux graphes séparés.
+
+### Prochain pas statique
+
+Tracer les autres slots virtuels et les dispatchers des vtables concernées pour expliquer les traitements/fixups de Model, ConvexHull et VehicleSound, puis leurs contraintes d'imports/payloads. Pas d'instrumentation runtime tant que ce reverse statique est ouvert.
