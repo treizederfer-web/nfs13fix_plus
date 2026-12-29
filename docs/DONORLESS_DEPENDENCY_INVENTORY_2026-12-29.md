@@ -369,3 +369,20 @@ Observed dependencies:
 The local GT-R Model→Renderable→Material→Texture/SamplerState subgraph and the ConvexHull leaf payloads have structural/stream evidence, but the package cannot be certified fully autonomous while 87 Material imports per variant and the other 148 pair-local unresolved imports per variant lack ownership classification. HI and LO graphs must remain distinct.
 
 The engine has handlers for VehicleSound/Ginsu/Wave/WaveContainerTable, but their presence in the registry does not prove that the GT-R package contains these resources. The Genesys Vehicle_Sound GCIDs +0x10/+0x18 are not yet crosswalked to their BNDL ResourceIDs or runtime sound keys. Next static step: trace the producer/consumer of those two GameChangerIDs and map vehicle/competitor audio runtime keys to exact BNDL ResourceIDs, type_ids, stream and owner. Keep global incoming import classification of the 235 pair-unresolved imports open. No hooks, runtime changes or in-game tests while these static paths remain open.
+
+---
+
+## Mise à jour 2026-12-29 — Vehicle_Sound et lookup audio runtime
+
+Le verrou audio est partiellement fermé par la combinaison des rapports cross-BNDL et de l'IDB PC :
+
+- `Vehicle_Sound+0x10 = 0x226BE` correspond au champ scalaire Genesys `0x771E695D` ; l'index global le résout de façon unique vers un ResourceID type `0x15` dans `SOUND/METALCAR.BNDL`.
+- `sub_5776A6` (`0x005776A6`) et `sub_6077C0` (`0x006077C0`) utilisent tous deux la clé `0x226BE` via `sub_ADCDA0` avec `Sound/MetalCar.bndl`. Ils établissent le lien runtime entre ce scalaire et le bundle MetalCar.
+- Le tableau `Vehicle_Sound` `0x5B91DF69` à `+0x20` (count `+0x24`) contient les trois IDs GT-R `0x1D1C65/67/68`, chacun résolu en ResourceID `0x01000000001D1C65/67/68`, BNDL type `0x81 Wave`, stream 1 HI.
+- L'archive décompilée contient aussi des ressources `VehicleSound` BNDL type `0x207` (deux ResourceIDs HI connus) avec leurs propres imports Wave/GenesysObject. Le tableau UniqueId Genesys et ces imports BND2 sont deux niveaux distincts.
+- `sub_6077C0` génère les noms `%d_COMPETITORSOUND` à partir de TrafficData et les hash avec `sub_ACEEA0`. C'est le chemin competitor-sound TrafficData ; son équivalence avec les clés synthétiques ADDON NFS13Fix reste à prouver.
+- `Vehicle_Sound+0x14=0x6A40C` correspond au low32 du ResourceID propriétaire `0x010000000006A40C`. `+0x18=0x22FFC` reste non classé.
+
+Le scan global cross-BNDL antérieur résout les valeurs imbriquées et les imports type `0x207`, mais il ne filtre pas les 235 ResourceIDs pair-local non résolus du ResourceGraph v3 GT-R. Il faut exécuter le scanner `--resource-graph-report` contre le root BNDL complet comme documenté dans `GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` ; aucun rapport GTR global n'est actuellement disponible. Les 235 imports restent donc non classés, pas « manquants ».
+
+Statut : preuve statique et documentation seulement. Aucun changement de code runtime, hook, build ou test en jeu.
