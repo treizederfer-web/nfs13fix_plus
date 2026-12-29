@@ -743,3 +743,19 @@ Les noms IDA correspondants à ce reverse sont centralisés dans le [registre Ch
 - La vtable VehicleSound `off_FA1C50` est `Handler_VehicleSound_vtbl_FA1C50`; la routine inverse réelle `sub_42E0B0` est `Handler_VehicleSound_RelocatePointersInverse_42E0B0`. La slot +0 `0x42E040` n'est pas définie comme fonction dans l'IDB et est commentée.
 
 Les noms des factories, handlers Model/ConvexHull/audio, slots communs, vtables et globals figurent dans le registre. Les anciennes adresses internes et cibles externes non définies ne sont pas renommées.
+
+---
+
+## Queue2 audio fallback CRC keys versus BNDL root type_id (29 décembre 2026)
+
+`HookedVehicleResourceQueue2KeyLookup` (`vehiclelist_addon.cpp`, hook RVA `0x006D0FD0` / VA IDA `0x00AD0FD0`) is the exact NFS13Fix consumer of the audio CRC keys. The C++ helpers format the decimal vehicle ID with `_vehiclesound` or `_competitorsound` and compute reflected CRC-32. The hook passes that 32-bit value as the Queue2 resource key and `resourceType==0`; the latter is `ResourceID.high32`, not the BNDL `type_id`. Native Queue2 lookup is attempted first. On miss, the hook finds an ADDON definition by exact sound CRC and retries with the same suffix hash from the donor vehicle ID.
+
+For GT-R 435169, the exact low32 values are `0x642D499F` and `0xC5F44DA8`; each is a full BND2 ResourceID with high32 zero and an actual ResourceTable `type_id=0x207 VehicleSound`. The old full BNDL catalogue shows the records in the donor HI/LO files and in `ADDON_Skyline_V38_2000000100` package copies. The custom vehicle ID `2000000100` calculates different keys (`0x5E16FEAF` / `0xFB107959`) and those are absent as type `0x207` root records in that old catalogue; the package therefore still carries donor-keyed VehicleSound roots and depends on the donor retry in this sample.
+
+The `0x642D499F` root has 8 imports (5 GenesysObject `0x15`, 3 Wave `0x81`); the three Wave IDs are `0x01000000001D1C65/67/68`. The `0xC5F44DA8` root has 3 imports, all GenesysObject `0x15`. Ginsu `0x80` is registered by the native handler registry but does not appear among these two GT-R roots or their imports.
+
+Do not conflate this Queue2 path with `Vehicle_Sound+0x10=0x226BE`: that scalar resolves to `0x01000000000226BE`, type `0x15`, stream 0 in `SOUND/METALCAR.BNDL`; `Audio_InitializeMetalCarBundle_5776A6` and `TrafficData_InitializeTrafficAndSoundResources_6077C0` submit it using `BNDL_QueueResourceByNumericID_ADCDA0`. These are separate resource routes.
+
+The native resource-name hash function RVA `0x0061D640` (IDA VA `0x00A1D640`) is an external 5-byte thunk `VehicleResourceNameHash_Thunk_A1D640` to `0x61A430D0`, called by `ResourceKey_HashString_ACEEA0`. Its exact body is not present in the dump; the numeric CRC↔ResourceID correspondence above is independently confirmed by the C++ helper and the BNDL resource table catalogue.
+
+**Context ambiguity remains:** full ResourceIDs for the audio roots are duplicated between the vanilla donor bundle and the ADDON package. Since `BNDL_ResolveResourceID_Thunk_AD0FD0` resolves manager-wide rather than parent-bundle-scoped, current static evidence does not establish which duplicate context wins at runtime. No hook/build/game test was performed.
