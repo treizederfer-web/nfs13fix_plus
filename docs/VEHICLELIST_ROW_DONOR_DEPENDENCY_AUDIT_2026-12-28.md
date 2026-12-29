@@ -4,7 +4,7 @@
 **Scope:** NFS13Fix Plus current `main` runtime source, PC MW2012 VehicleList integration.  
 **Status:** static source audit. This document maps fields that the patch writes/reads; it does not claim that every unknown field's native semantics are established.
 
-> **Current-state guide:** read [START HERE — donorless](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [the donorless dependency inventory](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. Sections 1–6 below are the current VehicleList/ManufacturerList code audit. Sections 7–10.11 preserve chronological CarSwap investigation, including hypotheses later superseded. The current CarSwap/paint identity and schema findings are in §§10.13–10.15. Do not copy older descriptions of HSM `+0x70` as a generic spawn parameter: it is the package's 32-bit VehiclePaint selection key (`VehiclePaint+0x74`) but the current runtime still sources it from the donor row. The Queue2 second DWORD is ResourceID.high32, not BNDL `type_id`.
+> **Current-state guide:** read [START HERE — donorless](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [the donorless dependency inventory](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. Sections 1–6 below are the current VehicleList/ManufacturerList code audit. Sections 7–10.11 preserve chronological CarSwap investigation, including hypotheses later superseded. The current CarSwap/paint and native resource-manager corrections are in §§10.13–10.17. Do not copy older descriptions of HSM `+0x70` as a generic spawn parameter: it is the package's 32-bit VehiclePaint selection key (`VehiclePaint+0x74`) but the current runtime still sources it from the donor row. The Queue2 second DWORD is ResourceID.high32, not BNDL `type_id`.
 
 ## 1. VehicleList row size and current construction
 
@@ -777,8 +777,31 @@ This section follows the BNDL `type_id` descriptor into the resource-record life
 - `sub_AD2AC0` (`0x00AD2AC0`) iterates attached contexts and resource records whose state flag has bit `2` set. Per-context import counts are read from `context+0x160[index]`.
 - For each record, the import table begins at `record+0x28 + record+0x3C` (chunk-data buffer plus the BNDL `import_offset` copied into record `+0x3C`). Each serialized import entry is 16 bytes: ResourceID low/high at `+0x00/+0x04`, `raw_offset` at `+0x08`.
 - Each child is resolved by calling `sub_AD0FD0` with the import's full ResourceID low/high pair. If `raw_offset` has its high bit set, the routine patches an 8-byte handle slot in the parent chunk buffer; otherwise it writes the child's chunk-data pointer (`childRecord+0x28`) into a 4-byte pointer slot.
-- This proves that the resource manager materializes BNDL dependency edges as child ResourceID lookups and pointer/handle fixups. It does not yet prove whether a child must resolve from the same package/HI-LO context as its parent or may resolve from any attached context.
+- This proves that the resource manager materializes BNDL dependency edges as child ResourceID lookups and pointer/handle fixups. Section 10.17 establishes that the child lookup is manager-wide (primary map then attached contexts), not restricted to the parent context.
 
 ### D. Next static question
 
 Identify how the BNDL `type_id`→handler table is populated, then map handler vtable implementations for the essential resource types (GenesysObject, Model, ConvexHull, VehicleSound). At the same time, prove whether `sub_AD2AC0` child lookup is restricted by the parent context or uses a manager-wide search across all attached contexts. This determines whether the native manager can safely isolate two autonomous ADDON package graphs without cross-contamination.
+
+
+## 10.17 — 2026-12-29 static correction: child imports resolve manager-wide, registry pointer is global
+
+### A. No parent-context restriction in child lookup
+
+- `sub_AD2AC0` (`0x00AD2AC0`) materializes each parent record's import table by calling `sub_AD0FD0` with the resource-manager object and the import's full ResourceID low/high pair. The call does not supply the parent's resource context as an input constraint.
+- `sub_AD0FD0` (`0x00AD0FD0`, RVA `0x006D0FD0`) first searches the manager's primary ResourceID map at `manager+0x198`. If it misses, it loops the entire attached-context list: count at `manager+0x16C`, context pointers at `manager+0x170 + index*4`, each context's ResourceID map at `context+0x198`, and records at `context+0x140 + index*0x48`.
+- On a match, it returns the record pointer and writes the selected context through an output pointer. That output reports the context that matched; it does not restrict the lookup to the parent.
+- **Conclusion:** the native import materializer is manager-wide. It can resolve an import from the primary map or any attached context. If two package-owned graphs publish the same full 64-bit ResourceID, the first matching context may satisfy the child's lookup. This is a credible cross-package aliasing risk; this static pass did not demonstrate an actual collision.
+- **Donorless rule:** full package-owned ResourceIDs must be unique across all simultaneously installed/attached packages, not just unique inside each HI/LO pair, unless NFS13Fix adds an explicit package/context-aware child resolver. Game-global shared resources remain allowed only as deliberate shared dependencies.
+
+### B. Global descriptor / identity registry pointer
+
+- `sub_ADEB10` loads the registry object from `loader+0x4C` for the BNDL `type_id`→handler lookup (`sub_ACFDE0`).
+- `sub_ADF170` direct callsite `0x00ADF1EB` passes the same `loader+0x4C` object into `sub_AD67C0`, which reads/updates 64-bit sequence state at object `+0x18/+0x1C` and `+0x28/+0x2C`. This object therefore combines the descriptor-table lookup and a 64-bit sequence allocator; its exact class name is not proven.
+- Constructor/setup `sub_410820` (`0x00410820`), called by `sub_40F310` at `0x0040F38E`, writes the shared address `0x00F90D60` into the constructed object's `+0x4C`. That global pointer is subsequently read by the resource parsing path through `loader+0x4C`.
+- The `.text`-only dump does not contain the global table at `0x00F90D60`, so its entry contents and actual per-type handler vtables cannot be enumerated from that file.
+- A complete unpacked executable dump `NFS13_dump.exe` exists in `treizederfer-web/dumps-and-other-files` (blob SHA `730eb908cb730cde52ae6d102c2240b1e38d66b9`, 14,529,536 bytes). This is the next static source to inspect at `0x00F90D60`.
+
+### C. Next static action
+
+Open the archived full `NFS13_dump.exe` in IDA, inspect global registry `0x00F90D60`, identify the `type_id`→handler entries, and trace vtable slot `+0x1C` for GenesysObject (`0x015`), Model (`0x051`), ConvexHull (`0x303`) and VehicleSound (`0x207`). Do not add runtime hooks or in-game tests. Before runtime changes, make the package ID allocator enforce full ResourceID uniqueness across all installed package-owned graphs (or design an explicitly context-aware child lookup).
