@@ -1,5 +1,7 @@
 # Generic Resource Lookup Audit — 2026-12-28
 
+> **Current-state note — 29 December 2026:** this file preserves the chronological first audit and earlier CarSwap hypotheses. For a cold start, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. The current Queue2 pair is the full ResourceID split into low/high DWORDs; the old parameter name `resourceType` is misleading. HSM `+0x70` is now identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter. The old sections 7–9 / 18–20 are historical snapshots superseded by the later correction sections and the current inventory.
+
 **Scope:** source-level audit of the current NFS13Fix Plus main branch. This is not yet a runtime trace of every resource family and must not be read as proof that the full package resolver exists.
 
 ## 1. Executive conclusion
@@ -122,7 +124,7 @@ In HookedVehicleResourceQueue2KeyLookup:
 1. Native lookup is attempted with (key, resourceType).
 2. If it succeeds, the native record is returned unchanged.
 3. If it misses and key itself is the ADDON VehicleId, the retry key becomes donorVehicleId.
-4. If resourceType is 0 and the key matches an ADDON vehicle-sound or competitor-sound name key, a new key is computed from donorVehicleId.
+4. If ResourceID.high32 is 0 and the key matches an ADDON vehicle-sound or competitor-sound name key, a new key is computed from donorVehicleId.
 5. The native lookup is called again with the donor key and the same manager/context arguments.
 
 This is the clearest resource-loading behavior that must disappear for a truly standalone package. For v2 packages, a missing package-owned key should produce a deterministic package error/diagnostic, not a donor retry.
@@ -499,3 +501,37 @@ NFS13Fix Plus commit `7628c4a9892a37102871de9122924582d39e129b) extends the boun
 GitHub Actions [run 52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676) passed Windows x86 build, CTest and artifact upload. Artifact ID `18059941587`; ZIP SHA-256 `0f2b43725d3f5847dfb1cd8ef8103fcafedc1d605b71328f704d96670098bd6e`; ASI SHA-256 `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
 
 The build is not yet validated in-game. It only reads/logs entity data on the first two passive CarSwap candidate-table builds and does not change builder arguments or controller state. Do not interpret `+0x168) until the runtime capture is reviewed.
+
+
+## 22. Static correction — ResourceID pair, BNDL metadata, and stream contexts (2026-12-29)
+
+This section supersedes earlier descriptions of Queue2 as a generic `(key, resourceType)` lookup.
+
+### BND2 resource-table entry layout
+
+The PC retail BND2 resource-table entry is `0x48` bytes. The Maker reader `src/nfs13_addon_maker/bndl.py` decodes:
+- `+0x00`: full 64-bit ResourceID;
+- `+0x38`: `import_offset` (DWORD);
+- `+0x3C`: BNDL `type_id` (DWORD);
+- `+0x40`: `import_count` (u16);
+- `+0x42`: resource flags (byte);
+- `+0x43`: stream (byte).
+
+The native parser `sub_ADEB10` walks these entries at a `0x48` stride. This confirms that BNDL `type_id` is not ResourceID.high32.
+
+### Queue2 ResourceID lookup
+
+- `sub_AD0FD0` receives the full ResourceID low/high DWORD pair. It searches the manager's primary map at `manager+0x198`, then iterates attached bundle contexts (`count=manager+0x16C`, context-pointer array=`manager+0x170`, 4-byte stride). Each context has its own ResourceID map at `context+0x198` and 0x48-byte record array at `context+0x140`.
+- `sub_AD4810` searches the sorted pair table for an exact match of both DWORDs.
+- `sub_AD27F0` writes ResourceID low/high to runtime record `+0x00/+0x04`, BNDL `import_offset` to record `+0x38`, and BNDL `type_id` to record `+0x3C`.
+- Therefore the second Queue2 DWORD in the current `HookedVehicleResourceQueue2KeyLookup` typedef is ResourceID.high32, despite the parameter being named `resourceType`. The sound fallback condition `resourceType==0` is really `ResourceID.high32==0`; the observed Physical root pair is low32 VehicleId / high32 `0x01000002`.
+
+### Stream and nested-import handling
+
+- `sub_ACFDD0` selects one bundle context by index from a table with `0x210`-byte entries.
+- In `sub_ADEB10`, the BNDL entry stream byte at `+0x43` is compared with the active stream selection. If they differ, the parser resolves the stream-indexed context via the `sub_ACFDD0` path.
+- `sub_AD29C0` takes an import's ResourceID low/high pair and uses its `raw_offset` at import-entry `+0x08` to relocate the referring chunk. The high bit selects an 8-byte handle slot; the regular branch writes the resolved pointer form.
+- `sub_ACFDE0` is a context-local 8-byte key/value lookup (count at `+0x04`, pointer at `+0x08`, entries stride 8); its exact semantic name/value mapping is still unresolved.
+- The code establishes stream-to-context selection and import-handle relocation, but not the complete HI/LO selection policy, descriptor semantics, or durable package ownership across asynchronous child lookups.
+
+**Next static action:** finish the `sub_ADEB10` / `sub_ACFDE0` descriptor map and follow the selected stream context through `sub_AD29C0` child imports. Determine how parent context and HI/LO identity are carried through asynchronous nested Queue2 requests. Do not add runtime hooks or tests while static work remains.
