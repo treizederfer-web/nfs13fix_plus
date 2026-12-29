@@ -6524,81 +6524,6 @@ bool CaptureAddonPlayerTransforms(uintptr_t hsmObject,
     return true;
 }
 
-// Read the current player's entity-context DWORD through the exact native
-// accessor used by sub_758F00. A synthetic no-spot candidate is placed at the
-// player's transform, so its +0x70 context must reference this player entity
-// rather than an arbitrary native row belonging to the configured donor.
-bool ReadAddonPlayerEntityContext(uintptr_t hsmObject,
-                                 uint32_t& playerEntityIndex,
-                                 uint32_t& contextValue,
-                                 uintptr_t& entityObject,
-                                 uint32_t& entityField164,
-                                 uint32_t& entityField168)
-{
-    playerEntityIndex = 0xFFFFFFFFu;
-    contextValue = 0;
-    entityObject = 0;
-    entityField164 = 0;
-    entityField168 = 0;
-    if (!hsmObject)
-        return false;
-
-    const uintptr_t imageBase =
-        reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (!imageBase)
-        return false;
-
-    using EasyDriveManagerGetFn = uintptr_t (__thiscall*)(void* self);
-    using PlayerProfileGetFn = uintptr_t (__thiscall*)(void* self);
-    using EntityContextGetFn = void (__stdcall*)(uint32_t* output,
-                                                 uint32_t entityIndex);
-    using EntityObjectGetFn = uintptr_t (__thiscall*)(void* self,
-                                                       uint32_t entityIndex);
-
-    auto getManager = reinterpret_cast<EasyDriveManagerGetFn>(
-        imageBase + 0x00374650); // sub_774650
-    auto getPlayerProfile = reinterpret_cast<PlayerProfileGetFn>(
-        imageBase + 0x002BF330); // sub_6BF330
-    auto getEntityContext = reinterpret_cast<EntityContextGetFn>(
-        imageBase + 0x0043BED0); // sub_83BED0
-    auto getEntityObject = reinterpret_cast<EntityObjectGetFn>(
-        imageBase + 0x00171160); // sub_571160
-
-    const uintptr_t manager = getManager(reinterpret_cast<void*>(hsmObject));
-    if (!manager)
-        return false;
-    const uintptr_t profile =
-        getPlayerProfile(reinterpret_cast<void*>(manager));
-    if (!profile || !ReadableRange(profile, 0xA4) ||
-        !ReadU32(profile + 0xA0, playerEntityIndex) ||
-        playerEntityIndex == 0xFFFFFFFFu ||
-        playerEntityIndex == 0x0000FFFFu ||
-        playerEntityIndex > 0x7FFFu)
-        return false;
-
-    // Keep the exact native value used by sub_758F00 as a baseline.
-    getEntityContext(&contextValue, playerEntityIndex);
-
-    // sub_83BED0 is authoritative for the context passed into the synthetic
-    // CarSwap row. Read entityObject+0x164 separately as a cross-check; +0x168
-    // remains diagnostic-only and is never used as a candidate field.
-    uint32_t entityManagerObject = 0;
-    if (ReadU32(imageBase + 0x00CEDAE4, entityManagerObject) &&
-        entityManagerObject) {
-        entityObject = getEntityObject(
-            reinterpret_cast<void*>(static_cast<uintptr_t>(entityManagerObject)),
-            playerEntityIndex);
-        if (entityObject && ReadableRange(entityObject, 0x16C)) {
-            ReadU32(entityObject + 0x164, entityField164);
-            ReadU32(entityObject + 0x168, entityField168);
-        } else {
-            entityObject = 0;
-        }
-    }
-
-    return true;
-}
-
 void ArmAddonCarSwapCandidate(uint32_t targetKey);
 
 void AppendAddonCarSwapCandidate(void* self)
@@ -6631,43 +6556,14 @@ void AppendAddonCarSwapCandidate(void* self)
     const bool traceCandidateBuild =
         g_enableCarSwapCandidateBuildTrace.load(std::memory_order_relaxed) && hit <= 2;
 
-    // The native transition consumes candidate VehicleId + candidate +0x70
-    // together. Native rows derive +0x70 from their own entity object's +0x164.
-    // Our ADDON row uses the player's transform, so use the matching player
-    // entity context from sub_83BED0 instead of borrowing a donor row.
-    uint32_t playerEntityIndex = 0xFFFFFFFFu;
-    uint32_t playerContextValue = 0;
-    uintptr_t playerEntityObject = 0;
-    uint32_t playerEntityField164 = 0;
-    uint32_t playerEntityField168 = 0;
-    const bool playerContextReadable =
-        ReadAddonPlayerEntityContext(object, playerEntityIndex,
-                                     playerContextValue, playerEntityObject,
-                                     playerEntityField164, playerEntityField168);
-    if (!playerContextReadable) {
-        if (hit <= 16)
-            LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=player-entity-context",
-                 hit);
-        return;
-    }
+    // Candidate +0x70 is a VehiclePaint resource key, not an entity context.
+    // Resolve a valid paint key from the configured donor's native HSM rows;
+    // this keeps the donor-backed ADDON inside the donor's VehiclePaint palette.
 
     if (traceCandidateBuild) {
         LOGF("[addon][carswap-candidate-build] mode=passive phase=native-table hit=%u hsm=%08X count=%u nativeBase=%u addonCount=%u",
              hit, static_cast<uint32_t>(object), candidateCount,
              nativeCandidateBase, g_addonDefinitionCount);
-
-        // sub_747AA0 snapshots the current vehicle/profile ID in +0x970C.
-        uint32_t profileField970C = 0xFFFFFFFFu;
-        const bool profileField970CReadable =
-            ReadU32(object + 0x970C, profileField970C);
-        LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context hit=%u readable=%u entityIndex=%u context164=%08X profile970C={readable:%u,value:%08X} entity={object:%08X,readable:%u,field164:%08X,field168:%08X,matches:%u}",
-             hit, playerContextReadable ? 1u : 0u,
-             playerEntityIndex, playerContextValue,
-             profileField970CReadable ? 1u : 0u, profileField970C,
-             static_cast<uint32_t>(playerEntityObject),
-             playerEntityObject ? 1u : 0u,
-             playerEntityField164, playerEntityField168,
-             playerEntityObject && playerEntityField164 == playerContextValue ? 1u : 0u);
 
         for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
             const uintptr_t nativeRow =
@@ -6694,14 +6590,6 @@ void AppendAddonCarSwapCandidate(void* self)
                      readable ? 1u : 0u, donorRow ? 1u : 0u,
                      keyA, vehicleId, keyB, field6C, spawn);
             }
-            if (readable && playerContextReadable &&
-                spawn == playerContextValue) {
-                LOGF("[addon][carswap-candidate-build] mode=passive phase=player-context-row hit=%u index=%u vehicleId=%u context=%08X profile970CMatchesVehicle=%u",
-                     hit, i, vehicleId, spawn,
-                     profileField970CReadable &&
-                         profileField970C == vehicleId ? 1u : 0u);
-            }
-
             // For donor-matching rows, capture the complete 160-byte HSM candidate
             // so +0x70 can be compared with its surrounding candidate-specific data.
             // This is passive memory observation only; it does not alter the row or
@@ -6730,7 +6618,7 @@ void AppendAddonCarSwapCandidate(void* self)
 
     using AddonCarSwapCandidateBuildFn =
         int (__thiscall*)(void* row, uint32_t initialVehicleId,
-                          uint32_t spawnParameter, uint32_t selectionKey,
+                          uint32_t paintResourceId, uint32_t selectionKey,
                           uint32_t noSpotKey, uint32_t reservedKey,
                           const void* transformA, const void* transformB);
     auto buildCandidate = reinterpret_cast<AddonCarSwapCandidateBuildFn>(
@@ -6743,7 +6631,29 @@ void AppendAddonCarSwapCandidate(void* self)
     for (uint32_t addonIndex = 0;
          addonIndex < g_addonDefinitionCount; ++addonIndex) {
         const AddonDefinition& definition = g_addonDefinitions[addonIndex];
-        const uint32_t spawnParameter = playerContextValue;
+
+        uint32_t paintResourceId = 0;
+        uint32_t paintSourceIndex = UINT32_MAX;
+        for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
+            const uintptr_t nativeRow =
+                object + 80u + static_cast<uintptr_t>(i) * 160u;
+            uint32_t nativeVehicleId = 0;
+            uint32_t nativePaintId = 0;
+            if (!ReadU32(nativeRow + 0x64, nativeVehicleId) ||
+                nativeVehicleId != definition.donorVehicleId ||
+                !ReadU32(nativeRow + 0x70, nativePaintId) ||
+                nativePaintId == 0 || nativePaintId == 0xFFFFFFFFu)
+                continue;
+            paintResourceId = nativePaintId;
+            paintSourceIndex = i;
+            break;
+        }
+        if (!paintResourceId) {
+            if (hit <= 16)
+                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=donor-paint-not-found vehicle=%u donor=%u",
+                     hit, definition.vehicleId, definition.donorVehicleId);
+            continue;
+        }
 
         const int32_t candidateIndex = static_cast<int32_t>(nextCandidateCount);
         const uintptr_t row = object + 80u +
@@ -6751,22 +6661,22 @@ void AppendAddonCarSwapCandidate(void* self)
         if (traceCandidateBuild) {
             LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-input hit=%u vehicle=%u row=%08X args={initial:0,spawn:%08X,selection:%u,noSpot:0,reserved:0} transforms={%08X,%08X}",
                  hit, definition.vehicleId, static_cast<uint32_t>(row),
-                 spawnParameter, definition.vehicleId,
+                 paintResourceId, definition.vehicleId,
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(transformA)),
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(transformB)));
         }
         const int buildResult =
-            buildCandidate(reinterpret_cast<void*>(row), 0, spawnParameter,
+            buildCandidate(reinterpret_cast<void*>(row), 0, paintResourceId,
                            definition.vehicleId, 0, 0, transformA, transformB);
 
         uint32_t key = 0, vehicleId = 0, spatialKeyA = 0, spatialKeyB = 0;
-        uint32_t spawnAfter = 0, transformMode = 0, state = 0;
+        uint32_t paintAfter = 0, transformMode = 0, state = 0;
         const bool rowReadable =
             ReadU32(row + 0x60, key) &&
             ReadU32(row + 0x64, vehicleId) &&
             ReadU32(row + 0x68, spatialKeyA) &&
             ReadU32(row + 0x6C, spatialKeyB) &&
-            ReadU32(row + 0x70, spawnAfter) &&
+            ReadU32(row + 0x70, paintAfter) &&
             ReadU32(row + 0x74, transformMode) &&
             ReadU32(row + 0x78, state);
         uint32_t transformWords[8]{};
@@ -6776,7 +6686,7 @@ void AppendAddonCarSwapCandidate(void* self)
             LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-output hit=%u vehicle=%u result=%d readable=%u row=%08X keys={%08X,%u,%08X,%08X,%08X} mode=%08X state=%08X transforms={%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X}",
                  hit, definition.vehicleId, buildResult, rowReadable ? 1u : 0u,
                  static_cast<uint32_t>(row), key, vehicleId, spatialKeyA,
-                 spatialKeyB, spawnAfter, transformMode, state,
+                 spatialKeyB, paintAfter, transformMode, state,
                  transformWords[0], transformWords[1], transformWords[2], transformWords[3],
                  transformWords[4], transformWords[5], transformWords[6], transformWords[7]);
         }
@@ -6784,14 +6694,14 @@ void AppendAddonCarSwapCandidate(void* self)
             rowReadable &&
             key == definition.vehicleId && vehicleId == 0 &&
             spatialKeyA == 0 && spatialKeyB == 0 &&
-            spawnAfter == spawnParameter && transformMode == 0xFFFFFFFFu &&
+            paintAfter == paintResourceId && transformMode == 0xFFFFFFFFu &&
             state == 0;
         if (!rowReady) {
             if (hit <= 16)
                 LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation vehicle=%u row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,spawn:%08X,transform:%08X,state:%u}",
                      hit, definition.vehicleId, static_cast<uint32_t>(row),
                      key, vehicleId, spatialKeyA, spatialKeyB,
-                     spawnAfter, transformMode, state);
+                     paintAfter, transformMode, state);
             continue;
         }
 
@@ -6800,10 +6710,10 @@ void AppendAddonCarSwapCandidate(void* self)
         g_addonCarSwapCandidateIndices[addonIndex].store(
             candidateIndex, std::memory_order_release);
         if (hit <= 16) {
-            LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X vehicle=%u index=%d count=%u->%u nativeBase=%u row=%08X spawn=%08X",
+            LOGF("[addon][carswap-addon-candidate] result=ADDED hit=%u hsm=%08X vehicle=%u index=%d count=%u->%u nativeBase=%u row=%08X paint=%08X",
                  hit, static_cast<uint32_t>(object), definition.vehicleId,
                  candidateIndex, nextCandidateCount, nextCandidateCount + 1,
-                 nativeCandidateBase, static_cast<uint32_t>(row), spawnParameter);
+                 nativeCandidateBase, static_cast<uint32_t>(row), paintResourceId);
         }
         ++nextCandidateCount;
     }
@@ -6858,20 +6768,14 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         return;
     }
 
-    // The target setter runs immediately before the native HSM consumes the
-    // selected candidate. Refresh +0x70 from the same player entity accessor
-    // used by sub_758F00, so the candidate context stays paired with the latest
-    // player transform even if the player vehicle/entity changed after table build.
-    uint32_t playerEntityIndex = 0xFFFFFFFFu;
-    uint32_t playerContextValue = 0;
-    uintptr_t playerEntityObject = 0;
-    uint32_t playerEntityField164 = 0;
-    uint32_t playerEntityField168 = 0;
-    if (!ReadAddonPlayerEntityContext(hsmObject, playerEntityIndex,
-                                      playerContextValue, playerEntityObject,
-                                      playerEntityField164, playerEntityField168)) {
+    // +0x70 must remain a VehiclePaint resource key from this ADDON's donor
+    // palette. The current player entity's paint is unrelated and must not be
+    // copied when the selected ADDON differs from the player's current car.
+    uint32_t paintResourceId = 0;
+    if (!ReadU32(row + 0x70, paintResourceId) ||
+        paintResourceId == 0 || paintResourceId == 0xFFFFFFFFu) {
         WriteU32Checked(row + 0x64, 0);
-        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=player-entity-context vehicle=%u index=%d",
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=invalid-donor-paint vehicle=%u index=%d",
              targetKey, candidateIndex);
         return;
     }
@@ -6880,22 +6784,19 @@ void ArmAddonCarSwapCandidate(uint32_t targetKey)
         WriteMemoryChecked(row + 0x40, transformA, sizeof(transformA));
     const bool orientationWritten =
         WriteMemoryChecked(row + 0x50, transformB, sizeof(transformB));
-    const bool contextWritten =
-        WriteU32Checked(row + 0x70, playerContextValue);
     const bool vehicleWritten =
-        positionWritten && orientationWritten && contextWritten &&
+        positionWritten && orientationWritten &&
         WriteU32Checked(row + 0x64, definition.vehicleId);
     if (!vehicleWritten) {
         WriteU32Checked(row + 0x64, 0);
-        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write vehicle=%u index=%d writes={position:%u,orientation:%u,context:%u}",
+        LOGF("[addon][carswap-addon-candidate] action=arm result=SKIP reason=row-write vehicle=%u index=%d writes={position:%u,orientation:%u}",
              targetKey, candidateIndex, positionWritten ? 1u : 0u,
-             orientationWritten ? 1u : 0u, contextWritten ? 1u : 0u);
+             orientationWritten ? 1u : 0u);
         return;
     }
 
-    LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player context=%08X entityIndex=%u",
-         definition.vehicleId, candidateIndex, playerContextValue,
-         playerEntityIndex);
+    LOGF("[addon][carswap-addon-candidate] action=arm result=READY vehicle=%u index=%d transform=player paintResource=%08X",
+         definition.vehicleId, candidateIndex, paintResourceId);
 }
 
 int __fastcall HookedCarSwapCandidateTableBuild(void* self, void* edx)
