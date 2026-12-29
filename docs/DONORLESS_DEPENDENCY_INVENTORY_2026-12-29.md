@@ -191,10 +191,10 @@ The descriptor lookup is no longer an arbitrary unknown key/value map: BNDL `typ
 The static path has now established the full ResourceID lookup pair, BNDL type_id→handler-descriptor mapping, the special 0x20 alignment lookup, import_offset use, child ResourceID resolution and raw-offset relocation, and stream-to-context selection. It has **not** yet established:
 - the complete set of BNDL `type_id`→handler descriptor objects and their vtable implementations; the meaning/constraints of the special `0x20` alignment value beyond power-of-two round-up arithmetic;
 - how the selected stream context is associated with HI versus LO at the outer bundle-load boundary;
-- how package identity and parent resource context constrain child lookups across attached contexts and asynchronous Queue2 requests;
+- the HI/LO selection policy and its association with the stream-specific contexts;
 - how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
 
-The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interface, chunk-buffer alignment role and import-child materialization are now partly established. The remaining blocker is **per-type handler implementations from the full data image + explicit package-owned ID isolation + HI/LO association**.
+The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interface, chunk-buffer alignment role and import-child materialization are now partly established. The remaining blocker is **per-type handler implementations from the full data image + HI/LO association + package/shared ownership classification**. Parent-context scoping is no longer an unknown: child lookup is manager-wide.
 
 ## 7. Priority and next static action
 
