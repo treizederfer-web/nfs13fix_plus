@@ -6556,10 +6556,9 @@ void AppendAddonCarSwapCandidate(void* self)
     const bool traceCandidateBuild =
         g_enableCarSwapCandidateBuildTrace.load(std::memory_order_relaxed) && hit <= 2;
 
-    // Candidate +0x70 is a VehiclePaint resource key, not an entity context.
-    // Resolve a valid paint key from the configured donor's native HSM rows;
-    // this keeps the donor-backed ADDON inside the donor's VehiclePaint palette.
-
+    // Candidate +0x70 is a VehiclePaint resource key, not a player context.
+    // Pick the first valid native HSM paint row for this donor deterministically.
+    // This is a safe donor-palette member, not a claim about the native default.
     if (traceCandidateBuild) {
         LOGF("[addon][carswap-candidate-build] mode=passive phase=native-table hit=%u hsm=%08X count=%u nativeBase=%u addonCount=%u",
              hit, static_cast<uint32_t>(object), candidateCount,
@@ -6568,13 +6567,13 @@ void AppendAddonCarSwapCandidate(void* self)
         for (uint32_t i = 0; i < nativeCandidateBase; ++i) {
             const uintptr_t nativeRow =
                 object + 80u + static_cast<uintptr_t>(i) * 160u;
-            uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, spawn = 0;
+            uint32_t keyA = 0, vehicleId = 0, keyB = 0, field6C = 0, paint = 0;
             const bool readable =
                 ReadU32(nativeRow + 0x60, keyA) &&
                 ReadU32(nativeRow + 0x64, vehicleId) &&
                 ReadU32(nativeRow + 0x68, keyB) &&
                 ReadU32(nativeRow + 0x6C, field6C) &&
-                ReadU32(nativeRow + 0x70, spawn);
+                ReadU32(nativeRow + 0x70, paint);
             bool donorRow = false;
             if (readable) {
                 for (const AddonDefinition& definition : g_addonDefinitions) {
@@ -6585,10 +6584,10 @@ void AppendAddonCarSwapCandidate(void* self)
                 }
             }
             if (i < 32 || donorRow) {
-                LOGF("[addon][carswap-candidate-build] mode=passive phase=native-row hit=%u index=%u row=%08X readable=%u donor=%u keys={%08X,%u,%08X,%08X,%08X}",
+                LOGF("[addon][carswap-candidate-build] mode=passive phase=native-row hit=%u index=%u row=%08X readable=%u donor=%u keys={%08X,%u,%08X,%08X,paint:%08X}",
                      hit, i, static_cast<uint32_t>(nativeRow),
                      readable ? 1u : 0u, donorRow ? 1u : 0u,
-                     keyA, vehicleId, keyB, field6C, spawn);
+                     keyA, vehicleId, keyB, field6C, paint);
             }
             // For donor-matching rows, capture the complete 160-byte HSM candidate
             // so +0x70 can be compared with its surrounding candidate-specific data.
@@ -6654,12 +6653,17 @@ void AppendAddonCarSwapCandidate(void* self)
                      hit, definition.vehicleId, definition.donorVehicleId);
             continue;
         }
+        if (traceCandidateBuild) {
+            LOGF("[addon][carswap-candidate-build] mode=passive phase=donor-paint hit=%u vehicle=%u donor=%u paint=%08X nativeRowIndex=%u selection=first-valid-donor-row",
+                 hit, definition.vehicleId, definition.donorVehicleId,
+                 paintResourceId, paintSourceIndex);
+        }
 
         const int32_t candidateIndex = static_cast<int32_t>(nextCandidateCount);
         const uintptr_t row = object + 80u +
             static_cast<uintptr_t>(candidateIndex) * 160u;
         if (traceCandidateBuild) {
-            LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-input hit=%u vehicle=%u row=%08X args={initial:0,spawn:%08X,selection:%u,noSpot:0,reserved:0} transforms={%08X,%08X}",
+            LOGF("[addon][carswap-candidate-build] mode=passive phase=addon-input hit=%u vehicle=%u row=%08X args={initial:0,paint:%08X,selection:%u,noSpot:0,reserved:0} transforms={%08X,%08X}",
                  hit, definition.vehicleId, static_cast<uint32_t>(row),
                  paintResourceId, definition.vehicleId,
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(transformA)),
@@ -6698,7 +6702,7 @@ void AppendAddonCarSwapCandidate(void* self)
             state == 0;
         if (!rowReady) {
             if (hit <= 16)
-                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation vehicle=%u row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,spawn:%08X,transform:%08X,state:%u}",
+                LOGF("[addon][carswap-addon-candidate] result=SKIP hit=%u reason=row-validation vehicle=%u row=%08X fields={key:%u,vehicle:%u,spatial:%u/%u,paint:%08X,transform:%08X,state:%u}",
                      hit, definition.vehicleId, static_cast<uint32_t>(row),
                      key, vehicleId, spatialKeyA, spatialKeyB,
                      paintAfter, transformMode, state);
