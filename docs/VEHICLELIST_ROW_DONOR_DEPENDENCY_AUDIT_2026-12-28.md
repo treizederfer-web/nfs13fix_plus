@@ -832,3 +832,15 @@ Les noms normalisés de toutes les fonctions et globals CarSwap/VehiclePaint son
 - `sub_75D590` (`0x0075D590`) → `CarSwap_BeginTransition_75D590`; `sub_73B520` (`0x0073B520`) → `CarSwap_ValidateCandidateTargetKey_73B520`.
 
 Attention : les anciens labels documentaires `sub_594560`, `sub_761C20` et `sub_761F40` sont des adresses intérieures et non des frontières de fonction dans l'IDB courant ; commentaires IDA ajoutés. Ne pas les utiliser comme nom de fonction autonome.
+
+
+## Normalisation IDA — compléments CarSwap / HSM (29 décembre 2026)
+
+Le registre central [IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md) couvre maintenant les fonctions lifecycle candidats qui étaient encore désignées par leurs noms sub_ :
+
+- `sub_75D290` (`0x0075D290`) → `CarSwap_UpdateCandidateStateAndEligibility_75D290`.
+- `sub_758B00` (`0x00758B00`) → `CarSwap_ResetCandidateById_758B00` ; `sub_63D410` (`0x0063D410`) → `HSM_ResetIndexedStateSlot_63D410`.
+- `sub_8188E0` (`0x008188E0`) → `CarSwap_DispatchStateEventByHashedName_8188E0`.
+- `sub_66F950`, `sub_76A480`, `sub_84CF70`, `sub_844660` portent désormais des noms décrivant explicitement la taille/type des records qu'ils ajoutent aux files.
+
+Ne pas surinterpréter `EntityTable_ReadOpaqueField164_83BED0` : seul le read à l'offset `+0x164` est certain ; le sens du champ reste ouvert. Aucun changement de code runtime.
