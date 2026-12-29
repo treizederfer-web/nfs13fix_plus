@@ -386,3 +386,18 @@ Le verrou audio est partiellement fermé par la combinaison des rapports cross-B
 Le scan global cross-BNDL antérieur résout les valeurs imbriquées et les imports type `0x207`, mais il ne filtre pas les 235 ResourceIDs pair-local non résolus du ResourceGraph v3 GT-R. Il faut exécuter le scanner `--resource-graph-report` contre le root BNDL complet comme documenté dans `GTR_435169_RESOURCE_GRAPH_V3_2026-12-28.md` ; aucun rapport GTR global n'est actuellement disponible. Les 235 imports restent donc non classés, pas « manquants ».
 
 Statut : preuve statique et documentation seulement. Aucun changement de code runtime, hook, build ou test en jeu.
+
+---
+
+## IDA Chameleon : noms de symboles normalisés (29 décembre 2026)
+
+L'IDB actif `NFS13_dump.exe.i64` utilise désormais les noms documentés dans le registre central [IDA symbol rename register](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md). Les alias principaux de cet inventaire sont :
+
+- `sub_AD0FD0` à `0x00AD0FD0` → `BNDL_ResolveResourceID_Thunk_AD0FD0` (thunk, cible externe ; voir la note du registre).
+- `sub_AD2AC0` à `0x00AD2AC0` → `BNDL_MaterializeChildImports_AD2AC0`.
+- `sub_AD11D0` à `0x00AD11D0` → `BNDL_BuildTypeHandlerRegistry_AD11D0`; `sub_ACFDE0` à `0x00ACFDE0` → `BNDL_FindTypeHandlerByID_ACFDE0`.
+- `sub_AD27F0` à `0x00AD27F0` → `BNDL_ConstructResourceRecord_AD27F0`; `sub_ADEB10` à `0x00ADEB10` → `BNDL_ParseBundleResourceTable_ADEB10`.
+- `sub_AD1AC0` à `0x00AD1AC0` → `BNDL_AllocateAlignedChunk_AD1AC0`; `sub_AD2650` à `0x00AD2650` → `BNDL_AllocateRecordChunks_AD2650`.
+- `off_FA18F0` à `0x00FA18F0` → `Handler_Model_vtbl_FA18F0`; `off_FA1D90` à `0x00FA1D90` → `Handler_ConvexHull_vtbl_FA1D90`; `off_FA1C50` à `0x00FA1C50` → `Handler_VehicleSound_vtbl_FA1C50`.
+
+Le registre donne la totalité des 135 alias (110 fonctions + 25 données/vtables), l'ancien nom IDB, l'adresse exacte et les références statiques. Les routines Model/VehicleSound/Wave/WaveContainerTable/SurfaceSounds qui n'ont pas de frontière fonction dans l'IDB restent annotées mais non renommées.
