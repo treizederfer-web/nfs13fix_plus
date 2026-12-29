@@ -335,3 +335,10 @@ The pair behavior seen in `sub_651460), `sub_64AD00) and `sub_643B40) applies to
 NFS13Fix Plus source commit `7628c4a9892a37102871de9122924582d39e129b`; Windows x86 CI [52318932676](https://github.com/treizederfer-web/nfs13fix_plus/actions/runs/52318932676) passed. Artifact ID `18059941587`, ZIP SHA-256 `0f2b43725d3f5847dfb1cd8ef8103fcafedc1d605b71328f704d96670098bd6e`, ASI SHA-256 `af5d1050c861dfcc44a8598d6fd8f1d46f756e7215354dafcb476db548ea7895`.
 
 The bounded passive log now records raw player entity fields `+0x164/+0x168), the object address, and comparison with the native `sub_83BED0) output. It does not feed the ADDON builder or change game state. Runtime test remains pending.
+
+
+## IDA — symboles EntityTable et CarSwap ajoutés
+
+Le registre IDA central [IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md) contient maintenant les helpers de lecture de contexte EntityTable : `EntityTable_ResolveObjectByRelativeIndex_571160` (`sub_571160`), `EntityTable_ReadOpaqueField164_83BED0` (`sub_83BED0`) et `EntityTable_GetObjectByIndex_5EA5D0` (`sub_5EA5D0`). `dword_10EDB68` est renommé `EntityObjectPointerTable_10EDB68`. Le champ +0x164 reste explicitement opaque ; aucune sémantique non prouvée n'a été ajoutée.
+
+Le même lot ajoute `CarSwap_DispatchStateEventByHashedName_8188E0`, `CarSwap_UpdateCandidateStateAndEligibility_75D290` et `CarSwap_ResetCandidateById_758B00`. Total actuel de l'IDB : 152 noms symboliques normalisés.
