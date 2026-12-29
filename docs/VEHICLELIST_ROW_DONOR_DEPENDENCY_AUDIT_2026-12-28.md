@@ -615,7 +615,7 @@ The PC BND2 resource-table entry has stride `0x48`:
    - input type-descriptor value `+0x2C` → record `+0x38`;
    - input BNDL `import_offset` `+0x30` → record `+0x3C`.
    The original BNDL `type_id` is therefore a descriptor-map lookup key; it is **not** copied as the same numeric value into record `+0x3C`.
-5. The same parser calls `sub_ACFDE0` a second time at VA `0x00ADEDC6` with constant `0x20`. It reads the returned descriptor's `+0x28` member and places that value in parser input `+0x18`, which `sub_AD27F0` copies into runtime record `+0x18`. The semantic name of this special descriptor and of record `+0x18` remains unresolved.
+5. The same parser calls `sub_ACFDE0` a second time at VA `0x00ADEDC6` with constant `0x20`. It reads the returned descriptor's `+0x28` member and places that value in parser input `+0x18`, which `sub_AD27F0` copies into runtime record `+0x18`. The record `+0x18` value is consumed by the four chunk-buffer allocation calls as an alignment/granularity parameter (see section 10.16); the exact Genesys field name and valid value set remain unknown.
 6. `sub_AD27F0` passes the full ResourceID low/high pair to the map insert helper. `sub_AD4810` searches the map by comparing both DWORDs.
 7. `sub_AD0FD0` (RVA `0x006D0FD0`, IDA VA `0x00AD0FD0`) searches the primary manager map and then attached bundle contexts. The current C++ Queue2 wrapper calls the second DWORD `resourceType`, but it is ResourceID.high32. The sound fallback predicate `resourceType==0` is therefore ResourceID.high32==0; the observed Physical root pair is low32=VehicleId / high32=`0x01000002`.
 
@@ -626,7 +626,7 @@ This corrects the former interpretation that the BNDL `type_id` is stored at run
 - `sub_ACFDD0` selects a context entry from a table with `0x210)-byte stride.
 - `sub_ADEB10` compares BNDL row stream `+0x43` with the active stream and switches to the corresponding context when required.
 - `sub_AD29C0` resolves imports from the full ResourceID low/high pair and uses import-entry `raw_offset` at `+0x08` to choose an 8-byte handle relocation (high bit set) or the ordinary pointer relocation path.
-- The exact semantic type of the two `sub_ACFDE0` descriptor records, their consumers, HI/LO selection and parent context across asynchronous child requests remain open.
+- The exact descriptor classes/vtables, HI/LO selection and parent context across asynchronous child requests remain open.
 
 ## 10.14 — 2026-12-29 static reverse: native paint validation/default and package-owned one-paint palette
 
@@ -752,3 +752,33 @@ The first safe constructor is **template-preserving**, not from-scratch material
 5. Unit-test schema offsets, field types, import handles, BNDL entry metadata, HI/LO identity and `Bundle.save(verify=True)` read-back before any runtime integration.
 
 The candidate silver seed is a **known vanilla template**, not a proven neutral PBR material. A material neutral-from-scratch and editable metallic/clearcoat/roughness controls remain unresolved.
+
+
+## 10.16 — 2026-12-29 static reverse: resource handler vtable, chunk alignment and nested import fixups
+
+This section follows the BNDL `type_id` descriptor into the resource-record lifecycle. It is static PC disassembly only; no runtime behavior or code was changed.
+
+### A. `record+0x38` is a resource-type handler interface
+
+- `sub_ACFE80` (`0x00ACFE80`) loops attached contexts, filters resource-record state byte `2`, reads the handler pointer at `record+0x38`, and checks `handler+0x24 == 1`.
+- If enabled, it calls handler vtable slot `+0x1C` with the first chunk buffer at `record+0x28` and one additional argument passed by its caller. The only direct callsite to this dispatcher in the scanned `.text` is `0x0086CFB9`, inside the function at `0x0086CF80`.
+- Cleanup paths call the same handler vtable slot `+0x18` with `record+0x28`. Directly observed in `sub_AD2710` (`0x00AD2710`), `sub_AD0E50` (`0x00AD0E50`) and other context teardown code.
+- Therefore the descriptor chosen by BNDL `type_id` is not merely descriptive metadata: it is a polymorphic type-specific handler interface. Slot `+0x1C` is the processing/dispatch method; slot `+0x18` is the cleanup/release method. The method names and concrete handler classes remain unknown.
+
+### B. `record+0x18` is an allocation alignment/quantum parameter
+
+- The parser's special `sub_ACFDE0(0x20)` result contributes its member `+0x28` to parser input `+0x18`, which is copied into resource record `+0x18` by `sub_AD27F0`.
+- During resource-record registration, `sub_AD27F0` calls `sub_AD2650` (`0x00AD2650`) with the newly constructed record. `sub_AD2650` processes four chunk buffers with sizes stored in record `+0x08/+0x0C/+0x10/+0x14`.
+- For each nonzero chunk, `sub_AD2650` calls `sub_AD1AC0` (`0x00AD1AC0`) and passes record `+0x18` as that allocator's third argument.
+- At the start of `sub_AD1AC0`, that argument is used in `(requestedSize + alignment - 1) & ~(alignment - 1)` before the allocation path is selected. This is strong evidence that record `+0x18` supplies the chunk-buffer alignment or allocation granularity. Its exact Genesys field name and supported values are not yet proven; the allocator has a distinct branch for values `<= 0x10`.
+
+### C. Nested import materialization
+
+- `sub_AD2AC0` (`0x00AD2AC0`) iterates attached contexts and resource records whose state flag has bit `2` set. Per-context import counts are read from `context+0x160[index]`.
+- For each record, the import table begins at `record+0x28 + record+0x3C` (chunk-data buffer plus the BNDL `import_offset` copied into record `+0x3C`). Each serialized import entry is 16 bytes: ResourceID low/high at `+0x00/+0x04`, `raw_offset` at `+0x08`.
+- Each child is resolved by calling `sub_AD0FD0` with the import's full ResourceID low/high pair. If `raw_offset` has its high bit set, the routine patches an 8-byte handle slot in the parent chunk buffer; otherwise it writes the child's chunk-data pointer (`childRecord+0x28`) into a 4-byte pointer slot.
+- This proves that the resource manager materializes BNDL dependency edges as child ResourceID lookups and pointer/handle fixups. It does not yet prove whether a child must resolve from the same package/HI-LO context as its parent or may resolve from any attached context.
+
+### D. Next static question
+
+Identify how the BNDL `type_id`→handler table is populated, then map handler vtable implementations for the essential resource types (GenesysObject, Model, ConvexHull, VehicleSound). At the same time, prove whether `sub_AD2AC0` child lookup is restricted by the parent context or uses a manager-wide search across all attached contexts. This determines whether the native manager can safely isolate two autonomous ADDON package graphs without cross-contamination.
