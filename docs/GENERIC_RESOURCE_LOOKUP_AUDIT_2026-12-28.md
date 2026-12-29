@@ -717,3 +717,15 @@ Observed dependencies:
 The local GT-R Model→Renderable→Material→Texture/SamplerState subgraph and the ConvexHull leaf payloads have structural/stream evidence, but the package cannot be certified fully autonomous while 87 Material imports per variant and the other 148 pair-local unresolved imports per variant lack ownership classification. HI and LO graphs must remain distinct.
 
 The engine has handlers for VehicleSound/Ginsu/Wave/WaveContainerTable, but their presence in the registry does not prove that the GT-R package contains these resources. The Genesys Vehicle_Sound GCIDs +0x10/+0x18 are not yet crosswalked to their BNDL ResourceIDs or runtime sound keys. Next static step: trace the producer/consumer of those two GameChangerIDs and map vehicle/competitor audio runtime keys to exact BNDL ResourceIDs, type_ids, stream and owner. Keep global incoming import classification of the 235 pair-unresolved imports open. No hooks, runtime changes or in-game tests while these static paths remain open.
+
+---
+
+## Mise à jour 2026-12-29 — consommateurs de Vehicle_Sound et séparation des clés audio
+
+Les fonctions IDA `sub_5776A6` (`0x005776A6`) et `sub_6077C0` (`0x006077C0`) appellent `sub_ADCDA0` avec la clé `0x226BE` et le chemin `Sound/MetalCar.bndl` (`off_10C46F4` et `off_10C4D1C` pointent tous deux vers cette chaîne). Cette valeur correspond au champ scalaire Genesys `Vehicle_Sound` `0x771E695D`, résolu en unique ResourceID de type `0x15` dans `SOUND/METALCAR.BNDL` par le catalogue cross-BNDL.
+
+Le tableau Genesys `Vehicle_Sound` `0x5B91DF69` (`+0x20`, count `+0x24`) fournit séparément les Wave `0x01000000001D1C65/67/68` type `0x81` pour le GT-R HI. Les ressources BNDL type `0x207 VehicleSound` ont leurs propres tables d'import vers Waves/GenesysObject : ne pas traiter le scalaire, les références Wave et les ResourceID de VehicleSound comme une clé unique.
+
+`sub_6077C0` transforme chaque ID du tableau TrafficData en `%d_COMPETITORSOUND`, le hash via `sub_ACEEA0`, et forme les demandes audio competitor. La relation exacte avec les clés ADDON `_competitorsound` de NFS13Fix n'est pas démontrée. Le champ payload `Vehicle_Sound+0x18=0x22FFC` n'a pas de correspondance IDA probante ; `+0x14=0x6A40C` concorde avec le low32 du ResourceID propriétaire.
+
+Enfin, le global cross-BNDL catalog scan de 2 067 BNDL a résolu les 2 237 arêtes filtrées sur les références nested et les ressources source `0x207`, mais il n'incluait pas le filtre exact des 235 imports unresolved du rapport ResourceGraph v3 GT-R. Leur classification package-owned/game-shared demeure en attente d'un scan exact via `--resource-graph-report` sur le root complet. Cela ne constitue pas un échec du resolver ni une preuve d'absence.
