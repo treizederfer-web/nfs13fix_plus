@@ -147,7 +147,17 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 - `sub_ADEB10` reads each BNDL row's stream at `+0x43`. If it differs from the active stream selection, it follows a stream-indexed context path using `sub_ACFDD0`.
 - The current Queue2 C++ hook calls its second DWORD parameter `resourceType`. Static code shows that it is ResourceID.high32. The sound fallback predicate `resourceType==0` is therefore `ResourceID.high32==0`. The observed Physical root uses low32=VehicleId / high32=`0x01000002`.
 
-### 6.4 Descriptor dispatch and chunk allocation — newly traced
+### 6.4 Descriptor lookup evidence
+
+`sub_ACFDE0` has only two direct callsites in the scanned PC `.text`:
+- `0x00ADECDE` inside `sub_ADEB10`: the caller loads the BNDL row DWORD at `row+0x3C` (the BNDL `type_id`) into the argument register and calls `sub_ACFDE0`. The helper searches its local 8-byte key/value table and returns the second DWORD for that `type_id`. The return is saved into the parser's local resource-description structure and participates in the subsequent record-preparation path. This is strong evidence that the first table is a **BNDL type_id → parser descriptor value** map.
+- `0x00ADEDC6` in the same parser: the caller passes constant `0x20` to the same helper. The returned pointer-like value is dereferenced at `+0x28` and copied into the subsequent resource preparation structure. The semantic label of this special `0x20` entry and its `+0x28` field are not established yet; do not call it a parser callback/function pointer without more proof.
+
+The descriptor lookup is no longer an arbitrary unknown key/value map: BNDL `type_id` selects a handler descriptor stored in record `+0x38`; special key `0x20` supplies the allocation alignment value stored in record `+0x18`. The descriptor's full class/vtable mapping remains unresolved, but the dispatch (`+0x1C`) and cleanup (`+0x18`) vtable roles are observed. The record `+0x18` value is consumed as a rounding/alignment parameter by the four chunk-buffer allocation paths.
+
+`sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
+
+### 6.5 Descriptor dispatch, chunk allocation and child materialization
 
 **The two descriptor values now have distinct native roles:**
 
@@ -161,15 +171,6 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 - Each 16-byte import entry provides the full ResourceID low/high pair at `+0x00/+0x04` and `raw_offset` at `+0x08`. The function resolves the child by calling `sub_AD0FD0` with that ResourceID pair. If `raw_offset` has the high bit set, it patches an 8-byte handle slot in the parent's chunk buffer; otherwise it writes the child's chunk-data pointer (`child record+0x28`) into the 4-byte pointer slot.
 - This is direct static evidence that the native BNDL import graph is materialized recursively/through child ResourceID lookups, rather than only loading root objects. The exact context scope of the child lookup is clarified in §6.6 below: it is manager-wide, not parent-scoped.
 
-### 6.4 Descriptor lookup evidence
-
-`sub_ACFDE0` has only two direct callsites in the scanned PC `.text`:
-- `0x00ADECDE` inside `sub_ADEB10`: the caller loads the BNDL row DWORD at `row+0x3C` (the BNDL `type_id`) into the argument register and calls `sub_ACFDE0`. The helper searches its local 8-byte key/value table and returns the second DWORD for that `type_id`. The return is saved into the parser's local resource-description structure and participates in the subsequent record-preparation path. This is strong evidence that the first table is a **BNDL type_id → parser descriptor value** map.
-- `0x00ADEDC6` in the same parser: the caller passes constant `0x20` to the same helper. The returned pointer-like value is dereferenced at `+0x28` and copied into the subsequent resource preparation structure. The semantic label of this special `0x20` entry and its `+0x28` field are not established yet; do not call it a parser callback/function pointer without more proof.
-
-The descriptor lookup is no longer an arbitrary unknown key/value map: BNDL `type_id` selects a handler descriptor stored in record `+0x38`; special key `0x20` supplies the allocation alignment value stored in record `+0x18`. The descriptor's full class/vtable mapping remains unresolved, but the dispatch (`+0x1C`) and cleanup (`+0x18`) vtable roles are observed. The record `+0x18` value is consumed as a rounding/alignment parameter by the four chunk-buffer allocation paths.
-
-`sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
 ### 6.6 Manager-wide child lookup, package isolation and registry source
 
 **The native child resolver is not parent-context constrained:**
