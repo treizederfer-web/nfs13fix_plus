@@ -410,24 +410,18 @@ The complete PC executable was used to verify the event routing and the exact ca
 
 The earlier `NFS13Fix.log` does not contain a child-selection activation hit because `HookedEasyDriveChildSelect` has no hit counter or selection log. The native `sub_803C60` function is called directly from this hook and is not wrapped by the logging-only helper `HookedEasyDriveSelectedChildActivate`. Therefore the absence of an activation line in that log is **not evidence** that the child was not selected or that the callback did not run. This supersedes the earlier "missing activation hit" interpretation in section 10.5.
 
-## 10.7 Candidate context parity — replace donor-row borrowing with player entity context
+## 10.7 Historical candidate-context hypothesis — superseded by the 2026-12-29 VehiclePaint reverse
 
-The full native candidate and transition path was traced far enough to remove the unsupported "first donor row" context choice.
+The earlier interpretation that candidate +0x70 must be the player's entity context was based on a correlation through entity+0x164. That interpretation is superseded by the later native resource-graph review documented in section 10.12.
 
-- Native HSM table builder `sub_747AA0` writes each native candidate row's `+0x70` from the associated entity object's `+0x164`.
-- `sub_83BED0`, called by `sub_758F00`, resolves the current player's entity object and returns that exact `+0x164` value using the player's profile entity index at `profile+0xA0`.
-- `sub_758F00` consumes the selected candidate row's VehicleId at `+0x64` and context at `+0x70` together, forwarding them to the executable's external/patched routine at `sub_6C2020`. The complete implementation of that external routine is not present in the captured main-image dump; do not invent its internal semantics.
-- The ADDON candidate uses the player's transform, not the donor's entity transform. Therefore its context must be paired with the current player entity context obtained through `sub_83BED0`, rather than the first donor-matching native row's unrelated `+0x70`.
-- Runtime log SHA `ebeb9c0b915ceb57cb047edf4cd89de683ae9b21` confirms the helper's expected correspondence in the captured session: `sub_83BED0`/entity `+0x164 = 0x00124628`, matching the current profile VehicleId `1085007` in row 34. The donor rows are not unique and carry three different contexts.
-- Source commit `6c6d066bd3d466ececf0c18b84121bf37ec606fa` changes `AppendAddonCarSwapCandidate` to initialize synthetic candidate `+0x70` from `ReadAddonPlayerEntityContext`, not the first donor row.
-- Source commit `73f278dec007cf02588b948f94ebaba6441d7b09` refreshes `+0x70` again inside `ArmAddonCarSwapCandidate`, immediately before arming `+0x64` with the ADDON VehicleId. The candidate is only marked active if the position transform, orientation transform, and context writes all succeed. This keeps the player transform and player entity context paired at the moment the native target is set.
-- Windows x86 CI for `73f278d` passed (run `52358976031`, artifact `18077610742`, archive SHA-256 `3d64eb29e3e005394189493d2db71e2ab47c22fb2479e3d56230de2ac18e234a`).
+Current correction:
+- sub_747AA0 copies the native descriptor DWORD at entry+0x10 into HSM candidate row+0x70; the related entry+0x1C DWORD is copied to row+0x64.
+- In the extracted GT-R 435169 HI/LO resource graph, the values associated with the native candidate +0x70 field correspond to VehiclePaint resource keys; each sampled VehiclePaint object's +0x74 UniqueId equals the low DWORD of its own 64-bit BNDL ResourceID.
+- sub_68C480 commits a selected customization object's resource value into the active vehicle slot context. It does not choose a default palette entry.
+- The current AppendAddonCarSwapCandidate therefore uses a donor-owned paint key as a temporary compatibility source; it no longer reads the player's entity+0x164 as its paint value. This still depends on the donor's palette and is not donorless.
+- The older player-context commits and log remain historical evidence about entity context, but they do not prove that entity+0x164 is the correct paint resource for a synthetic ADDON. Do not reintroduce that earlier assumption.
 
-### Remaining static work / final validation boundary
-
-- Continue static review of `sub_6C2020` callsites, the full target/transition state flow, and lifecycle/timer event producers where the binary permits. The captured function at `sub_6C2020` is an external/patched jump, so its body cannot be recovered from this image alone.
-- Do not add instrumentation or ask for another log while useful static reverse remains.
-- Once the complete static path and source implementation have been reviewed, perform one consolidated final in-game validation. The only live-only questions expected to remain are whether TimerRunning is set and the player lifecycle state is outside the blocked states at the actual selection instant, and whether the native external transition completes end-to-end.
+The exact universal meaning of the native descriptor's +0x10, the semantic contract of VehiclePaint+0x70, and the typed queue-2 lookup request for a paint are still open. See section 10.12 before changing the candidate's paint key.
 
 
 ## 10.8 Native transition event ordering and no-spot sentinel timing
@@ -470,7 +464,7 @@ At code path `0x761B75` in the HSM update:
 2. If set, it iterates the current HSM candidate rows (base `self+0x50`, stride `0xA0`). Rows with lifecycle state `+0x78 == 2` or `== 3` are cleaned with `sub_758B00`.
 3. It calls `sub_747AA0` to rebuild the native candidate catalogue.
 4. The source hook `HookedCarSwapCandidateTableBuild` wraps that exact native rebuild and calls `AppendAddonCarSwapCandidate` after the native function returns. The append routine resets its cached indices, appends the ADDON candidate to the rebuilt table, and — because the native target globals still equal the ADDON VehicleId — calls `ArmAddonCarSwapCandidate`.
-5. The append/re-arm therefore happens after the catalogue has been rebuilt and before the subsequent pending-target processing in the same HSM update path. The row is recreated at the new synthetic index and armed with the then-current player transform and player entity context.
+5. The append/re-arm therefore happens after the catalogue has been rebuilt and before the subsequent pending-target processing in the same HSM update path. The row is recreated at the new synthetic index; its transforms are refreshed from the player, while its +0x70 paint key remains the ADDON candidate's assigned resource key.
 6. The refresh path clears `byte_1179DDC` after `sub_747AA0` returns.
 
 This proves that the synthetic row is not expected to survive as the same memory/index across JackIt's refresh. It is deliberately reconstructed by our hook and re-armed using the fresh row pointer. The initial arm in `HookedCarSwapTargetSet` is followed by a second, authoritative arm during the refresh.
@@ -486,7 +480,7 @@ This proves that the synthetic row is not expected to survive as the same memory
 
 The current two-stage arming design is consistent with the native lifecycle:
 - `HookedCarSwapTargetSet`: arm the current ADDON row immediately after target storage.
-- `HookedCarSwapCandidateTableBuild`: reconstruct the ADDON row after native catalogue refresh and re-arm with fresh player context / transforms.
+- `HookedCarSwapCandidateTableBuild`: reconstruct the ADDON row after native catalogue refresh and re-arm with fresh player transforms / preserved ADDON paint key.
 
 No additional code change is indicated by this ordering. The remaining non-static boundary is the external/patched call reached by `sub_758F00` (`sub_6C2020)); final end-to-end behavior still requires one consolidated validation after static review is exhausted.
 
@@ -532,3 +526,85 @@ The parser is signed, but the child selector does **not** add or subtract one fr
 - The stale child-pointer guards from `4da5144` and `141ead7` remain valid; only their parsed-key equality condition changed from the incorrect decremented comparison to the exact native comparison.
 
 Keep the child-key and model-index semantics separate in future code and Addon Maker documentation.
+
+
+## 10.12 — 2026-12-29 static reverse: VehiclePaint source, native palette commit, and donorless package design
+
+This section is the current source of truth for the CarSwap HSM +0x70 paint-resource problem. It supersedes the earlier player-entity-context interpretation in section 10.7 and the related wording in older chronological notes.
+
+### A. Native sub_747AA0: HSM candidate source
+
+Static disassembly of sub_747AA0 (0x747AA0) establishes the native descriptor-to-HSM copies:
+- The function obtains the currently relevant vehicle/entity descriptor records through the manager's vehicle-list table.
+- For a descriptor pointer entry, it copies entry+0x1C into HSM row+0x64 (VehicleId).
+- It separately copies entry+0x10 into HSM row+0x70.
+- The HSM row stride is 0xA0; candidate +0x70 is therefore populated from an existing descriptor field, not computed from the player's transform or by enumerating the palette in this function.
+- The function resolves/validates entity state and transforms while building candidate rows, but it does not itself enumerate VehicleColourPalette or select a VehiclePaint import by array order.
+
+The GT-R resource extraction provides the key cross-check for the +0x70 interpretation: each of the six sampled paint objects has its own +0x74 UniqueId equal to the low 32 bits of that paint object's 64-bit BNDL ResourceID. The observed GT-R HSM paint values correspond to those resource keys. This supports treating the ADDON candidate +0x70 as the paint-resource key to be provided for the candidate. It does not yet prove the semantics of every unrelated field in the source descriptor or every VehiclePaint variant.
+
+### B. Native sub_68C480: selected customization value is committed, not defaulted
+
+Static disassembly of sub_68C480 (0x68C480) and its helper sub_6842D0 shows:
+- sub_6842D0 scans a nested customization-choice tree. It compares the requested selection key with each child object's DWORD at +0x14.
+- When a child is found, sub_68C480 obtains its stored resource value. It prefers child +0x1C when nonzero; otherwise it falls back to +0x0C, then +0x10 where present.
+- The chosen value is written to the active slot context at manager + 0x82B0 + slot * 0xD8, then native customization events are dispatched.
+- This is the commit path for an already-selected customization item. It does not walk the palette and does not establish that the first palette import is the default.
+
+Therefore the package must carry an explicit default paint identity, or a separately proven native default-selection field. Import order alone is not evidence of default selection.
+
+### C. GT-R 435169 HI/LO package graph — exact observed layout
+
+The extracted HI and LO BNDL payloads have the same relevant resource graph:
+- VehicleComponent ResourceID 0x010000000006A3E1, BNDL entry type 0x015, references VehicleColourPalette 0x010000000006A408 through its object import at +0x1C.
+- VehicleColourPalette ResourceID 0x010000000006A408, BNDL entry type 0x015, references schema 0x0100000000002AA0 and six VehiclePaint objects at:
+  - 0x0100000000124627
+  - 0x0100000000124660
+  - 0x010000000012465F
+  - 0x0100000000163210
+  - 0x010000000012462A
+  - 0x0100000000124661
+- Each of those six resources is a BNDL 0x015 Genesys object with one schema import, Genesys.Gen.VehiclePaint schema 0x2AA7. The extracted object payloads are 0xC0 bytes each.
+- In every one of the six sampled paint payloads, the UniqueId at object +0x74 exactly equals the low 32 bits of its own 64-bit ResourceID. The distinct UniqueId at +0x70 is not equal to that resource key; its semantic meaning is not yet established. Do not zero, reuse, or synthesize +0x70 without further field-level evidence.
+- VehicleColourPalette uses schema 0x2AA0 (schema size 0x1C). Its +0x10 field is schema-described as a pointer-to-array; its +0x14 field is pointer-to-array-to-pointer. The sample's import table contains the six paint references at offsets +0x1C through +0x44, and the sample byte at +0x19 is 6. The exact semantics and safe rewrite rules for the secondary +0x14 structure still require reverse; do not silently discard or fabricate it.
+- HI and LO contain the same six paint IDs and import topology. A package generator must preserve matching IDs/import relationships across both variants.
+
+No evidence establishes that the first paint import is the default. The +0x19 = 6 observation is consistent with the six-entry palette but is not, on its own, a sufficient construction rule for a one-entry palette.
+
+### D. Native resource resolver — package-local exposure is structurally possible
+
+The resource manager disassembly establishes:
+- sub_6D27F0 copies a resource record's first two DWORDs into the resource-record table and inserts that (DWORD key, DWORD type) pair into the manager's lookup map at manager+0x198.
+- sub_6D0FD0 first searches the current bundle/context map. If no valid record is found, it iterates the associated bundle contexts (+0x170, count +0x16C) and searches their maps.
+- The local-first/associated-bundle search means a resource embedded in the ADDON's own BNDL can be visible through the game's normal resource-manager context model once the correct record is parsed and indexed.
+- Important distinction: the BNDL entry's type_id (0x015 for the sampled Genesys objects) and the queue-2 lookup argument named resourceType in NFS13Fix are separate fields in the current evidence. The exact translation from a BNDL object entry into the second DWORD used in the runtime (key,type) map, and the precise (paint key,resourceType) query for VehiclePaint, have not yet been proved. Do not assume that 0x015 is the correct runtime query type.
+- Current HookedVehicleResourceQueue2KeyLookup calls the native typed lookup first, then applies explicit donor fallback only for currently supported ADDON resource categories. It has no manifest-owned default paint mapping yet.
+
+### E. Addon Maker current capabilities and gap
+
+Current main-branch code state:
+- bndl.py can read and rewrite BND2 v5 bundles. Its writer rebuilds the resource entry count/table and chunk offsets from the in-memory resource list, and its Resource dataclass represents the required entry fields/chunks/imports. Thus the low-level BND2 serializer is capable of serializing additional Resource objects if constructed and appended.
+- The present converter policy is nevertheless resource-preserving: its documented retarget path does not add or remove bundle entries. There is no public add-resource constructor/graph editor in the current workflow.
+- genesys.py provides schema discovery, field parsing, import resolution and targeted field updates; it does not yet provide a generic safe Genesys object builder with pointer-array/import-table creation.
+- retarget.py retargets the existing VehicleComponent, physical definition, HandlingBehaviour, GraphicsSpec and known child resources; it does not synthesize a new palette or paint object.
+- manifest.py currently requires donorVehicleId and has no explicit package-owned default VehiclePaint field.
+
+### F. Donorless VehiclePaint design — proposed, not implemented or runtime-validated
+
+The package contract should stop borrowing the donor's palette by making the default paint an explicit package-owned resource:
+1. Add an explicit manifest field such as defaultVehiclePaintResourceId (full 64-bit BNDL ResourceID, not an ambiguous list index). Validate that the referenced object exists in both HI and LO, is a Genesys object using schema 0x2AA7, and is a member of the package's own VehicleColourPalette.
+2. Extend Addon Maker with schema-aware constructors for VehiclePaint and VehicleColourPalette. The paint object must contain all required schema fields; the palette must contain its complete array/import representation. Do not guess VehiclePaint+0x70 or the nested palette +0x14 fields; derive them from additional native/resource evidence or copy a verified field template only when its semantics and package independence are understood.
+3. Append the new Genesys object entries to both HI and LO and rewrite the ADDON's VehicleComponent palette import at +0x1C to point to the new palette. Ensure HI/LO IDs, schema imports, palette references and object data are symmetric where required, then reopen and validate each written BNDL.
+4. Have NFS13Fix load and validate the declared full ResourceID, derive the runtime key only from the verified VehiclePaint identity field (+0x74 in the current six-resource sample), and use that package-owned key for the synthetic CarSwap candidate's row+0x70 instead of selecting the donor's HSM paint key.
+5. Before wiring that runtime key, finish the static typed-lookup trace: prove how the resource manager converts BNDL entry type 0x015 into its internal (key,type) pair and prove the exact queue-2 lookup type used for a VehiclePaint. The current local-first bundle resolver is promising but does not by itself prove the typed request.
+6. Do not infer the default from the first palette import. Represent the default explicitly in the manifest until a native default rule is demonstrated.
+
+This removes the donor paint-catalogue dependency from the CarSwap candidate path once implemented. It does not yet remove all donor dependencies from the overall ADDON platform: VehicleList metadata, physical/model/render resources, handling fallbacks and other package references remain separate audit items. No code change or in-game test is justified until the typed lookup and field semantics are finished statically.
+
+### G. Current source behavior / CI checkpoint
+
+- Current NFS13Fix source commit 4fe5b4e165b41449b3d0c64e250f56948b9cc3b2 builds successfully (Windows x86 workflow run 52445325232).
+- The preceding functional paint-key source change 246f4da585986222f6b260afce8663e2489b2f60 also passed Windows x86 (run 52445072058).
+- Current Addon Maker tests at 54e2c297d4d63d95430135778cc1872ccfb8d7b0 passed (run 52366711663).
+- HI/LO paint payload extraction for GT-R 435169 passed read-only research workflow 52445456471 (artifact 18112474766).
+- These are static/build/tooling checks only; they do not establish that a synthetic no-spot ADDON with a package-owned paint swaps correctly in-game.
