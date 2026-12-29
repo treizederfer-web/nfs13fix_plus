@@ -109,7 +109,7 @@ Current source direction: use the ADDON package's own default VehiclePaint+0x74 
 
 Earlier hypotheses in sections 7–9 that described +0x70 as a generic unresolved spawn/action context are superseded by section 10.14. The raw correlation between native entity+0x164 and candidate row+0x70 remains valid; its semantic meaning is now identified as a paint/livery selection key.
 
-## 8. PC 1.5.0.0 native disassembly — the CarSwap spawnParameter dataflow
+## 8. PC 1.5.0.0 native disassembly — the CarSwap livery-selection-key dataflow
 
 **Binary evidence:** `MW2012-runtime-text_IDA_00401000_B80E81.bin`, SHA-256 `7736093c9cbc517139f78deef4edb35a08dbc9b408f1a7a6c4e33ac161ffdde4`. Addresses below are preferred VAs from the PC retail 1.5.0.0 executable.
 
@@ -127,7 +127,7 @@ The function at `0x0073B440` copies seven stack arguments into the supplied HSM 
 | arg6 pointer | 16 bytes to `row + 0x40` |
 | arg7 pointer | 16 bytes to `row + 0x50` |
 
-It then initializes `+0x74 = 0xFFFFFFFF`, `+0x78 = 0`, `+0x90 = 0.0f`, and `+0x94/+0x96 = 0`, and returns after cleaning seven arguments (`ret 0x1C`). It does **not** resolve a Jack Spot or calculate the spawnParameter; the value is supplied by its caller.
+It then initializes `+0x74 = 0xFFFFFFFF`, `+0x78 = 0`, `+0x90 = 0.0f`, and `+0x94/+0x96 = 0`, and returns after cleaning seven arguments (`ret 0x1C`). It does **not** resolve a Jack Spot or calculate the livery-selection key; the DWORD is supplied by its caller.
 
 The complete PC .text scan found one direct relative CALL to `sub_73B440`, at `0x0075F3E1`, inside `sub_75F190`.
 
@@ -162,11 +162,11 @@ A later controller path at `0x007590EC` passes `self + 0x9704` into `sub_846400`
 - includes the supplied `+0x9704` value in the event payload (local record offset `+0x60`);
 - submits a `0x70)-byte event record through `sub_84E840`.
 
-A separate setup path (`sub_758F00`) can initialize `self + 0x9704` from the current player-entity record's `+0x164` value through `sub_83BED0`. That supports the interpretation that the field is transition/spawn context, but does not identify its public semantic name.
+A separate setup path (`sub_758F00`) can initialize `self + 0x9704` from the current player-entity record's `+0x164` value through `sub_83BED0`. That carries the livery-selection DWORD into the transition event. The later palette validation in sub_584EA0 identifies its semantics as the VehiclePaint+0x74 key.
 
 ### 8.5 Phase 1 conclusion
 
-The passive log's three values for GT-R 435169 (`0x00124627`, `0x00124660`, `0x0012465F`) are now explained structurally: the native game can create distinct HSM candidates for the same vehicle, and the `+0x70) parameter is obtained from the resolved context object for the selected candidate before being forwarded into the transition event. The field is not a per-vehicle property.
+The passive log's three values for GT-R 435169 (`0x00124627`, `0x00124660`, `0x0012465F`) are now explained structurally: the native game can create distinct HSM candidates for the same vehicle, and the `+0x70` livery-selection key is obtained from the selected candidate entity's `+0x164` field and forwarded into the transition event. The same key is checked against the selected vehicle's VehiclePaint+0x74 palette entries. It is per-paint/per-entity, not a single per-vehicle constant.
 
 **Superseded by section 10.14:** the object's +0x164 is the current vehicle's paint-selection key, not an unidentified spawn parameter. The remaining no-spot question is whether every ADDON transition prerequisite is satisfied; it is separate from the now-known paint key.
 
@@ -177,7 +177,7 @@ Commit `95519c3deaf0e6ef3f10135eba5ac8e2afcb9b3c` adds a bounded raw dump of all
 Expected additional log prefix: `[addon][carswap-candidate-build] mode=passive phase=native-row-raw`.
 
 
-## 9. Controller fallback context and player baseline — further PC disassembly (2026-12-28)
+## 9. Controller baseline and per-entity livery key — further PC disassembly (2026-12-28)
 
 Additional disassembly around `sub_747A00` and `sub_758F00` clarifies where context values are held:
 
@@ -207,7 +207,7 @@ The read occurs only on the first two passive trace hits. It does not feed the A
 This only verifies compilation/tests. The passive calls to `sub_83BED0` and the raw native-row trace have not yet been validated in-game. New lines are `phase=player-context` and `phase=native-row-raw`, limited to the first two CarSwap candidate-table builds when `CarSwapCandidateBuildTrace=1`. No candidate builder arguments or controller state are modified by the trace code.
 
 
-## 10. PC static follow-up — entity-table +0x164 is context data; do not transfer pair semantics from another class (2026-12-28)
+## 10. PC static follow-up — entity-table +0x164 is a livery-selection DWORD; do not transfer pair semantics from another class (2026-12-28)
 
 Further review of the PC retail .text dump identified an important class-boundary distinction.
 
