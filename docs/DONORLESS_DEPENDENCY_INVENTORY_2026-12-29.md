@@ -76,6 +76,15 @@ This table distinguishes **explicit donor aliases in NFS13Fix code** from **mand
 
 The absence of a named wheel/camera/collision/LOD fallback in the current source is **not proof** those systems are donor-independent. Their BNDL dependencies and runtime key routes are not yet fully traced.
 
+
+## 4.1 Cross-package ResourceID isolation — mandatory allocator contract
+
+The static resolver audit establishes that nested BNDL imports call `sub_AD0FD0` with the full child ResourceID and search the primary map followed by every attached context; the parent package/context is not an input restriction. Therefore two concurrently attached ADDON graphs cannot safely own the same full 64-bit ResourceID.
+
+Addon Maker must assign every package-owned resource a deterministic full 64-bit ResourceID from an immutable package identity and stable logical resource key, retaining the valid namespace required by that resource family. The allocator must validate exact full-64-bit uniqueness against the installed game's resource catalogue and all concurrently loadable package-owned graphs before publication. A deterministic, versioned, domain-separated hash may generate candidates, but hash output is not proof of uniqueness: collisions must fail closed or be resolved by a deterministic, recorded procedure.
+
+The same logical resource paired across HI/LO must keep the same identity; variant-specific resources remain distinct and HI/LO graphs remain separate. `game_shared` ResourceIDs are preserved unchanged and explicitly catalogued. GCID/UniqueId fields remain separate schema-defined domains and are rewritten only when ownership semantics are proven. This is a normative design requirement derived from the resolver's manager-wide lookup, not a claim that a real collision has already been observed or that an allocator is implemented.
+
 ## 5. BNDL graph facts and Maker limitations
 
 Evidence files:
