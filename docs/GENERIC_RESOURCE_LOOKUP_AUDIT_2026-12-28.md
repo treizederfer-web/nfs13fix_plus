@@ -635,7 +635,7 @@ Le pointeur de handler enregistré dans `record+0x38` est une instance construit
 
 - `sub_ACFE80` teste `handler+0x24 == 1` avant d'appeler `vtable+0x1C` avec `record+0x28`. Comme le champ `+0x24` est le type numérique, ce chemin est déclenché spécifiquement pour `Texture` (`type_id=1`) ; il n'est pas le dispatcher universel de tous les handlers.
 - Le callback Texture `sub_409630` vérifie l'état via `dword_10EAC98/sub_414A50`, puis appelle `sub_D8E5B0`. Son cleanup `sub_4095C0` appelle `sub_D8E7D0`, `sub_407170`, `sub_D8E790`.
-- Le callback VehicleSound `sub_43AD30` soustrait la base `*a1` aux DWORD de payload `a2[2]`, `a2[8]`, `a2[12]` et, si non nul, `a2[10]`. Les noms sémantiques de ces champs restent inconnus.
+- Correction vtable : `sub_43AD00` / `sub_43AD30` appartiennent à SurfaceSounds (`0x20B`, `off_FA1C70`), pas à VehicleSound. VehicleSound (`0x207`, `off_FA1C50`) utilise `sub_42E040` / `sub_42E0B0` pour ses relocations de payload aux offsets `+0x18/+0x20/+0x28/+0x30/+0x38/+0x60`.
 - Les slots `+0x1C` des vtables GenesysObject, Model, Material et ConvexHull pointent vers des nullsubs. Ce fait ne démontre pas que ces familles n'ont pas d'autres traitements : les autres slots virtuels et dispatchers ne sont pas encore recensés.
 - Le lookup spécial `type_id=0x20` est conservé : factory `sub_491DB0`, vtable `off_FA15F0`; son champ `+0x28` fournit `record+0x18`, transmis aux allocateurs. `sub_AD1AC0` arrondit les tailles selon cette valeur ; rôle d'alignement/granularité étayé, valeurs/contrat exacts à établir.
 
