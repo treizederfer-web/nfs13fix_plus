@@ -591,19 +591,42 @@ This removes the donor paint-catalogue dependency from the CarSwap candidate pat
 - These are static/build/tooling checks only; they do not establish that a synthetic no-spot ADDON with a package-owned paint swaps correctly in-game.
 
 
-## 10.13 — 2026-12-29 static correction: runtime resource-map key is the full ResourceID, not BNDL type_id
+## 10.13 — 2026-12-29 static correction: Queue2 uses full ResourceID low/high; BNDL type_id is a descriptor lookup key
 
-The previous statement that the second Queue-2 lookup argument's relation to BNDL type_id was unknown is superseded. The PC executable disassembly gives the exact pair contract:
+The PC executable disassembly establishes that the Queue2 resource map uses the full 64-bit ResourceID split into two DWORDs. The second Queue2 argument is not BNDL `type_id`; the C++ hook parameter name `resourceType` is misleading and represents ResourceID.high32.
 
-1. sub_6DEB10 is part of the BNDL resource-table parse/registration path. It obtains the first two DWORDs of the resource entry (the 64-bit ResourceID) for construction of the resource record, while the entry's later metadata fields are copied separately.
-2. sub_6D27F0 copies input DWORD +0x00 to resource record +0x00, and input DWORD +0x04 to resource record +0x04. It separately copies the BNDL entry metadata represented by input +0x30 to resource-record +0x3C (the type/tail field). It then passes the record's first two DWORDs and record index to sub_AD4700.
-3. sub_AD4700 stores the first and second DWORD as an 8-byte key/value pair. sub_AD4810 searches the same map by comparing query DWORD 1 with stored DWORD 1, then query DWORD 2 with stored DWORD 2.
-4. sub_6D0FD0 forwards its two key DWORD arguments to the local map lookup (sub_6D0F60 → sub_AD4810) unchanged. On local miss/invalid record it repeats the same pair lookup in each associated bundle context.
-5. The BNDL type_id is not part of that pair. It is carried in the separate resource-record field at +0x3C; it is not the second map-key DWORD.
-6. Consequently, the current C++ typedef's name resourceType for the second 32-bit argument is semantically misleading for this path: it is the high DWORD of the 64-bit ResourceID. For GT-R sample VehiclePaint 0x0100000000124627, the resource-map key pair is key=0x00124627, second DWORD 0x01000000; BNDL type_id=0x015 remains separate.
+### BND2 resource-table row
 
-This proves the exact ResourceID pair required for native BNDL object/import visibility. It is a distinct mechanism from the HSM livery-selection DWORD: the VehiclePaint object is reached by full ResourceID through its BNDL imports, then sub_584EA0 compares the 32-bit HSM/current-livery value against VehiclePaint+0x74. The CarSwap event path carries that selection DWORD directly; no ResourceID high-DWORD reconstruction is required for the selection comparison. No diagnostic hook or game test is justified while the remaining static field-construction and palette-generation questions can still be resolved.
+The PC BND2 resource-table entry has stride `0x48`:
+- `+0x00`: full ResourceID QWORD;
+- `+0x38`: BNDL `import_offset` DWORD;
+- `+0x3C`: BNDL `type_id` DWORD;
+- `+0x40`: `import_count` u16;
+- `+0x42`: flags byte;
+- `+0x43`: stream byte.
 
+### Native lookup and record construction
+
+1. Parser `sub_ADEB10` walks BNDL entries at a `0x48` stride. It reads `type_id` from row `+0x3C` and passes it to `sub_ACFDE0` at callsite VA `0x00ADECDE`.
+2. `sub_ACFDE0` searches a local 8-byte key/value table. The `type_id` lookup result is stored in the parser input structure at `+0x2C).
+3. The BNDL row's `import_offset` from `+0x38` is stored in the parser input structure at `+0x30).
+4. `sub_AD27F0` creates the 0x48-byte runtime record:
+   - input ResourceID low/high `+0x00/+0x04` → record `+0x00/+0x04`;
+   - input type-descriptor value `+0x2C` → record `+0x38`;
+   - input BNDL `import_offset` `+0x30` → record `+0x3C`.
+   The original BNDL `type_id` is therefore a descriptor-map lookup key; it is **not** copied as the same numeric value into record `+0x3C`.
+5. The same parser calls `sub_ACFDE0` a second time at VA `0x00ADEDC6` with constant `0x20`. It reads the returned descriptor's `+0x28` member and places that value in parser input `+0x18`, which `sub_AD27F0` copies into runtime record `+0x18`. The semantic name of this special descriptor and of record `+0x18` remains unresolved.
+6. `sub_AD27F0` passes the full ResourceID low/high pair to the map insert helper. `sub_AD4810` searches the map by comparing both DWORDs.
+7. `sub_AD0FD0` (RVA `0x006D0FD0`, IDA VA `0x00AD0FD0`) searches the primary manager map and then attached bundle contexts. The current C++ Queue2 wrapper calls the second DWORD `resourceType`, but it is ResourceID.high32. The sound fallback predicate `resourceType==0` is therefore ResourceID.high32==0; the observed Physical root pair is low32=VehicleId / high32=`0x01000002`.
+
+This corrects the former interpretation that the BNDL `type_id` is stored at runtime record `+0x3C). The field at record `+0x3C` is the BNDL `import_offset`; record `+0x38` stores the value returned by the BNDL `type_id` descriptor lookup.
+
+### Stream and import context
+
+- `sub_ACFDD0` selects a context entry from a table with `0x210)-byte stride.
+- `sub_ADEB10` compares BNDL row stream `+0x43` with the active stream and switches to the corresponding context when required.
+- `sub_AD29C0` resolves imports from the full ResourceID low/high pair and uses import-entry `raw_offset` at `+0x08` to choose an 8-byte handle relocation (high bit set) or the ordinary pointer relocation path.
+- The exact semantic type of the two `sub_ACFDE0` descriptor records, their consumers, HI/LO selection and parent context across asynchronous child requests remain open.
 
 ## 10.14 — 2026-12-29 static reverse: native paint validation/default and package-owned one-paint palette
 
