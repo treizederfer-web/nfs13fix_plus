@@ -410,7 +410,7 @@ See section 10.14 for the native livery/default rule and package construction im
 The selected-target → HSM transition chain is now traced through the main executable's control flow:
 
 1. Native `sub_803C60` (JackIt) calls `sub_73B7E0`, `sub_73B7F0`, then `sub_73B7D0(child[0])). The target setter stores the ADDON selection key in both target globals. The ADDON hook then calls `ArmAddonCarSwapCandidate`, refreshes the player transforms while preserving the candidate's assigned `row+0x70` paint-resource key, and writes the ADDON VehicleId to `row+0x64` only after the transform writes succeed.
-2. Native HSM handler `sub_761C20` sees the target global in its event-record list, checks the event's VehicleId with `sub_68F190`, and initializes its transition state. The existing ADDON availability hook returns true for a configured, ready ADDON VehicleId at this gate.
+2. Native HSM handler `sub_761C20` sees the target global in its event-record list, checks the event's VehicleId with `VehicleAvailability_Check_Thunk_68F190`, and initializes its transition state. The existing ADDON availability hook returns true for a configured, ready ADDON VehicleId at this gate.
 3. `sub_761C20` initializes controller fields, sets `+0x96BC = 0xFFFFFFFF` (no physical Jack Spot), and initially copies the event's third DWORD to `+0x96B8`. It then calls `sub_75D590`.
 4. `sub_75D590` performs transition-begin setup (including internal state/flags and setting controller `+0x9700 = 1`); the disassembled body does not call `sub_758F00` synchronously. Therefore `HookedCarSwapTransitionBegin`, which calls the native function first and then writes `+0x96B8 = 0xFFFFFFFF` for the synthetic ADDON row, completes before the later selected-row HSM tick consumes the candidate.
 5. The subsequent selected-row handler `sub_761F40` calls `sub_75D290(row)`. For row state `+0x78 != 3`, it takes the normal `sub_73B520(row)` key-validation path; that validator accepts the synthetic row because `row+0x60 = VehicleId` and the target setter set the same global target key. The alternate state-3 branch is not required.
@@ -418,7 +418,7 @@ The selected-target → HSM transition chain is now traced through the main exec
 
 ### Candidate eligibility details
 
-- `sub_742400` compares target key with candidate `+0x60/+0x68`, checks candidate VehicleId `+0x64` through the same `sub_68F190` availability gate, then updates row `+0x98`. A target-matching synthetic row has its selection key at `+0x60`; its `+0x68) spatial key remains zero as required for no-spot.
+- `sub_742400` compares target key with candidate `+0x60/+0x68`, checks candidate VehicleId `+0x64` through the same `VehicleAvailability_Check_Thunk_68F190` availability gate, then updates row `+0x98`. A target-matching synthetic row has its selection key at `+0x60`; its `+0x68) spatial key remains zero as required for no-spot.
 - Native candidate constructor `sub_73B440` initializes the remaining candidate state fields, including `+0x74), `+0x78), `+0x98), and `+0x99). The ADDON arm path deliberately preserves these native defaults and only refreshes transforms, context, and VehicleId.
 - `sub_75D290` processes the candidate state before `sub_73B520). The branch that copies `row+0x74` to controller `+0x96BC` requires candidate state 3; that is an alternate physical-spot route. The normal selected-key route remains available while the synthetic row has state 0.
 - The two controller fields remain distinct: `+0x96B8) is the auxiliary spot/event key forced to `FFFFFFFF` by the ADDON transition hook; `+0x96BC) is the physical-spot sentinel already initialized to `FFFFFFFF` on the normal selected-key route. Do not interchange them.
@@ -452,7 +452,7 @@ This proves that the synthetic row is not expected to survive as the same memory
 
 ### Pending target / candidate eligibility
 
-- After the refresh, the HSM update continues to its pending-target scan. The transition record target key is compared to `dword_10C5BB8`; its associated VehicleId is checked through `sub_68F190`. A successful record initializes the transition and later reaches `sub_75D590`.
+- After the refresh, the HSM update continues to its pending-target scan. The transition record target key is compared to `dword_10C5BB8`; its associated VehicleId is checked through `VehicleAvailability_Check_Thunk_68F190`. A successful record initializes the transition and later reaches `sub_75D590`.
 - `sub_742400` compares the current target key against candidate `+0x60/+0x68`. It writes candidate byte `+0x98 = 0` when the candidate key is already the selected target. It can write `+0x98 = 1` for a non-target candidate when VehicleId availability / native ownership checks pass. Therefore a zero `+0x98` on the selected ADDON candidate is the expected selected-target result; do not force it to 1.
 - The selected-row transition path separately validates the selected key with `sub_73B520`. The no-spot synthetic row is designed to follow that normal key path with `+0x78 = 0), not the state-3 physical Jack Spot branch.
 - The adjacent byte `0x1179DDD` is a different state latch, written independently by the HSM update path at `0x761885` / `0x761A01`. Its complete semantic name is not established here. Do not treat it as the JackIt refresh flag `0x1179DDC`.
@@ -844,3 +844,7 @@ Le registre central [IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md](https://github.co
 - `sub_66F950`, `sub_76A480`, `sub_84CF70`, `sub_844660` portent désormais des noms décrivant explicitement la taille/type des records qu'ils ajoutent aux files.
 
 Ne pas surinterpréter `EntityTable_ReadOpaqueField164_83BED0` : seul le read à l'offset `+0x164` est certain ; le sens du champ reste ouvert. Aucun changement de code runtime.
+
+### IDA — correction du symbole VehicleAvailability thunk (29 décembre 2026)
+
+L'ancien label `sub_68F190` à `0x0068F190` a été remplacé dans l'IDB par `VehicleAvailability_Check_Thunk_68F190`. Contrôle IDA : fonction de 5 octets, instruction `jmp 0x61A3DDB0`, la cible est externe au dump capturé. Les usages décrits ici passent par ce thunk ; le corps de la fonction cible n'est pas analysé localement.
