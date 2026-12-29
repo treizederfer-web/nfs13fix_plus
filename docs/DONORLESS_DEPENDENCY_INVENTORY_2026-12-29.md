@@ -278,7 +278,7 @@ L'IDB actif est `D:\EA\Need for Speed(TM) Most Wanted\NFS13_dump.exe.i64` (PE32/
 | `0x002` | `Material` | `sub_491E90 → sub_9E3BC0` | `off_FA1630` | `sub_9E3BF0` (nullsub) | `sub_ACF480` (nullsub) |
 | `0x015` | `GenesysObject` | `sub_4927C0 → sub_AC52F0` | `off_FA18D0` | `sub_ACF430` (nullsub) | `sub_ACF480` (nullsub) |
 | `0x051` | `Model` | `sub_492830 → sub_9E3C00` | `off_FA18F0` | `sub_ACF430` (nullsub) | `sub_ACF480` (nullsub) |
-| `0x207` | `VehicleSound` | `sub_493400 → sub_42B860` | `off_FA1C50` | `sub_43AD00` | `sub_43AD30` |
+| `0x207` | `VehicleSound` | `sub_493400 → sub_42B860` | `off_FA1C50` | `sub_ACF430` (nullsub) | `sub_ACF480` (nullsub) |
 | `0x303` | `ConvexHull` | `sub_493860 → sub_42B530` | `off_FA1D90` | `sub_42B550` (nullsub) | `sub_ACF480` (nullsub) |
 
 Le pointeur de handler enregistré dans `record+0x38` est une instance construite à l'initialisation ; `off_FA...` désigne la vtable statique de cette instance. Les valeurs de type viennent des wrappers `sub_ACFF30` / équivalents, qui affectent le champ `+0x24` et le nom de type.
@@ -296,3 +296,76 @@ Ce résultat prouve le mapping type_id→descripteur/vtable pour les types de la
 ### Prochain pas statique
 
 Tracer les autres slots virtuels et les dispatchers des vtables concernées pour expliquer les traitements/fixups de Model, ConvexHull et VehicleSound, puis leurs contraintes d'imports/payloads. Pas d'instrumentation runtime tant que ce reverse statique est ouvert.
+
+
+---
+
+## Reverse statique — vtables complètes, relocations et dépendances HI/LO (29 décembre 2026)
+
+### Convention et provenance des classes
+
+Chaque vtable ci-dessous fait 8 slots (0x20 octets). Les blocs successifs dans .rdata sont des vtables indépendantes de classes indépendantes, et non des sous-vtables d'une même instance. En particulier, SurfaceSounds (0x20B, off_FA1C70) est distinct de VehicleSound (0x207, off_FA1C50).
+
+### Inventaire complet des slots
+
+| BNDL type_id | Classe PC | Vtable | +00 | +04 | +08 | +0C | +10 | +14 | +18 | +1C |
+|---:|---|---|---|---|---|---|---|---|---|---|
+| 0x051 | Model | off_FA18F0 | sub_9E85F0 | sub_9E85A0 | sub_9E3C10 | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x303 | ConvexHull | off_FA1D90 | sub_42FA70 (null) | sub_42B560 (null) | sub_42B540 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_42B550 (null) | sub_ACF480 (noop) |
+| 0x207 | VehicleSound | off_FA1C50 | sub_42E040 | sub_42E0B0 | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x080 | Ginsu | off_FA1790 | sub_AB06C0 (null) | sub_AB06B0 (null) | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x081 | Wave | off_FA17B0 | sub_AB2180 | sub_AB2140 | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x082 | WaveContainerTable | off_FA17F0 | sub_AB2040 | sub_AB2070 | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x084 | WaveDictionary | off_FA1810 | sub_AB20C0 | sub_AB2100 | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x085 | MicroMonoStream | off_FA17D0 | sub_AADBE0 (null) | sub_AADBD0 (null) | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+| 0x086 | Reverb | off_FA1830 | sub_AB2180 | sub_AB2140 | sub_ACF420 (true) | sub_AD1650 | sub_ACF410 (noop) | sub_ACF440 (true) | sub_ACF430 (noop) | sub_ACF480 (noop) |
+
+Factories and registry labels in sub_486D00:
+- Ginsu 0x080: sub_492360 → sub_AADAE0 → off_FA1790. The PC factory label is precisely "Ginsu"; do not assume "GinsuEngineSound" is the registered string.
+- Wave 0x081: sub_4923D0 → sub_AADC00 → off_FA17B0.
+- WaveContainerTable 0x082: sub_4924B0 → sub_AADB70 → off_FA17F0.
+- WaveDictionary 0x084: sub_492520 → sub_AADBB0 → off_FA1810.
+- MicroMonoStream 0x085: sub_492440 → sub_AADBC0 → off_FA17D0.
+- Reverb 0x086: sub_492590 → sub_AADBF0 → off_FA1830.
+
+Adjacent but separate families: SurfaceSounds 0x20B (off_FA1C70), ReverbRoadData 0x20C (off_FA1C90), ZoneAmbienceList 0x219 (off_FA1CB0). The functions sub_43AD00 / sub_43AD30 belong to SurfaceSounds, not VehicleSound.
+
+### Type-specific payload relocation / validation
+
+- **Model 0x051:** sub_9E85F0 adds relocation base to nonzero DWORD pointer fields payload+0x00, +0x04, +0x08, +0x10. When +0x10 is nonzero it also calls sub_A61010 on the nested structure. The nested structure uses count bytes +0x01 and +0x02; its pointer fields are +0x04/+0x08/+0x0C and +0x10/+0x14/+0x18/+0x1C. For each count, sub_A61010 relocates the pointers and every nonzero DWORD entry in the corresponding arrays. Inverse sub_9E85A0 calls sub_A61090 then subtracts base from the same fields. sub_9E3C10 validates a float list (count at payload+0x18, pointer at +0x08) by enforcing nondecreasing adjacent values; it scans a second pointer list (count +0x14, base pointer +0x00) and may set bit 0 of payload byte +0x15 based on a flag in the referenced objects. If payload+0x10 is nonzero, it calls sub_A61140, which interns strings from the two nested pointer arrays into global string tables and stores indices in associated byte arrays. Exact semantic names for these fields/lists remain unknown.
+- **ConvexHull 0x303:** slots +0x00/+0x04 are nullsubs, +0x08 returns true. No type-specific pointer fixup was found in the class's active slots. In the GT-R v3 graphs all five ConvexHull resources have import_count=0.
+- **VehicleSound 0x207:** sub_42E040 adds the supplied base to nonzero DWORD pointer fields at payload offsets +0x18, +0x20, +0x28, +0x30, +0x38 and +0x60. Inverse sub_42E0B0 subtracts the same base at exactly those offsets.
+- **Ginsu 0x080:** slots +0x00/+0x04 are nullsubs; no payload-pointer relocation in these methods.
+- **Wave 0x081:** sub_AB2180 / sub_AB2140 add/subtract the relocation base from nonzero DWORD fields payload+0x00, +0x04, +0x08, +0x0C.
+- **WaveContainerTable 0x082:** sub_AB2040 / sub_AB2070 add/subtract base from the nonzero DWORD fields payload+0x08 and +0x10.
+- **WaveDictionary 0x084:** sub_AB20C0 / sub_AB2100 add/subtract base at payload+0x08 and +0x0C. The add-side routine also constructs a MicroMonoStream descriptor (type 0x085) via sub_ACFF30; preserve this side effect in future analysis.
+- **MicroMonoStream 0x085:** its first two slots are nullsubs.
+- **Reverb 0x086:** uses the Wave-style pair sub_AB2180 / sub_AB2140, relocating payload+0x00/+0x04/+0x08/+0x0C.
+- **SurfaceSounds 0x20B:** sub_43AD00 / sub_43AD30 add/subtract base at payload+0x08 and +0x20, conditionally +0x28, and +0x30. These methods are not in VehicleSound's vtable.
+
+### Dispatcher proof versus remaining unknowns
+
+- **Cleanup slot +0x18:** sub_AD2710 calls handler->vtable[6] with record+0x28; sub_AD0E50 does the same while purging records marked status 2. This is the proven BND2 record cleanup path.
+- **Callback slot +0x1C:** sub_ACFE80 calls handler->vtable[7] only when handler+0x24 == 1, i.e. BNDL Texture type_id 0x001. It is not a universal callback dispatcher for Model/ConvexHull/VehicleSound/audio.
+- **Slot +0x0C:** all descriptors examined point to sub_AD1650. It builds a zeroed 4-DWORD delta vector, sets exactly one component to *(a3+4*i)-*(a2+4*i), and calls the handler's slot +0x00. The upstream BND2 dispatcher that invokes this slot is not yet identified. Do not confuse it with sub_F18AF1, which calls slot +0x0C of unrelated generic/iostream classes and has no demonstrated BNDL connection.
+- **Slots +0x00/+0x04/+0x08:** per-type implementations and relocation/validation semantics above are identified, but the upstream dispatcher in the BND2 resource lifecycle has not yet been tied to a specific callsite. sub_AD2AC0's generic import fixups via raw_offset are a separate operation.
+- Common slots +0x10/+0x14 are respectively no-op (sub_ACF410) and true-return (sub_ACF440), not demonstrated payload relocations.
+
+### GT-R Egoist 435169 ResourceGraph v3 — HI and LO remain separate
+
+Read-only artifact from workflow 52309829600, artifact ID 18057165001:
+- JSON SHA-256: 357525fad1784b4687cb670b54001da0bd88bbdcaade07e929b2b9b6ff74ad8f.
+- ZIP SHA-256: 6f2fc5ac2b797fc7df0a5fd203dffadd7a88104c56adc64dc6cf9ef942be9b9b.
+
+Observed dependencies:
+- **Model:** eight nodes per variant, all stream 0. HI Model nodes have 19 imports to Renderable resources, all target stream 0; offsets +0x38/+0x3C for all eight and +0x40 on three. LO has 34 Model→Renderable imports, targets all stream0, source offsets vary +0x30…+0x4C. Renderable nodes (19 HI / 26 LO) import Material (61 HI / 80 LO), all stream0. The 26 Material nodes per variant each import 32 Texture and 93 SamplerState resources, all stream0. 87 Material imports per variant remain unresolved within the supplied HI/LO pair.
+- **ConvexHull:** five shared HI/LO ResourceIDs, all stream3, sizes 1392, 1392, 1136, 912, 2464 bytes, import_count=0. IDs: 0x010000000006A3E6, 0x010000000006A3E7, 0x010000000006A3E8, 0x010000000006A3E9, 0x01000000001C4D60. RaceCarPhysicalDefinition 0x010000020006A3E1 (stream3) references them with imports at offsets 0x540, 0x5A0, 0x600, 0x660, 0x6C0. Supra 122682 global incoming-import scan classified all five as source-pair-imports-only in the scanned root; this does not prove no runtime or non-BNDL external references.
+- **Audio is not mapped by this car pair:** no BNDL resource nodes of type 0x207 VehicleSound, 0x080 Ginsu, 0x081 Wave or 0x082 WaveContainerTable were present in either GT-R HI/LO graph. The GenesysObject (0x015) node Genesys.Gen.Vehicle_Sound is ResourceID 0x010000000006A40C, stream3 in both variants, chunk0 length 80, import_count=1. Observed own/adjacent GameChangerID values: +0x10=140990, +0x14=435212, +0x18=143356. No link has been established from +0x10/+0x18 to VehicleSound/Ginsu/Wave BNDL ResourceIDs. SoundDistanceFalloff GenesysObject nodes are also present, with HI/LO stream-placement differences.
+- The 235 imports unresolved in each supplied variant comprise 72 owned by VehicleGraphicsSpec type0x106, 76 by GenesysObject type0x015 and 87 by Material type0x002. “Unresolved in this pair” does not mean absent from the game. A complete installed-game BNDL catalog scan is required before classifying them as game_shared or package_owned.
+- The Supra 122682 incoming-import report scanned 2,067 BNDLs, with 3,853 filtered import edges and zero scan errors. Its external-reference set has one EngineSound schema label, but that report does not associate it to GT-R GCIDs 140990/143356 or to the BNDL handler types 0x080/0x207. Do not infer this crosswalk.
+
+### Donorless autonomy consequence and next unique static blocker
+
+The local GT-R Model→Renderable→Material→Texture/SamplerState subgraph and the ConvexHull leaf payloads have structural/stream evidence, but the package cannot be certified fully autonomous while 87 Material imports per variant and the other 148 pair-local unresolved imports per variant lack ownership classification. HI and LO graphs must remain distinct.
+
+The engine has handlers for VehicleSound/Ginsu/Wave/WaveContainerTable, but their presence in the registry does not prove that the GT-R package contains these resources. The Genesys Vehicle_Sound GCIDs +0x10/+0x18 are not yet crosswalked to their BNDL ResourceIDs or runtime sound keys. Next static step: trace the producer/consumer of those two GameChangerIDs and map vehicle/competitor audio runtime keys to exact BNDL ResourceIDs, type_ids, stream and owner. Keep global incoming import classification of the 235 pair-unresolved imports open. No hooks, runtime changes or in-game tests while these static paths remain open.
