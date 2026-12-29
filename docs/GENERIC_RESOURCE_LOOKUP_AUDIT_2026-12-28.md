@@ -553,6 +553,22 @@ Queue2's map key is the full ResourceID split into low/high DWORDs. In `HookedVe
 **Next static action:** open the archived full `NFS13_dump.exe` in IDA and inspect global registry `0x00F90D60`. Enumerate BNDL `type_id`→handler entries and resolve handler vtable slot `+0x1C` for GenesysObject (`0x015`), Model (`0x051`), ConvexHull (`0x303`) and VehicleSound (`0x207`). Do not add runtime hooks, change resolver code or run an in-game test until this static table has been inspected.
 
 
+### 22.6 Deterministic identity requirement for isolated ADDON packages
+
+Because §22.4 proves that child imports resolve manager-wide, every package-owned resource must have a deterministic full 64-bit ResourceID unique across all concurrently attached packages and the installed game's resource catalogue. This is a package/compiler requirement, not a claim that the current Addon Maker allocator already implements it.
+
+The allocation contract must:
+- derive each candidate from an immutable canonical package identity and a stable logical resource key using a versioned, domain-separated deterministic function;
+- retain the valid namespace required by that resource family rather than assuming BNDL `type_id`, ResourceID.high32, VehicleId or GameChangerID are the same domain;
+- preserve the same ResourceID for the same logical resource represented in HI and LO, while assigning distinct IDs to genuinely variant-specific nodes;
+- check exact full 64-bit collisions against game resources and all package-owned IDs before publishing, and fail closed or use a deterministic, recorded collision-resolution procedure;
+- leave `game_shared` references unchanged and explicitly catalogued;
+- keep schema-proven GCID/UniqueId identity fields separate from ResourceID allocation;
+- record package identity, allocator version, logical-key→ResourceID map and collision-check result in the report.
+
+A generated hash is only a candidate until global collision validation succeeds. No namespace or unresolved ownership may be guessed. This rule addresses the static cross-package aliasing risk; it does not demonstrate that any real collision has occurred.
+
+
 ## 22.6. Static correction — do not equate the sub_410820 field with the BNDL registry yet (2026-12-29)
 
 The full archived `NFS13_dump.exe` was parsed from the exact `main` blob `730eb908cb730cde52ae6d102c2240b1e38d66b9` (14,529,536 bytes). PE32/i386 preferred image base: `0x00400000`.
