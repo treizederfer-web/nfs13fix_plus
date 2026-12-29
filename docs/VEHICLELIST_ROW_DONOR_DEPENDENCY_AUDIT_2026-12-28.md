@@ -193,7 +193,7 @@ Runtime commit `4b16e23738aa34954832660fa10184b3f1cf5af4` adds a bounded passive
 
 The read occurs only on the first two passive trace hits. It does not feed the ADDON candidate builder, change its arguments, or modify controller state. At the time this note is written, Windows x86 CI/runtime verification for commit `4b16e23738aa34954832660fa10184b3f1cf5af4` is pending.
 
-**Still not proven:** whether the player's context `+0x164) is the correct `spawnParameter` for direct ADDON swap at the current player transform. Treat it as a comparison candidate, not an implementation decision, until the passive log and native transition behavior are reviewed.
+**Superseded by section 10.14:** the player's +0x164 is the current player's VehiclePaint selection key. It is not automatically a valid key for the ADDON's separate palette; use a package-owned Paint+0x74 value instead.
 
 
 ### 9.1 Passive comparison build verified (2026-12-28)
@@ -219,7 +219,7 @@ Further review of the PC retail .text dump identified an important class-boundar
 - `sub_75F190` obtains a candidate entity object through `sub_5EA2C0` / `sub_5EA5D0), copies its transform, and reads its `+0x164) directly into the HSM row's `+0x70).
 - `sub_747A00` resolves another candidate entity object through the same candidate-index/table path and reads its `+0x164) into the context descriptor at `+0x34).
 - `sub_758F00` obtains the player's entity index from profile `+0xA0), calls `sub_83BED0), and stores the returned DWORD in controller `+0x9704) and `+0x9708).
-- An independent consumer at `0x64B9C3` also calls `sub_83BED0`. It compares the returned DWORD with `0xFFFFFFFF); when non-sentinel, it uses the value as an index into a manager-owned table at `+0xA5D0). This supports describing the field as an opaque per-entity context key/index at that callsite, not as a VehicleId or a demonstrated Jack Spot ID.
+- An independent consumer at `0x64B9C3` also calls `sub_83BED0`. It compares the returned DWORD with `0xFFFFFFFF`; when non-sentinel, it uses the value as an index into a manager-owned table at `+0xA5D0`. In the CarSwap/vehicle-palette path this DWORD is a VehiclePaint+0x74 selection key; this independent callsite may also use that key as an index into its own manager table. It is not a VehicleId or a Jack Spot ID.
 
 ### Separate controller-class pair evidence — not proven for entity objects
 
