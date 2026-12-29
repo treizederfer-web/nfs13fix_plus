@@ -159,7 +159,7 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 
 - `sub_AD2AC0` (`0x00AD2AC0`) iterates attached contexts and records whose state flag has bit `2`. Per-context import counts come from `context+0x160[index]`; the import table start is `record+0x28 + record+0x3C` (chunk buffer plus `import_offset`).
 - Each 16-byte import entry provides the full ResourceID low/high pair at `+0x00/+0x04` and `raw_offset` at `+0x08`. The function resolves the child by calling `sub_AD0FD0` with that ResourceID pair. If `raw_offset` has the high bit set, it patches an 8-byte handle slot in the parent's chunk buffer; otherwise it writes the child's chunk-data pointer (`child record+0x28`) into the 4-byte pointer slot.
-- This is direct static evidence that the native BNDL import graph is materialized recursively/through child ResourceID lookups, rather than only loading root objects. The lookup is performed through the resource manager and attached contexts; the exact rule that constrains a child to the same parent package/HI-LO context versus another attached context remains open.
+- This is direct static evidence that the native BNDL import graph is materialized recursively/through child ResourceID lookups, rather than only loading root objects. The exact context scope of the child lookup is clarified in §6.6 below: it is manager-wide, not parent-scoped.
 
 ### 6.4 Descriptor lookup evidence
 
@@ -170,7 +170,22 @@ Queue2's key pair is the ResourceID QWORD split into low/high DWORDs. BNDL `type
 The descriptor lookup is no longer an arbitrary unknown key/value map: BNDL `type_id` selects a handler descriptor stored in record `+0x38`; special key `0x20` supplies the allocation alignment value stored in record `+0x18`. The descriptor's full class/vtable mapping remains unresolved, but the dispatch (`+0x1C`) and cleanup (`+0x18`) vtable roles are observed. The record `+0x18` value is consumed as a rounding/alignment parameter by the four chunk-buffer allocation paths.
 
 `sub_ACFDE0` has only those two direct callsites in the scanned `.text`; `sub_ACFDD0` has multiple callers, including the bundle parser and Queue2 worker, so stream-context flow must be followed separately.
-### 6.5 Remaining uncertainty
+### 6.6 Manager-wide child lookup, package isolation and registry source
+
+**The native child resolver is not parent-context constrained:**
+
+- `sub_AD2AC0` calls `sub_AD0FD0` with the resource-manager pointer (`manager`), the child ResourceID low/high pair and output/lookup parameters. It does not pass the parent resource context as an input restriction.
+- `sub_AD0FD0` first searches the manager's primary ResourceID map (`manager+0x198`). On miss, it loops the entire attached-context list: count at `manager+0x16C`, context pointers at `manager+0x170 + index*4`; each context has its own ResourceID map at `context+0x198` and resource records at `context+0x140 + index*0x48`.
+- On a match, `sub_AD0FD0` returns the record pointer and writes the matched context pointer through an output parameter. That output reports which context won; it does not constrain the lookup to the parent context.
+- **Implication:** if two attached ADDON package contexts contain the same full 64-bit ResourceID, the lookup can return whichever matching context is found first (after the primary map). This is a credible cross-package alias/cross-contamination risk; no actual collision was demonstrated in this static pass. A donorless package system must guarantee full ResourceID uniqueness across all simultaneously installed package-owned graphs, or add explicit owner/context-aware resolution. Intentionally shared global game resources must be represented separately as approved shared dependencies.
+
+**Where the type descriptor registry pointer comes from:**
+
+- `sub_ADEB10` loads the registry object from `loader+0x4C` before calling `sub_ACFDE0` for BNDL `type_id` and special key `0x20`.
+- The only direct caller of `sub_AD67C0` in the scanned `.text` is `sub_ADF170` callsite `0x00ADF1EB`; it also passes the same `loader+0x4C` object. `sub_AD67C0` uses the object's fields `+0x18/+0x1C` and `+0x28/+0x2C` as current/next 64-bit counter state, returning/incrementing a sequence value. This shows that the object combines the descriptor-map access used by `sub_ACFDE0` with a 64-bit sequence allocator; avoid naming its class without more data.
+- Constructor/setup code at `sub_410820` (`0x00410820`), called by `sub_40F310` at `0x0040F38E`, writes the shared pointer `0x00F90D60` into the constructed object's `+0x4C`. That same field is subsequently used by `sub_ADF170` / `sub_ADEB10` as the descriptor/sequence registry object.
+- `0x00F90D60` lies outside the captured `.text` dump. Its actual table contents, entry ordering and handler-vtable pointers cannot be verified from `MW2012-runtime-text_IDA_00401000_B80E81.bin` alone. The complete unpacked `NFS13_dump.exe` is archived in `treizederfer-web/dumps-and-other-files` (blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`, 14,529,536 bytes) and is the next static source for the data table at `0x00F90D60`.
+### 6.7 Remaining uncertainty
 
 The static path has now established the full ResourceID lookup pair, BNDL type_id→handler-descriptor mapping, the special 0x20 alignment lookup, import_offset use, child ResourceID resolution and raw-offset relocation, and stream-to-context selection. It has **not** yet established:
 - the complete set of BNDL `type_id`→handler descriptor objects and their vtable implementations; the meaning/constraints of the special `0x20` alignment value beyond power-of-two round-up arithmetic;
@@ -178,13 +193,13 @@ The static path has now established the full ResourceID lookup pair, BNDL type_i
 - how package identity and parent resource context constrain child lookups across attached contexts and asynchronous Queue2 requests;
 - how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
 
-The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interface, chunk-buffer alignment role and import-child materialization are now partly established. The remaining blocker is **per-type handler implementations + parent/child package-context selection + HI/LO association**.
+The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interface, chunk-buffer alignment role and import-child materialization are now partly established. The remaining blocker is **per-type handler implementations from the full data image + explicit package-owned ID isolation + HI/LO association**.
 
 ## 7. Priority and next static action
 
-**Next blocker:** identify the handler-descriptor implementations selected by BNDL `type_id`, and prove how a parent's package/variant context constrains child ResourceID lookup.
+**Next blocker:** identify the actual BNDL `type_id`→handler/vtable entries in the global registry at `0x00F90D60`, then map the per-type processors. Child lookup is proven manager-wide, so also define the package-level ResourceID uniqueness/ownership policy.
 
-**One next action:** trace the producer/populator of the BNDL `type_id`→handler descriptor table and identify the vtable implementations reached through `descriptor+0x1C` for the core resource types (GenesysObject, Model, ConvexHull, VehicleSound). In parallel within that same static path, prove whether `sub_AD2AC0` child lookup is constrained to its parent's context or can resolve from any attached context. Do not change runtime routing or add hooks meanwhile.
+**One next action:** open the archived full `NFS13_dump.exe` (blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`) in static IDA and inspect the global registry at `0x00F90D60`: identify its key/value table entries for BNDL `type_id` and the handler vtables (`+0x1C` dispatch) for GenesysObject, Model, ConvexHull and VehicleSound. Keep runtime code untouched; no hooks or in-game tests.
 
 Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
 
