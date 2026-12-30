@@ -411,7 +411,7 @@ Le full ResourceID `0x642D499F` et `0xC5F44DA8` est dupliqué dans le bundle van
 - The exact Queue2 consumer is `HookedVehicleResourceQueue2KeyLookup`. It tries the ADDON CRC key with high32=0 first and returns on success; after a miss it can repeat the suffix-derived key against the donor ID. For GT-R 435169, both CRC keys equal the low32 of the full ResourceIDs in BNDL type `0x207 VehicleSound`. The audio type registry label for `0x080` is `Ginsu`, not `GinsuEngineSound`.
 - For these GT-R roots, `0x642D499F` has five GenesysObject `0x015` and three Wave `0x081` imports; `0xC5F44DA8` has three GenesysObject imports. No Ginsu import is present. `Vehicle_Sound+0x10=0x226BE` is a separate `0x015` resource in `SOUND/METALCAR.BNDL`; the Wave table at `+0x20` supplies the three Wave IDs. `+0x18=0x22FFC` remains unknown. TrafficData `%d_COMPETITORSOUND` is a distinct native path; do not assume its external name hash is equivalent to the NFS13Fix helper without separate proof.
 - Duplicate roots exist in donor vanilla and ADDON contexts, and their manager-wide precedence is not statically settled. This does not invalidate the CRC→ResourceID→BNDL type crosswalk for the GT-R sample.
-- The GT-R graph's 235 unresolved references per HI/LO variant correspond to 94 distinct exact ResourceIDs, with owner-reference counts 72 VehicleGraphicsSpec `0x106`, 76 GenesysObject `0x015`, and 87 Material `0x002`. The fixed filter reads exact `unresolved_imports` targets and direct ResourceTable matches; classifier coverage and 133 CI tests are validated. The complete installed-game BNDL scan is still not executed, so all 94 ownership labels remain unassigned.
+- The GT-R graph's 235 unresolved references per HI/LO variant correspond to 94 distinct exact ResourceIDs, with owner-reference counts 72 VehicleGraphicsSpec `0x106`, 76 GenesysObject `0x015`, and 87 Material `0x002`. The fixed filter reads exact `unresolved_imports` targets and direct ResourceTable matches. The source-pair classifier now uses the scanner's complete `discovered_bundle_paths` inventory and rejects duplicate basenames; CI run `52687007606` passed 139 tests. The complete installed-game BNDL scan is still not executed, so all 94 ownership labels remain unassigned.
 - These counts and relationships are GT-R-specific evidence. They are not a universal dependency schema for other vehicles. Manifest v2 remains gated on the actual global scan and duplicate/ownership review. No runtime change, diagnostic hook, build or game test was performed.
 
 
@@ -440,7 +440,7 @@ Full evidence:
 - GTR_435169_ARCHIVED_MOD_BNDL_TARGET_PRESENCE_2026-12-30.md, blob 7e68853970e8cc41b74f6697c0203f9bc8bd8baa.
 - gtr-435169-archived-mod-bndl-target-presence-v1.json, blob a7907077023a507c5a5d464ca55d7c2e6c373c46.
 
-This establishes presence in those archived package copies only. It does not prove package-exclusive ownership or absence/presence in the base game. No ownership label is assigned. The Skyline BNDL paths are outside a "mods" directory in the archive and use the same basenames as the source GTR_EGOIST pair; do not run the default ownership classifier over the archive root, since its source-pair test is based on BNDL basename after the mods-path test. Run classification only against the actual installed game root and actual mod layout, or revise source identity to use full relative paths.
+This establishes presence in those archived package copies only. It does not prove package-exclusive ownership or absence/presence in the base game. No ownership label is assigned. The Skyline paths share basenames with GTR_EGOIST; the current classifier refuses ambiguous basename matching and requires exact HI/LO paths from `discovered_bundle_paths`. Use the real installed game root and its mod layout for ownership classification.
 
 The full installed-game ResourceTable scan of all bundles remains the blocker. No hooks/runtime changes/builds/game tests.
 
@@ -480,3 +480,18 @@ Cross-check des 94 unresolved : zéro correspondance full ResourceID et zéro co
 Rapport détaillé : GTR_435169_PALETTE_PAYLOAD_CROSSWALK_2026-12-30.md, blob 7ab4bf265c6ced740571311d8b2dbbe0e70c0666. Spec constructeur actualisée : NFS13-addon-maker/research/VEHICLE_PAINT_CONSTRUCTOR_SPEC.md, blob 9d907370ff7d4ad5b9d3deadeed71ef14053deac.
 
 Aucun BNDL source modifié, aucun writer implémenté, aucun hook, build ni test en jeu.
+
+
+## Correction de continuité — 30 décembre 2026 : source-pair path guard validé en CI
+
+L'inspecteur BNDL exporte maintenant `discovered_bundle_paths`, la liste complète des chemins relatifs BNDL découverts sous le root, y compris les bundles sans arêtes d'import. Le classificateur exige cette liste complète, vérifie son compte contre `bundle_files_found`, et la normalise sans doublons de casse.
+
+- En mode exact, les deux `--source-bundle-path` HI/LO doivent exister dans cet inventaire; le résultat note `source_pair_match_mode=exact_relative_paths`.
+- En mode legacy basename (ou défaut `VEH_<source_id>_HI/LO.BNDL`), chaque nom doit correspondre à exactement un chemin de tout le scan. Zéro ou plusieurs chemins provoquent un arrêt avec demande de `--source-bundle-path`; aucune copie homonyme n'est silencieusement marquée `source_pair`.
+- Les BNDL situés sous un composant `mods` gardent leur catégorie `mods`, même s'ils portent un basename du donneur.
+
+Pour le scan PC final, utiliser les deux chemins relatifs natifs réellement présents dans `discovered_bundle_paths`. Ne pas recopier le chemin de l'archive GitHub si le layout installé diffère. L'archive des mods reste un périmètre distinct du root jeu.
+
+Code sur NFS13-addon-maker/main : scanner blob `104f03d2e59e367377c465dc6d2dcd8bb30e9620`, classificateur blob `d1b0447f754a39d5f6a0272cf43be0c833abc153`, tests scanner blob `a05bdf9999f8dd1850fa089878d0e8ca36615dab`, tests classificateur blob `ce3693da0cbf19a937d755105bc25074b9595a93`. CI run `52687007606`, commit `c8d387b1864253c3078942f9868bd6c591d83843` : compileall et **139 tests réussis**.
+
+Le garde-fou supprime l'ambiguïté de basename, mais ne résout pas l'ownership globale : le scan de toutes les ResourceTables du vrai root PC reste nécessaire. Aucun BNDL source modifié, aucun hook, build ni test en jeu.
