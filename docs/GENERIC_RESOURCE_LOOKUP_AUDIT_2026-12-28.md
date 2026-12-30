@@ -751,3 +751,16 @@ Old vehicle-import-reference-catalog-v1.json (blob 4927c420ba59ea0fd87871341b8a0
 The complete installed game root D:\EA\Need for Speed(TM) Most Wanted is not mounted in this session. The exact all-ResourceTable scan is still pending; no ownership class is assigned. Run the fixed scanner with --resource-graph-report against the full root and then the classifier. Require exact 94/94 ResourceTable coverage, all expected bundles scanned, zero errors, retained HI/LO provenance and inspection of all duplicate locations. A target found only in another vehicle BNDL is not automatically game_shared. No manifest v2 until the ownership report is reviewed. Do not extrapolate GT-R counts/topology to all cars.
 
 No runtime hook, code change, build or game test was performed.
+
+
+## 2026-12-30 — Partial exact ResourceTable presence in archived packages
+
+A read-only BND2 ResourceTable scan was performed on the archived Skyline 2027 HI/LO pair and the ADDON_TEST_2000000001 HI/LO pair. The two Skyline bundle copies each contain the same 25/94 exact unresolved target IDs, all type_id 0x001 Texture, stream 0. In the GT-R ResourceGraph these 25 targets are referenced only by Material owners (type_id 0x002), with 57 references in each HI/LO variant. The test Addon pair contains 0/94 exact target IDs; the 2000000002 bundle blobs are byte-identical to the 2000000001 pair.
+
+Full evidence:
+- GTR_435169_ARCHIVED_MOD_BNDL_TARGET_PRESENCE_2026-12-30.md, blob 6f01f1366227aa675a403682c251346d19e0dc0b.
+- gtr-435169-archived-mod-bndl-target-presence-v1.json, blob f4d08e99c09a3ab8e3bad6af8a4b6edff0944378.
+
+This establishes presence in those archived package copies only. It does not prove package-exclusive ownership or absence/presence in the base game. No ownership label is assigned. The Skyline BNDL paths are outside a "mods" directory in the archive and use the same basenames as the source GTR_EGOIST pair; do not run the default ownership classifier over the archive root, since its source-pair test is based on BNDL basename after the mods-path test. Run classification only against the actual installed game root and actual mod layout, or revise source identity to use full relative paths.
+
+The full installed-game ResourceTable scan of all bundles remains the blocker. No hooks/runtime changes/builds/game tests.
