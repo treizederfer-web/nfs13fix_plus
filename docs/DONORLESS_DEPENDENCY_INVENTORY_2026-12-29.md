@@ -1,6 +1,6 @@
 # Donorless dependency inventory — MW2012 PC
 
-**Date:** 2026-12-29  
+**Date:** 2026-12-30 (consolidated static status)  
 **Branch:** `main`  
 **Scope:** current NFS13Fix Plus runtime source, NFS13 Addon Maker production retargeter, and the archived GT-R 435169 HI/LO BNDL graph.  
 **Method:** source review and static disassembly of the existing PC runtime dump. No diagnostic hooks/builds, runtime experiments or in-game tests were added or run for this report.
@@ -9,7 +9,7 @@
 
 The ADDON runtime is still donor-backed. The dependency is not a single field that can be removed from JSON: it spans native catalogue construction, metadata, full-ResourceID lookup retries, CarSwap candidate paint selection, and package graph retargeting/ownership.
 
-The **next blocking subsystem** is the generic resource resolver. The native resource manager keys records by the full 64-bit ResourceID split into low/high DWORDs. The current C++ hook typedef names the high DWORD `resourceType`, but this is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is used as the key to `sub_ACFDE0`; the returned type descriptor value is stored in resource-record `+0x38`, while BNDL `import_offset` is stored in record `+0x3C`. The special lookup key `0x20` supplies a descriptor member at `+0x28` that is copied to record `+0x18`. Stream is the separate BNDL row byte `+0x43`. The remaining contract is the concrete per-type handler/vtable table (stored in the global registry), the exact HI/LO selection policy, and package/shared ownership classification. Child lookup scope is already proven manager-wide.
+The **next blocking subsystem** remains the package-aware resource resolver and resource ownership contract. The native resource manager keys records by full 64-bit ResourceID split into low/high DWORDs; the C++ hook parameter named `resourceType` is ResourceID.high32, not BNDL `type_id`. The BNDL `type_id` is looked up in the dynamic descriptor index built at `manager+0x27D00` by `BNDL_BuildTypeHandlerRegistry_AD11D0` and queried by `BNDL_FindTypeHandlerByID_ACFDE0`; its descriptor is stored in resource-record `+0x38`, while `import_offset` is stored at `+0x3C`. The special key `0x20` supplies a descriptor value used for record allocation at `+0x18`; stream is the separate BNDL row byte `+0x43`. The type registry, factories and target handlers/vtables are now documented. The remaining major BNDL blocker is exact ownership classification for the 94 distinct ResourceIDs in the GT-R's 235 unresolved-import references per HI/LO variant. Child lookup scope is manager-wide, without parent-context restriction.
 
 The static reverse has started at:
 - `sub_ADB7A0` — Queue2 worker consumer;
@@ -35,7 +35,7 @@ Source: `src/vehiclelist_addon.cpp` (current main blob `88d8dbaa34b80e60c16f0104
 | `HookedVehicleMetadataPropertyQuery` | For every ADDON property request, calls the native query again with `definition->donorVehicleId` (approx. lines 4037–4050). | Functional direct alias. | Enumerate caller/propertyIndex semantics; serve each from package-owned metadata or a proven neutral property. |
 | `HookedSoloManufacturerConfigLookup` | On ADDON config index 0 miss, may retry with donor ID when `g_enableAddonNOnlineFallback` is enabled (approx. lines 4185–4210). | Functional but optional/gated; flag is false by default in audited source. | Map index 0 and callers; remove donor retry before declaring v2 standalone. |
 | `HookedVehicleResourceQueue2KeyLookup` | Calls the requested full ResourceID pair (low/high DWORDs) first. On miss, a ResourceID.low32 equal to the ADDON VehicleId is retried using the donor VehicleId. For ResourceID.high32 == 0 (still named `resourceType` in the current C++ hook), ADDON vehicle-sound or competitor-sound keys are converted to donor-derived low-DWORD IDs and retried (approx. lines 10341–10600). | Core functional fallback. | Package-context-aware Resource Resolver. Missing mandatory package keys must fail closed, not query a donor. |
-| Audio key helpers | `VehicleSoundKey(id)` and `CompetitorSoundKey(id)` hash `<id>_vehiclesound` / `<id>_competitorsound`; fallback applies the same functions to donor ID (approx. lines 270–310 and 10565–10590). | Functional donor-derived audio identities. | Package-owned sound entries and an explicit native-key→BNDL mapping. These CRC keys are not full ResourceIDs. |
+| Audio key helpers | `VehicleSoundKey(id)` and `CompetitorSoundKey(id)` compute reflected CRC-32 over `<id>_vehiclesound` / `<id>_competitorsound`; on miss, the hook reapplies the suffix to `donorVehicleId`. For GT-R 435169 the exact CRCs are the low32 of full ResourceIDs `0x00000000642D499F` / `0x00000000C5F44DA8`, both BNDL `type_id=0x207`. | Functional donor-derived roots in the current sample. | Package-owned audio roots/children or explicitly shared keys, with donor retry removed. This 435169 crosswalk is profile evidence, not a universal mapping for every vehicle. |
 | `AppendAddonCarSwapCandidate` | Scans 160-byte HSM rows for `row+0x64 == donorVehicleId`, reads `row+0x70`, and passes it into native candidate construction (approx. lines 6520–6690). | Functional CarSwap dependency. | Use the package's own `defaultVehiclePaintSelectionId`, which is the 32-bit GameChangerID from `VehiclePaint+0x74`. The current runtime does not yet read this manifest/package value. |
 | Handling recognition | `FindAddonHandlingResourceDefinition` recognizes `key == vehicleId + 23` (lines 98–105). The Maker's current retarget profile also has a +23 HandlingBehaviour fallback. | Profile-specific identity heuristic, not a generic key contract. | Resolve the HandlingBehaviour edge from the VehicleComponent/resource graph, then register its true runtime key. |
 | Physical root | Current diagnostics identify the ADDON physical record when ResourceID.low32 equals VehicleId and ResourceID.high32 is `0x01000002` (around lines 10050–10090). Queue2's generic VehicleId-miss fallback can still redirect this root to the donor. | Package root is observed; fallback remains functional. | Make the root and all child keys package-owned; propagate package context through nested asynchronous requests. |
@@ -67,7 +67,7 @@ This table distinguishes **explicit donor aliases in NFS13Fix code** from **mand
 | Subsystem | BNDL evidence in GT-R 435169 | Explicit runtime donor alias currently found | Remaining static work |
 |---|---|---|---|
 | Catalogue / HSM | VehicleList/ManufacturerList roots and 160-byte HSM CarSwap rows. | Yes: full VehicleList row clone, manufacturer region, donor HSM paint-selection key; property metadata forwarding. | Complete VehicleList row semantics and property indices; package-owned manufacturer metadata and CarSwap key. |
-| Engine audio / competitor audio | Genesys `Vehicle_Sound` object; type registry labels `VehicleSound` 0x207, `GinsuEngineSound` 0x80, `Wave` 0x81, `WaveContainerTable` 0x82. | Yes: Queue2 sound-key fallback recalculates both audio keys from donor ID. | Producer/caller paths, ResourceID.low/high pair, BNDL type_id, record/descriptor mapping, wave/container imports, shared-vs-owned classification. |
+| Engine audio / competitor audio | GT-R Queue2 roots `VehicleSound` 0x207 are mapped for both CRC keys; the motor root imports 5 `GenesysObject` 0x015 + 3 `Wave` 0x081, competitor root imports 3 `GenesysObject` 0x015. `Ginsu` 0x080 is registered but absent from these two roots. `Vehicle_Sound+0x10` separately resolves to a GenesysObject in `SOUND/METALCAR.BNDL`. | Yes: Queue2 fallback recalculates both keys from donor ID after initial miss. | Package-owned/shared ownership for roots and all children; remove donor fallback; investigate manager-wide duplicate ResourceID selection. Do not generalize the GT-R graph. |
 | Wheels / tyres / rims | `SuspensionWheel` ×4, `WheelDamage` ×4, `WheelSizes` ×2, two `WheelSuspensionConstraint`, two `WheelSuspensionSpringConstraint`, `TyreVfxBehaviour`; HandlingBehaviour contains Tyres. | No separate wheel-specific donor fallback name was found in the audited runtime source. Generic root/child Queue2 misses may still reach donor aliases. | Trace model/rim visual resources through GraphicsSpec/Model; distinguish tyre physics, wheel constraints, damage, VFX and rendered rim geometry. |
 | Physics / handling | `RaceCarPhysicalDefinition` and `HandlingBehaviour`, whose object graph links aero, engine, braking, steering, suspension, tyres and related behaviours. | Yes at the root on miss via generic VehicleId→donor Queue2 fallback; Handling key identity still uses +23 heuristic. | Prove root and child key producers, actual object/array links and type/stream mapping across a second structurally different car. |
 | Camera | `VehicleCameraContainer` and `CameraGameplayShakeEffect`. | No dedicated camera donor alias found in the current runtime source inventory. | Trace camera key producers, container dependencies, runtime ResourceID pair, BNDL type_id and package ownership. |
@@ -207,11 +207,13 @@ The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interfac
 
 ## 7. Priority and next static action
 
-**Next blocker:** identify the actual BNDL `type_id`→handler/vtable entries in the global registry at `0x00F90D60`, then map the per-type processors. Child lookup is proven manager-wide, so also define the package-level ResourceID uniqueness/ownership policy.
+**Current blocker:** exact game-wide ownership classification of the 94 ResourceID targets in the GT-R HI/LO `unresolved_imports` sets. The type registry is already resolved; `0x00F90D60` is a UTF-16 `.rdata` string (`spike strip deploy`), not a type registry.
 
-**One next action:** open the archived full `NFS13_dump.exe` (blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`) in static IDA and inspect the global registry at `0x00F90D60`: identify its key/value table entries for BNDL `type_id` and the handler vtables (`+0x1C` dispatch) for GenesysObject, Model, ConvexHull and VehicleSound. Keep runtime code untouched; no hooks or in-game tests.
+**One next action:** on the machine with the complete installed PC BNDL root, run `inspect_bndl_import_graph.py --resource-graph-report <GTR graph JSON> --bndl-root <full game BNDL root> --output <catalogue JSON>`, then `classify_resource_graph_unresolved_imports.py --resource-graph-report <GTR graph JSON> --global-import-report <catalogue JSON> --output <classification JSON>`. The exact filter reads both `nodes[].resource_id` and `unresolved_imports[].resource_id`, and direct ResourceTable target coverage is mandatory.
 
-Only after that crosswalk is proved should implementation begin for a package-owned Resource Catalog/Resolver and removal of donor retries. VehicleList row reconstruction and CarSwap's package-owned paint selection follow as separate required workstreams.
+Require 94/94 exact ResourceID coverage, all bundle files scanned, zero scan/read errors, direct ResourceTable matches, HI/LO owner provenance, and inspection of all duplicate locations. A target found only in another vehicle's bundle is not automatically `game_shared`; absence means only absent from the fully scanned BNDL root. The current environment does not contain the full game root, and the previous ResourceGraph v3 Actions artifact is expired/404, so this scan is not yet executed.
+
+Only after publication and review of the ownership report should manifest v2 be reopened. Do not generalize the GT-R counts/topology to all vehicles. The audio CRC-to-0x207 crosswalk is established for this GT-R profile; vanilla-vs-ADDON duplicate resolution remains statically ambiguous.
 
 ## 8. Historical assumptions explicitly superseded
 
@@ -221,18 +223,19 @@ Only after that crosswalk is proved should implementation begin for a package-ow
 - GT-R's +23/+4..+8 identity profile is not a universal contract.
 
 
-## 7. Static correction — registry pointer provenance unresolved (2026-12-29)
+## 7. Static correction — 0x00F90D60 is not the registry; dynamic index located (2026-12-29)
 
-The complete archived `NFS13_dump.exe` was read as Base64 from the exact `main` blob `730eb908cb730cde52ae6d102c2240b1e38d66b9` (14,529,536 bytes). Its PE header reports PE32/i386 and preferred image base `0x00400000`.
 
-Direct byte inspection confirms that the instruction sequence at VA `0x00410820` includes `C7 46 4C 60 0D F9 00`, i.e. `mov dword ptr [esi+0x4C], 0x00F90D60`. However, under the PE section mapping, VA `0x00F90D60` is in `.rdata` (RVA `0x00B90D60`, file offset `0x00B90160`) and begins the UTF-16 string `spike strip deploy`; it is not visibly a key/value table header.
 
-The bytes at `sub_ADEB10` do show a load from `[esi+0x4C]` before the BNDL `type_id` descriptor lookup. This is not sufficient to prove that the `esi` parser instance is the same object initialized by `sub_410820`: matching a field offset is not object-provenance evidence. The earlier conclusion that `0x00F90D60` is definitively the BNDL handler registry is therefore **withdrawn pending constructor/caller crosswalk and IDA segment-map verification**.
+Le PE complet confirme que `0x00F90D60` appartient à `.rdata` et contient la chaîne UTF-16 `spike strip deploy`. La valeur est écrite dans l'objet Input Device Manager par `sub_410820` ; elle n'est pas la registry BNDL. Cette fausse piste est close.
 
-**Current result:** no reliable `type_id → handler` rows or handler vtables have yet been enumerated. Do not assign handlers for GenesysObject `0x015`, Model `0x051`, ConvexHull `0x303` or VehicleSound `0x207` from this address until the actual parser object's +0x4C provenance and pointer target are proven. No runtime code, hooks or in-game tests were involved.
 
-Next static action: trace every caller of `sub_ADEB10`, identify the concrete object passed in `esi`, locate its constructor/initializer and the origin of its +0x4C value; then map that exact target using the same PE segment layout before enumerating its 8-byte key/value entries.
 
+La vraie table de descripteurs est construite au démarrage par `BNDL_BuildTypeHandlerRegistry_AD11D0` dans l'index à `manager+0x27D00` (count `+0x04`, tableau de paires clé/valeur à `+0x08`). `BNDL_FindTypeHandlerByID_ACFDE0` effectue la recherche par BNDL `type_id`. Les workers reçoivent le pointeur d'index via `worker+0x4C`; `BNDL_ParseBundleResourceTable_ADEB10` lit `row+0x3C` et passe le type à ce resolver.
+
+
+
+Le mapping type_id→factory/handler/vtable est documenté ci-dessous, notamment pour `VehicleSound 0x207`, `Ginsu 0x080`, `Wave 0x081` et `WaveContainerTable 0x082`. Les anciennes notes de cette section qui classaient les handlers comme inconnus sont supersédées par ce mapping et par le registre IDA central. Aucun code runtime, hook ou test en jeu n'est impliqué.
 
 ## 2026-12-29 — Follow-up static crosswalk: sub_ADEB10 caller and state-method table
 
@@ -360,7 +363,7 @@ Read-only artifact from workflow 52309829600, artifact ID 18057165001:
 Observed dependencies:
 - **Model:** eight nodes per variant, all stream 0. HI Model nodes have 19 imports to Renderable resources, all target stream 0; offsets +0x38/+0x3C for all eight and +0x40 on three. LO has 34 Model→Renderable imports, targets all stream0, source offsets vary +0x30…+0x4C. Renderable nodes (19 HI / 26 LO) import Material (61 HI / 80 LO), all stream0. The 26 Material nodes per variant each import 32 Texture and 93 SamplerState resources, all stream0. 87 Material imports per variant remain unresolved within the supplied HI/LO pair.
 - **ConvexHull:** five shared HI/LO ResourceIDs, all stream3, sizes 1392, 1392, 1136, 912, 2464 bytes, import_count=0. IDs: 0x010000000006A3E6, 0x010000000006A3E7, 0x010000000006A3E8, 0x010000000006A3E9, 0x01000000001C4D60. RaceCarPhysicalDefinition 0x010000020006A3E1 (stream3) references them with imports at offsets 0x540, 0x5A0, 0x600, 0x660, 0x6C0. Supra 122682 global incoming-import scan classified all five as source-pair-imports-only in the scanned root; this does not prove no runtime or non-BNDL external references.
-- **Audio is not mapped by this car pair:** no BNDL resource nodes of type 0x207 VehicleSound, 0x080 Ginsu, 0x081 Wave or 0x082 WaveContainerTable were present in either GT-R HI/LO graph. The GenesysObject (0x015) node Genesys.Gen.Vehicle_Sound is ResourceID 0x010000000006A40C, stream3 in both variants, chunk0 length 80, import_count=1. Observed own/adjacent GameChangerID values: +0x10=140990, +0x14=435212, +0x18=143356. No link has been established from +0x10/+0x18 to VehicleSound/Ginsu/Wave BNDL ResourceIDs. SoundDistanceFalloff GenesysObject nodes are also present, with HI/LO stream-placement differences.
+- **Audio :** aucun nœud BNDL `VehicleSound/Ginsu/Wave/WaveContainerTable` n'appartient au sous-graphe ResourceGraph v3 HI/LO fourni ; cela ne signifie pas que les assets audio n'existent pas dans les bundles séparés. Le champ Genesys `Vehicle_Sound` (`ResourceID 0x010000000006A40C`, stream3) a `+0x10=0x226BE`, qui est maintenant relié à `0x01000000000226BE`, type `GenesysObject 0x015`, stream0 dans `SOUND/METALCAR.BNDL`. Son tableau `+0x20` contient les trois IDs `0x01000000001D1C65/67/68`, BNDL type `Wave 0x081`, stream1 HI. Indépendamment, les clés runtime Queue2 du GT-R `0x642D499F/0xC5F44DA8` sont reliées à deux roots `VehicleSound 0x207` et à leurs imports `GenesysObject/Wave` (section 12). Le champ `+0x14=0x6A40C` correspond au low32 du ResourceID du GenesysObject propriétaire ; `+0x18=0x22FFC` reste non classé.
 - The 235 imports unresolved in each supplied variant comprise 72 owned by VehicleGraphicsSpec type0x106, 76 by GenesysObject type0x015 and 87 by Material type0x002. “Unresolved in this pair” does not mean absent from the game. A complete installed-game BNDL catalog scan is required before classifying them as game_shared or package_owned.
 - The Supra 122682 incoming-import report scanned 2,067 BNDLs, with 3,853 filtered import edges and zero scan errors. Its external-reference set has one EngineSound schema label, but that report does not associate it to GT-R GCIDs 140990/143356 or to the BNDL handler types 0x080/0x207. Do not infer this crosswalk.
 
@@ -368,7 +371,7 @@ Observed dependencies:
 
 The local GT-R Model→Renderable→Material→Texture/SamplerState subgraph and the ConvexHull leaf payloads have structural/stream evidence, but the package cannot be certified fully autonomous while 87 Material imports per variant and the other 148 pair-local unresolved imports per variant lack ownership classification. HI and LO graphs must remain distinct.
 
-The engine has handlers for VehicleSound/Ginsu/Wave/WaveContainerTable, but their presence in the registry does not prove that the GT-R package contains these resources. The Genesys Vehicle_Sound GCIDs +0x10/+0x18 are not yet crosswalked to their BNDL ResourceIDs or runtime sound keys. Next static step: trace the producer/consumer of those two GameChangerIDs and map vehicle/competitor audio runtime keys to exact BNDL ResourceIDs, type_ids, stream and owner. Keep global incoming import classification of the 235 pair-unresolved imports open. No hooks, runtime changes or in-game tests while these static paths remain open.
+The runtime-to-BNDL audio crosswalk is now established for GT-R 435169: Queue2 CRC keys resolve to `VehicleSound 0x207` roots with `GenesysObject 0x015` and `Wave 0x081` imports; no `Ginsu 0x080` import appears in those two roots. The separate Genesys scalar `Vehicle_Sound+0x10=0x226BE` maps to `SOUND/METALCAR.BNDL`; `+0x18=0x22FFC` remains opaque. The duplicate vanilla/ADDON root ResourceIDs make the exact manager-wide winning context unresolved. The sole remaining GT-R graph ownership blocker is the exact global catalogue scan of the 94 unresolved target ResourceIDs. No hooks, runtime changes or in-game tests while that scan is pending.
 
 ---
 
@@ -400,7 +403,7 @@ L'IDB actif `NFS13_dump.exe.i64` utilise désormais les noms documentés dans le
 - `sub_AD1AC0` à `0x00AD1AC0` → `BNDL_AllocateAlignedChunk_AD1AC0`; `sub_AD2650` à `0x00AD2650` → `BNDL_AllocateRecordChunks_AD2650`.
 - `off_FA18F0` à `0x00FA18F0` → `Handler_Model_vtbl_FA18F0`; `off_FA1D90` à `0x00FA1D90` → `Handler_ConvexHull_vtbl_FA1D90`; `off_FA1C50` à `0x00FA1C50` → `Handler_VehicleSound_vtbl_FA1C50`.
 
-Le registre donne la totalité des 135 alias (110 fonctions + 25 données/vtables), l'ancien nom IDB, l'adresse exacte et les références statiques. Les routines Model/VehicleSound/Wave/WaveContainerTable/SurfaceSounds qui n'ont pas de frontière fonction dans l'IDB restent annotées mais non renommées.
+Le registre donne les 153 mappings (125 fonctions + 28 données/vtables), l'ancien nom IDB, l'adresse exacte et les références statiques. Les routines Model/VehicleSound/Wave/WaveContainerTable/SurfaceSounds qui n'ont pas de frontière fonction dans l'IDB restent annotées mais non renommées.
 
 ---
 
@@ -415,3 +418,13 @@ Le hook Queue2 tente d'abord le key CRC du VehicleId ADDON avec `resourceType=0`
 Les deux clés CRC ne désignent pas le scalar `Vehicle_Sound+0x10=0x226BE`, qui est séparément un ResourceID type `0x15` dans `SOUND/METALCAR.BNDL` et consommé par l'initialisation audio MetalCar/TrafficData. Voir `CROSS_BNDL_REFERENCE_ANALYSIS_2026-12-28.md` §13.
 
 Le full ResourceID `0x642D499F` et `0xC5F44DA8` est dupliqué dans le bundle vanilla donneur et dans le package ADDON. Le resolver manager-wide ne porte pas de contrainte de bundle parent ; le contexte/copie effectivement choisi n'est pas prouvé par les seules tables statiques. Ceci demeure un point d'attention majeur pour un contrat package-owned/donorless.
+---
+
+## 2026-12-30 — Consolidated current status
+
+- The BNDL type registry is no longer an open reverse blocker. `0x00F90D60` is the unrelated UTF-16 string `spike strip deploy`; the actual dynamic descriptor map is built at `manager+0x27D00` by `BNDL_BuildTypeHandlerRegistry_AD11D0` and queried by `BNDL_FindTypeHandlerByID_ACFDE0`.
+- The exact Queue2 consumer is `HookedVehicleResourceQueue2KeyLookup`. It tries the ADDON CRC key with high32=0 first and returns on success; after a miss it can repeat the suffix-derived key against the donor ID. For GT-R 435169, both CRC keys equal the low32 of the full ResourceIDs in BNDL type `0x207 VehicleSound`. The audio type registry label for `0x080` is `Ginsu`, not `GinsuEngineSound`.
+- For these GT-R roots, `0x642D499F` has five GenesysObject `0x015` and three Wave `0x081` imports; `0xC5F44DA8` has three GenesysObject imports. No Ginsu import is present. `Vehicle_Sound+0x10=0x226BE` is a separate `0x015` resource in `SOUND/METALCAR.BNDL`; the Wave table at `+0x20` supplies the three Wave IDs. `+0x18=0x22FFC` remains unknown. TrafficData `%d_COMPETITORSOUND` is a distinct native path; do not assume its external name hash is equivalent to the NFS13Fix helper without separate proof.
+- Duplicate roots exist in donor vanilla and ADDON contexts, and their manager-wide precedence is not statically settled. This does not invalidate the CRC→ResourceID→BNDL type crosswalk for the GT-R sample.
+- The GT-R graph's 235 unresolved references per HI/LO variant correspond to 94 distinct exact ResourceIDs, with owner-reference counts 72 VehicleGraphicsSpec `0x106`, 76 GenesysObject `0x015`, and 87 Material `0x002`. The fixed filter reads exact `unresolved_imports` targets and direct ResourceTable matches; classifier coverage and 133 CI tests are validated. The complete installed-game BNDL scan is still not executed, so all 94 ownership labels remain unassigned.
+- These counts and relationships are GT-R-specific evidence. They are not a universal dependency schema for other vehicles. Manifest v2 remains gated on the actual global scan and duplicate/ownership review. No runtime change, diagnostic hook, build or game test was performed.
