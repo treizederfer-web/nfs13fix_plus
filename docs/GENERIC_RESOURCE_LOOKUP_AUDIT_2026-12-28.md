@@ -734,3 +734,20 @@ Do not conflate this Queue2 path with `Vehicle_Sound+0x10=0x226BE`: that scalar 
 The native resource-name hash function RVA `0x0061D640` (IDA VA `0x00A1D640`) is an external 5-byte thunk `VehicleResourceNameHash_Thunk_A1D640` to `0x61A430D0`, called by `ResourceKey_HashString_ACEEA0`. Its exact body is not present in the dump; the numeric CRC↔ResourceID correspondence above is independently confirmed by the C++ helper and the BNDL resource table catalogue.
 
 **Context ambiguity remains:** full ResourceIDs for the audio roots are duplicated between the vanilla donor bundle and the ADDON package. Since `BNDL_ResolveResourceID_Thunk_AD0FD0` resolves manager-wide rather than parent-bundle-scoped, current static evidence does not establish which duplicate context wins at runtime. No hook/build/game test was performed.
+
+
+## 2026-12-30 — ResourceGraph exact unresolved imports: source artifact and coverage correction
+
+The GT-R v3 report is available, not expired: workflow run 52445456471, artifact ID 18112023989, expiry 2027-01-28. Source graph JSON SHA-256: 357525fad1784b4687cb670b54001da0bd88bbdcaade07e929b2b9b6ff74ad8f.
+
+The exact unresolved-import set contains 94 full ResourceIDs, identical across HI and LO. Each variant contains 235 references, owner reference counts 72 VehicleGraphicsSpec 0x106, 76 GenesysObject 0x015 and 87 Material 0x002. Distinct target counts grouped by referring owner type are 8 / 38 / 48, respectively. These are **the source/importer types**, not target resource types. Target ResourceID.high32 distribution is 75 × 0x01000000 and 19 × 0x01000053; these are observations only, not ownership labels.
+
+The exact target inventory is published in dumps-and-other-files:
+- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob b556ac77613bf5c6860244503b9ed630b73f11a7.
+- gtr-435169-unresolved-import-target-seed-v1.json, blob d6cf3fab82c6dfd39824285044acd8fff3486b43.
+
+Old vehicle-import-reference-catalog-v1.json (blob 4927c420ba59ea0fd87871341b8a048fb568bb94) scanned 2067/2067 BNDLs, 373882 ResourceTable rows, 2237 filtered edges, zero errors. It filtered only 226 UniqueId low32 values and source type 0x207. It contains 0/94 coverage for the exact target set. It does not preserve all scanned ResourceTable rows; therefore this is a filtered-report coverage gap, **not** evidence that the 94 resources are missing.
+
+The complete installed game root D:\EA\Need for Speed(TM) Most Wanted is not mounted in this session. The exact all-ResourceTable scan is still pending; no ownership class is assigned. Run the fixed scanner with --resource-graph-report against the full root and then the classifier. Require exact 94/94 ResourceTable coverage, all expected bundles scanned, zero errors, retained HI/LO provenance and inspection of all duplicate locations. A target found only in another vehicle BNDL is not automatically game_shared. No manifest v2 until the ownership report is reviewed. Do not extrapolate GT-R counts/topology to all cars.
+
+No runtime hook, code change, build or game test was performed.
