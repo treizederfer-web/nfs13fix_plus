@@ -413,3 +413,20 @@ Le full ResourceID `0x642D499F` et `0xC5F44DA8` est dupliqué dans le bundle van
 - Duplicate roots exist in donor vanilla and ADDON contexts, and their manager-wide precedence is not statically settled. This does not invalidate the CRC→ResourceID→BNDL type crosswalk for the GT-R sample.
 - The GT-R graph's 235 unresolved references per HI/LO variant correspond to 94 distinct exact ResourceIDs, with owner-reference counts 72 VehicleGraphicsSpec `0x106`, 76 GenesysObject `0x015`, and 87 Material `0x002`. The fixed filter reads exact `unresolved_imports` targets and direct ResourceTable matches; classifier coverage and 133 CI tests are validated. The complete installed-game BNDL scan is still not executed, so all 94 ownership labels remain unassigned.
 - These counts and relationships are GT-R-specific evidence. They are not a universal dependency schema for other vehicles. Manifest v2 remains gated on the actual global scan and duplicate/ownership review. No runtime change, diagnostic hook, build or game test was performed.
+
+
+## 2026-12-30 — Correctif de continuité : ResourceGraph v3 récupéré, 94 IDs exacts publiés
+
+L'artefact du graphe v3 n'était **pas expiré** : workflow run 52445456471, artifact 18112023989, téléchargeable jusqu'au 28 janvier 2027. JSON source SHA-256 357525fad1784b4687cb670b54001da0bd88bbdcaade07e929b2b9b6ff74ad8f.
+
+Les 235 références unresolved_imports de chaque variante HI/LO correspondent au même ensemble de 94 ResourceID complets. Les comptes d'importeurs par variante restent VehicleGraphicsSpec 0x106:72, GenesysObject 0x015:76, Material 0x002:87. Nombre de cibles distinctes regroupées par le type BNDL de leur importeur dans ce graphe : 8 / 38 / 48, respectivement. **Il s'agit des types des importeurs, pas des types des ressources cibles.** High32 des cibles : 75 × 0x01000000, 19 × 0x01000053 ; cela ne constitue pas un classement d'ownership.
+
+L'inventaire exact est publié dans dumps-and-other-files :
+- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob b556ac77613bf5c6860244503b9ed630b73f11a7.
+- gtr-435169-unresolved-import-target-seed-v1.json, blob d6cf3fab82c6dfd39824285044acd8fff3486b43.
+
+Le catalogue existant vehicle-import-reference-catalog-v1.json (2067 BNDL, 373882 ResourceTable rows, 2237 filtered edges, zero errors) ne filtre que 226 low32 UniqueId et les sources type 0x207. Le recontrôle trouve 0/94 dans les arêtes/correspondances filtrées. Le catalogue ne stocke pas toutes les lignes ResourceTable ; ce 0/94 signifie donc manque de couverture du rapport filtré, **pas** que les IDs sont absents du jeu.
+
+Le root complet D:\EA\Need for Speed(TM) Most Wanted n'est pas monté ici : aucun scan ResourceTable exact 94/94 n'a été exécuté, aucun ID n'est classé game_shared/package_owned/missing. Il faut exécuter le scanner corrigé --resource-graph-report puis le classificateur sur le root complet, vérifier zéro erreur, 94/94 exacts et examiner tous les doublons. Une ressource présente uniquement dans le BNDL d'un autre véhicule ne devient pas automatiquement game_shared. Manifest v2 reste bloqué. Ces résultats et comptes sont GT-R-spécifiques ; ne pas en faire une règle universelle.
+
+Aucun hook, changement runtime, build ni test en jeu n'a été exécuté.
