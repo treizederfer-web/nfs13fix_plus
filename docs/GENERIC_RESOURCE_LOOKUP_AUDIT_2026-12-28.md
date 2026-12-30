@@ -778,3 +778,26 @@ Le contrôle des BNDL archivés a été étendu de quatre fichiers à tous les c
 - Les basenames Skyline VEH_435169_HI/LO.BNDL correspondent à ceux de la paire source GTR_EGOIST mais les fichiers archivés se trouvent sous Nissan Skyline 2027/Vehicle files, hors mods. Le classificateur détecte mods avant basename source : ne jamais lui donner le dépôt d'archives comme root, sinon risque de faux source_pair. Le vrai root d'installation avec ses chemins mods/<Nom> reste obligatoire.
 
 Ce scan archive-only n'attribue aucune classe game_shared/package_owned/missing et ne remplace pas le scan du root installé. Aucun hook, build ni test en jeu.
+
+
+## Mise à jour de continuité — 30 décembre 2026 : payloads réels VehicleColourPalette / VehiclePaint
+
+Un second artifact du workflow ResourceGraph v3 a été téléchargé et contrôlé : gtr-435169-palette-payloads, ID 18112474766, run 52445456471, expiration 28 janvier 2027. ZIP SHA-256 67de10e49f7951572c3ea3a6009d78fa7e0edfec39075c0850baf2837d067fbf ; manifest JSON SHA-256 afe688721bad229933c0108b91f82c3d451a79f9a8194ce356ed4a1c13bd0024.
+
+Le manifest décrit 11 ressources en HI et 11 en LO, toutes stream 3 : trois GenesysType (VehicleColourPalette 0x2AA0, VehicleComponent 0x2AA1, VehiclePaint 0x2AA7) et huit GenesysObject. Chaque variante contient 85 références d'import vers 30 ResourceID distincts. Les 11 chunk0 extraits sont identiques octet pour octet entre HI et LO.
+
+Chaîne d'import observée : le GenesysObject 0x010000000006A3E1 (type 0x015) importe le Palette 0x010000000006A408 au handle +0x1C ; le Palette importe le schéma 0x2AA0 et six VehiclePaint : 0x0100000000124627, 0x0100000000124660, 0x010000000012465F, 0x0100000000163210, 0x010000000012462A et 0x0100000000124661. ResourceGraph v3 associe 0x6A3E1 au schema resource 0x2AA1 / Genesys.Gen.VehicleComponent et confirme les arêtes entrantes Palette→Paint.
+
+Le Palette réel 0x010000000006A408 : type BNDL 0x015, stream 3, chunk0 0xC0, import_offset 0x50, import_count 7. GameChangerID +0x0C = 0x0006A408 dans cet échantillon ; primary array +0x10=0x1C ; secondary ColourGroup array +0x14=0x4C ; count groups +0x18=0 ; count primary paints +0x19=6. Les six handle slots sont +0x1C à +0x44 par pas de 8 octets ; les raw_offset d'import sont 0x8000001C, 0x80000024, 0x8000002C, 0x80000034, 0x8000003C et 0x80000044. Le premier import est le schéma Palette à raw_offset 0x80000000.
+
+Pour le cas sans ColourGroup, l'échantillon N=6 et le layout minimal N=1 de la spec concordent avec import_offset=align16(0x20+8*N), import_count=1+N et chunk0_size=import_offset+16*(1+N). C'est une règle dérivée à tester, pas encore une validation du writer. Les ColourGroup non vides restent hors contrat v1.
+
+Le descripteur VehicleComponent 0x2AA1 a 33 champs / taille 0x98 ; les champs de tableau +0x7C, +0x80 et +0x84 portent respectivement count_pointer 0x270, 0x388 et 0x28C. Le dernier est de type ResourceID 0x0100000000060DF2, élément 0x14. Garder les autres champs comme types/hashes bruts tant qu'ils ne sont pas décodés.
+
+Réserve : le DWORD d'en-tête +0x08 de l'objet 0x6A3E1 vaut 0xBEBA99CB, tandis que le DWORD +0x08 du descripteur 0x2AA1 vaut 0xD7249543. Le graph associe pourtant l'instance par le slot d'import explicite vers ResourceID 0x2AA1. Ne pas traiter +0x08 comme une clé de schéma universelle ; le conserver comme champ opaque jusqu'à résolution.
+
+Cross-check des 94 unresolved : zéro correspondance full ResourceID et zéro collision low32 entre l'ensemble source/import de cette branche Palette/Paint et les 94 targets. C'est uniquement une non-intersection de cet échantillon ; aucune classe game_shared/package_owned/missing n'est attribuée.
+
+Rapport détaillé : GTR_435169_PALETTE_PAYLOAD_CROSSWALK_2026-12-30.md, blob 7ab4bf265c6ced740571311d8b2dbbe0e70c0666. Spec constructeur actualisée : NFS13-addon-maker/research/VEHICLE_PAINT_CONSTRUCTOR_SPEC.md, blob 9d907370ff7d4ad5b9d3deadeed71ef14053deac.
+
+Aucun BNDL source modifié, aucun writer implémenté, aucun hook, build ni test en jeu.
