@@ -743,7 +743,7 @@ The GT-R v3 report is available, not expired: workflow run 52445456471, artifact
 The exact unresolved-import set contains 94 full ResourceIDs, identical across HI and LO. Each variant contains 235 references, owner reference counts 72 VehicleGraphicsSpec 0x106, 76 GenesysObject 0x015 and 87 Material 0x002. Distinct target counts grouped by referring owner type are 8 / 38 / 48, respectively. These are **the source/importer types**, not target resource types. Target ResourceID.high32 distribution is 75 × 0x01000000 and 19 × 0x01000053; these are observations only, not ownership labels.
 
 The exact target inventory is published in dumps-and-other-files:
-- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob b556ac77613bf5c6860244503b9ed630b73f11a7.
+- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob 9ce8ccc2b0beedbb7c88fec3db71030355b722f4.
 - gtr-435169-unresolved-import-target-seed-v1.json, blob d6cf3fab82c6dfd39824285044acd8fff3486b43.
 
 Old vehicle-import-reference-catalog-v1.json (blob 4927c420ba59ea0fd87871341b8a048fb568bb94) scanned 2067/2067 BNDLs, 373882 ResourceTable rows, 2237 filtered edges, zero errors. It filtered only 226 UniqueId low32 values and source type 0x207. It contains 0/94 coverage for the exact target set. It does not preserve all scanned ResourceTable rows; therefore this is a filtered-report coverage gap, **not** evidence that the 94 resources are missing.
