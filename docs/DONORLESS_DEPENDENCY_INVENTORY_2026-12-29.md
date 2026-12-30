@@ -20,7 +20,7 @@ The static reverse has started at:
 - `sub_ACFDE0` — descriptor key/value table lookup;
 - `sub_ADEB10` — bundle parsing.
 
-The full-ResourceID-pair-to-record mechanics, BNDL import_offset/type_id retention and stream-to-context selection are now partly established. The BNDL type_id→descriptor lookup is now identified at its callsite; the returned descriptor structure (including special key 0x20), HI/LO association and nested async package ownership remain unresolved. Do not change runtime routing until that crosswalk is proved.
+The full-ResourceID-pair-to-record mechanics, BNDL `import_offset`/`type_id` retention and type_id→descriptor lookup are established. The concrete factories and handler/vtable mappings are documented later in this report. Still unresolved are the outer HI/LO stream-context selection policy, exact package/shared ownership for external imports, the full semantics of special key `0x20`, and some upstream per-type virtual dispatch callsites. Do not change runtime routing until the resource ownership and context contract is settled.
 
 ## 2. Functional donor dependencies in NFS13Fix Plus
 
@@ -189,22 +189,26 @@ The descriptor lookup is no longer an arbitrary unknown key/value map: BNDL `typ
 - On a match, `sub_AD0FD0` returns the record pointer and writes the matched context pointer through an output parameter. That output reports which context won; it does not constrain the lookup to the parent context.
 - **Implication:** if two attached ADDON package contexts contain the same full 64-bit ResourceID, the lookup can return whichever matching context is found first (after the primary map). This is a credible cross-package alias/cross-contamination risk; no actual collision was demonstrated in this static pass. A donorless package system must guarantee full ResourceID uniqueness across all simultaneously installed package-owned graphs, or add explicit owner/context-aware resolution. Intentionally shared global game resources must be represented separately as approved shared dependencies.
 
-**Where the type descriptor registry pointer comes from:**
+**Where the BNDL type descriptor registry comes from (corrected static provenance):**
 
-- `sub_ADEB10` loads the registry object from `loader+0x4C` before calling `sub_ACFDE0` for BNDL `type_id` and special key `0x20`.
-- The only direct caller of `sub_AD67C0` in the scanned `.text` is `sub_ADF170` callsite `0x00ADF1EB`; it also passes the same `loader+0x4C` object. `sub_AD67C0` uses the object's fields `+0x18/+0x1C` and `+0x28/+0x2C` as current/next 64-bit counter state, returning/incrementing a sequence value. This shows that the object combines the descriptor-map access used by `sub_ACFDE0` with a 64-bit sequence allocator; avoid naming its class without more data.
-- Constructor/setup code at `sub_410820` (`0x00410820`), called by `sub_40F310` at `0x0040F38E`, writes the shared pointer `0x00F90D60` into the constructed object's `+0x4C`. That same field is subsequently used by `sub_ADF170` / `sub_ADEB10` as the descriptor/sequence registry object.
-- `0x00F90D60` lies outside the captured `.text` dump. Its actual table contents, entry ordering and handler-vtable pointers cannot be verified from `MW2012-runtime-text_IDA_00401000_B80E81.bin` alone. The complete unpacked `NFS13_dump.exe` is archived in `treizederfer-web/dumps-and-other-files` (blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`, 14,529,536 bytes) and is the next static source for the data table at `0x00F90D60`.
+- `BNDL_BuildTypeHandlerRegistry_AD11D0` (`0x00AD11D0`) creates the dynamic descriptor index at `manager+0x27D00`. The object stores its entry count at `+0x04` and its 8-byte key/value pair array pointer at `+0x08`.
+- `BNDL_FindTypeHandlerByID_ACFDE0` (`0x00ACFDE0`) performs the lookup by BNDL `type_id`. Factories create descriptor instances; their numeric type key is at descriptor `+0x24`, and the descriptor pointer is stored in each index entry.
+- `BNDL_InitializeHandlerRegistry_AD16A0` (`0x00AD16A0`) is part of the startup chain; `sub_486D00` registers descriptor factories, `sub_487700` supplies the factory table, and `sub_AD11D0` populates the manager index.
+- `BNDL_InitializeLoaderWorker_AD7BE0` (`0x00AD7BE0`) passes the manager's actual index pointer to each worker's `worker+0x4C`. `BNDL_ParseBundleResourceTable_ADEB10` (`0x00ADEB10`) reads BNDL `type_id` from row `+0x3C`, passes it to `BNDL_FindTypeHandlerByID_ACFDE0`, and passes the returned descriptor to `BNDL_ConstructResourceRecord_AD27F0`, which stores it in resource-record `+0x38`.
+- `0x00F90D60` is **not** the BNDL registry: it is a UTF-16 `.rdata` string (`spike strip deploy`) referenced by `InputDeviceManager_Initialize_410820` for the separate Input Device Manager object. The write to an object field `+0x4C` in that function is not the worker's `+0x4C` dataflow used by the BNDL parser. Same offset does not establish same object or registry.
+- The earlier hypothesis that the `sub_410820` object's `+0x4C` value was the BNDL registry is withdrawn. The dynamic index and exact handler mappings are established by the manager/worker/parser dataflow above and are detailed in section 23 and the IDA symbol register.
+
 ### 6.7 Remaining uncertainty
 
-The static path has now established the full ResourceID lookup pair, BNDL type_id→handler-descriptor mapping, the special 0x20 alignment lookup, import_offset use, child ResourceID resolution and raw-offset relocation, and stream-to-context selection. It has **not** yet established:
-- the complete set of BNDL `type_id`→handler descriptor objects and their vtable implementations; the meaning/constraints of the special `0x20` alignment value beyond power-of-two round-up arithmetic;
-- how the selected stream context is associated with HI versus LO at the outer bundle-load boundary;
-- the HI/LO selection policy and its association with the stream-specific contexts;
-- how the same child ResourceID is classified as package-owned versus game-shared when absent from the current HI/LO pair.
+The full 64-bit ResourceID lookup, type descriptor resolution, handler factory/vtable mapping, record cleanup slots, import-offset retention, child ResourceID materialization and generic `raw_offset` fixups are now statically documented. Remaining questions are narrower:
 
-The full ResourceID-to-record path, handler-descriptor dispatch/cleanup interface, chunk-buffer alignment role and import-child materialization are now partly established. The remaining blocker is **per-type handler implementations from the full data image + HI/LO association + package/shared ownership classification**. Parent-context scoping is no longer an unknown: child lookup is manager-wide.
+- The precise stream-context selection policy at the outer bundle-load boundary and its mapping to HI versus LO.
+- The meaning and permitted values of the special `type_id=0x20` allocation/alignment descriptor beyond the observed power-of-two rounding behavior.
+- The upstream dispatcher(s) for handler vtable slots `+0x00/+0x04/+0x08` and the invocation path for slot `+0x0C`; per-type slot bodies are documented, but the BND2 lifecycle caller is not fully proven.
+- Exact ownership of the 94 distinct full ResourceIDs referenced by the 235 `unresolved_imports` entries in each GT-R HI/LO variant. This is the current blocking scan; it is not evidence that these targets are missing.
+- The manager-wide child lookup can see duplicate full ResourceIDs across attached contexts. The actual winning copy (vanilla donor versus ADDON copy) has not been proven for the two GT-R audio roots.
 
+The remaining donorless resource blocker is ownership classification and context-safe identity policy, not discovery of the BNDL type registry.
 ## 7. Priority and next static action
 
 **Current blocker:** exact game-wide ownership classification of the 94 ResourceID targets in the GT-R HI/LO `unresolved_imports` sets. The type registry is already resolved; `0x00F90D60` is a UTF-16 `.rdata` string (`spike strip deploy`), not a type registry.
@@ -237,30 +241,11 @@ La vraie table de descripteurs est construite au démarrage par `BNDL_BuildTypeH
 
 Le mapping type_id→factory/handler/vtable est documenté ci-dessous, notamment pour `VehicleSound 0x207`, `Ginsu 0x080`, `Wave 0x081` et `WaveContainerTable 0x082`. Les anciennes notes de cette section qui classaient les handlers comme inconnus sont supersédées par ce mapping et par le registre IDA central. Aucun code runtime, hook ou test en jeu n'est impliqué.
 
-## 2026-12-29 — Follow-up static crosswalk: sub_ADEB10 caller and state-method table
+## 2026-12-29 — Follow-up static crosswalk: `sub_ADF170` state-method table (not the BNDL registry)
 
-Further read-only scanning of the same PE32/i386 dump (preferred base `0x00400000`, SHA/blob `730eb908cb730cde52ae6d102c2240b1e38d66b9`) found one direct relative-call site to `sub_ADEB10` in the captured `.text`: VA `0x00ADF22F`, inside `sub_ADF170`. The latter uses `esi` as its current object and reads `[esi+0x4C]` on the BNDL-loading path.
+Static inspection found a function/state-method pointer table at `0x00F98F64`, with `sub_ADF170` at `0x00F98F70`. `sub_424B20` installs pointers to this table at fields `object+0x68` and `object+0x188`. This evidence describes a method/state table associated with those objects; it does **not** identify the BNDL type descriptor registry.
 
-The pointer to `sub_ADF170` is present at VA `0x00F98F70`, within a function-pointer table beginning at `0x00F98F64`. Its observed DWORD entries are:
-
-```
-F98F64  sub_AD7C80
-F98F68  sub_ADB7A0
-F98F6C  sub_AD7C80
-F98F70  sub_ADF170
-F98F74  sub_AD7C80
-F98F78  sub_ADD1F0
-F98F7C  sub_AD7C80
-F98F80  sub_ADE240
-F98F84  sub_AD7C80
-F98F88  sub_ADC980
-F98F8C  0
-```
-
-Constructor-like routine `sub_424B20` writes `0x00F98F64` to `object+0x68` and `0x00F98F6C` to `object+0x188`. This is consistent with method/state tables attached to subobjects; it is **not** evidence that `0x00F98F64` is the BNDL `type_id→handler` registry. The exact relationship between the `sub_ADF170` `esi` instance, the object initialized by `sub_424B20`, and the producer of its `+0x4C` field still requires a constructor/caller crosswalk.
-
-Combined with the earlier PE mapping, `0x00F90D60` remains excluded as a proven registry address because it maps to UTF-16 `spike strip deploy` in `.rdata`. No `type_id→handler` entries or resource-handler vtables have been certified yet. The next static step is to identify the exact subobject passed to `sub_ADF170` and trace the value stored at its `+0x4C`; only then enumerate the descriptor entries and handler slots. No runtime hook, code change or in-game test was performed.
-
+The earlier attempt to connect this table and an object `+0x4C` field to the type registry is superseded. The true BNDL registry is the dynamic index at `manager+0x27D00`, constructed by `BNDL_BuildTypeHandlerRegistry_AD11D0` and queried by `BNDL_FindTypeHandlerByID_ACFDE0`, as documented in section 23. Do not infer handler mappings from the `0x00F98F64` state-method table or from the unrelated Input Device Manager string at `0x00F90D60`.
 
 ## 23. 2026-12-29 — IDA complet : registry BNDL type_id → descripteur → vtable
 
