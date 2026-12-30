@@ -437,9 +437,23 @@ Aucun hook, changement runtime, build ni test en jeu n'a été exécuté.
 A read-only BND2 ResourceTable scan was performed on the archived Skyline 2027 HI/LO pair and the ADDON_TEST_2000000001 HI/LO pair. The two Skyline bundle copies each contain the same 25/94 exact unresolved target IDs, all type_id 0x001 Texture, stream 0. In the GT-R ResourceGraph these 25 targets are referenced only by Material owners (type_id 0x002), with 57 references in each HI/LO variant. The test Addon pair contains 0/94 exact target IDs; the 2000000002 bundle blobs are byte-identical to the 2000000001 pair.
 
 Full evidence:
-- GTR_435169_ARCHIVED_MOD_BNDL_TARGET_PRESENCE_2026-12-30.md, blob 6f01f1366227aa675a403682c251346d19e0dc0b.
-- gtr-435169-archived-mod-bndl-target-presence-v1.json, blob f4d08e99c09a3ab8e3bad6af8a4b6edff0944378.
+- GTR_435169_ARCHIVED_MOD_BNDL_TARGET_PRESENCE_2026-12-30.md, blob 7e68853970e8cc41b74f6697c0203f9bc8bd8baa.
+- gtr-435169-archived-mod-bndl-target-presence-v1.json, blob 67731dd0a8094cbfa6bd64aad32117009a763115.
 
 This establishes presence in those archived package copies only. It does not prove package-exclusive ownership or absence/presence in the base game. No ownership label is assigned. The Skyline BNDL paths are outside a "mods" directory in the archive and use the same basenames as the source GTR_EGOIST pair; do not run the default ownership classifier over the archive root, since its source-pair test is based on BNDL basename after the mods-path test. Run classification only against the actual installed game root and actual mod layout, or revise source identity to use full relative paths.
 
 The full installed-game ResourceTable scan of all bundles remains the blocker. No hooks/runtime changes/builds/game tests.
+
+
+## Mise à jour consolidée — 30 décembre 2026 : scan archive BNDL v2
+
+Le contrôle des BNDL archivés a été étendu de quatre fichiers à tous les chemins BNDL du dépôt : **36 chemins, 32 contenus binaires uniques, 2 927 entrées ResourceTable uniques, zéro erreur de lecture/parse**.
+
+- Les 28 BNDL UI/LANGUAGE (un ResourceTable record chacun) : 0/94 cible.
+- Les BNDL véhicule ADDON_TEST_2000000001 HI/LO et les aliases byte-identical ADDON_TEST_2000000002 + GTR_EGOIST HI/LO : 0/94.
+- Les deux BNDL Skyline 2027 HI/LO : mêmes 25/94 ResourceID exacts présents, tous Texture type 0x001, stream 0. Dans le ResourceGraph GT-R, ces 25 targets sont référencées par Material type 0x002, totalisant 57 références importeur dans chaque variante.
+- Les 69 autres targets n'apparaissent dans aucun des 32 contenus BNDL archivés du dépôt. Cela signifie uniquement qu'ils ne sont pas dans cet échantillon d'archives ; ce n'est pas une absence du jeu.
+- Rapport détaillé : GTR_435169_ARCHIVED_MOD_BNDL_TARGET_PRESENCE_2026-12-30.md, blob 7e68853970e8cc41b74f6697c0203f9bc8bd8baa. JSON complet v2 : gtr-435169-archive-bndl-resource-table-scan-v2.json, blob 67731dd0a8094cbfa6bd64aad32117009a763115. L'ancien JSON partiel v1 est conservé avec ses file_bytes corrigés, blob daa8e9848cc1e4b0f6f48f320ccd31cb34cb95f6.
+- Les basenames Skyline VEH_435169_HI/LO.BNDL correspondent à ceux de la paire source GTR_EGOIST mais les fichiers archivés se trouvent sous Nissan Skyline 2027/Vehicle files, hors mods. Le classificateur détecte mods avant basename source : ne jamais lui donner le dépôt d'archives comme root, sinon risque de faux source_pair. Le vrai root d'installation avec ses chemins mods/<Nom> reste obligatoire.
+
+Ce scan archive-only n'attribue aucune classe game_shared/package_owned/missing et ne remplace pas le scan du root installé. Aucun hook, build ni test en jeu.
