@@ -422,7 +422,7 @@ L'artefact du graphe v3 n'était **pas expiré** : workflow run 52445456471, art
 Les 235 références unresolved_imports de chaque variante HI/LO correspondent au même ensemble de 94 ResourceID complets. Les comptes d'importeurs par variante restent VehicleGraphicsSpec 0x106:72, GenesysObject 0x015:76, Material 0x002:87. Nombre de cibles distinctes regroupées par le type BNDL de leur importeur dans ce graphe : 8 / 38 / 48, respectivement. **Il s'agit des types des importeurs, pas des types des ressources cibles.** High32 des cibles : 75 × 0x01000000, 19 × 0x01000053 ; cela ne constitue pas un classement d'ownership.
 
 L'inventaire exact est publié dans dumps-and-other-files :
-- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob b556ac77613bf5c6860244503b9ed630b73f11a7.
+- GTR_435169_UNRESOLVED_IMPORT_TARGETS_2026-12-30.md, blob 9ce8ccc2b0beedbb7c88fec3db71030355b722f4.
 - gtr-435169-unresolved-import-target-seed-v1.json, blob d6cf3fab82c6dfd39824285044acd8fff3486b43.
 
 Le catalogue existant vehicle-import-reference-catalog-v1.json (2067 BNDL, 373882 ResourceTable rows, 2237 filtered edges, zero errors) ne filtre que 226 low32 UniqueId et les sources type 0x207. Le recontrôle trouve 0/94 dans les arêtes/correspondances filtrées. Le catalogue ne stocke pas toutes les lignes ResourceTable ; ce 0/94 signifie donc manque de couverture du rapport filtré, **pas** que les IDs sont absents du jeu.
