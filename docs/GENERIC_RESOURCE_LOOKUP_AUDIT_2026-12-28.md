@@ -1,6 +1,6 @@
 # Generic Resource Lookup Audit — 2026-12-28
 
-> **Current-state note — 29 December 2026:** this file preserves the chronological first audit and earlier CarSwap hypotheses. For a cold start, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) and [DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md](DONORLESS_DEPENDENCY_INVENTORY_2026-12-29.md) first. The current Queue2 pair is the full ResourceID split into low/high DWORDs; the old parameter name `resourceType` is misleading. Child lookups are manager-wide (primary map, then all attached contexts), not scoped to the parent resource context. HSM `+0x70` is now identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter. The old sections 7–9 / 18–20 are historical CarSwap snapshots. Sections 1–6 and 15–21 are also dated investigation snapshots; later ResourceID, BNDL descriptor and stream-context corrections in §§22–23 and the 2026-12-29 donorless inventory take precedence wherever they differ.
+> **Current-state note — 31 December 2026:** this file preserves the chronological source audit, including historical hypotheses later superseded. For current donorless state and handoffs, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) first. Queue2's second argument named `resourceType` is ResourceID.high32, not BNDL `type_id`. The IDB entry at RVA `0x006D0FD0` is a five-byte JMP to external target `0x61A43F30), outside the captured PE. NFS13Fix Plus hooks this entry and calls its original trampoline before any donor retry; this source fact does not expose the external resolver body. `AD2AC0` supplies its importing context in ECX, but the external body's search scope is not established. The adjacent local code at `AD0FD5` resembles an owner-index then fallback traversal, but it has no IDA function boundary/xrefs and is not reached by fall-through from the unconditional JMP. The separate `ACF810` candidate is also unreferenced. The 25-group/44-edge fallback graph is proven and is actively consumed by shader initialization `AD3AD0` (Shaders ContextId 20); this does not prove Queue2 consumes it. Sections 1–6, 15–21 and §22 retain dated historical claims; the 31-12-2026 corrections at the end of this file and in the current START HERE supersede manager-wide/active-Queue2 claims. HSM `+0x70` remains identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter.
 
 **Scope:** source-level audit of the current NFS13Fix Plus main branch. This is not yet a runtime trace of every resource family and must not be read as proof that the full package resolver exists.
 
@@ -816,3 +816,32 @@ Pour le scan PC final, utiliser les deux chemins relatifs natifs réellement pr�
 Code sur NFS13-addon-maker/main : scanner blob `104f03d2e59e367377c465dc6d2dcd8bb30e9620`, classificateur blob `d1b0447f754a39d5f6a0272cf43be0c833abc153`, tests scanner blob `a05bdf9999f8dd1850fa089878d0e8ca36615dab`, tests classificateur blob `ce3693da0cbf19a937d755105bc25074b9595a93`. CI run `52687007606`, commit `c8d387b1864253c3078942f9868bd6c591d83843` : compileall et **139 tests réussis**.
 
 Le garde-fou supprime l'ambiguïté de basename, mais ne résout pas l'ownership globale : le scan de toutes les ResourceTables du vrai root PC reste nécessaire. Aucun BNDL source modifié, aucun hook, build ni test en jeu.
+
+
+## 31-12-2026 — Queue2 external thunk reachability correction
+
+The dated §22 audit inferred a manager-wide lookup (primary map, then all attached contexts). That interpretation must not be used as current truth.
+
+The current IDB shows `0x00AD0FD0` as a five-byte unconditional JMP to external target `0x61A43F30`, outside the captured PE. NFS13Fix Plus current source `src/vehiclelist_addon.cpp` (blob `88d8dbaa34b80e60c16f010401205a95d0f055a0`) installs a hook at RVA `0x006D0FD0` with `LM_HookCode`, stores the original trampoline, and calls that trampoline from `HookedVehicleResourceQueue2KeyLookup` before an optional donor-key retry. This proves the original detoured entry is invoked; it does not expose the external target's body or lookup scope.
+
+`sub_AD2AC0` calls the Queue2 thunk at `0x00AD2B89` with ECX=this, the context that owns the parent resource/import table. This proves the importing context pointer is passed as an argument. It does **not** prove that the external target searches the owner map, a primary manager map, all attached contexts, or configured fallback contexts.
+
+The bytes after the five-byte JMP at `0x00AD0FD5` are decoded as an unreferenced local code-region candidate (no IDA function boundary and no xrefs to its entry). The bytes look like a local ResourceID lookup at `this+0x198`, followed by a walk of `this+0x16C/+0x170` fallback pointers with candidate-local `AD4810`, state/refcount and mask tests. The unconditional JMP at AD0FD0 does not fall through to these bytes. A branch/tailcall from external target `0x61A43F30` back to AD0FD5 is not present in the captured PE or current IDB xrefs. Treat the adjacent body as a candidate algorithm, not an active Queue2 body.
+
+The separate `ACF810` code region is also not an IDA-defined function and has no xrefs to its entry; do not conflate it with AD0FD5.
+
+The fallback-list construction is independently confirmed:
+- static table at `0x010C1AAC), 25 configured group records, stride `0x68), IDs 0..24;
+- `record+0x30` supplies ContextId, `record+0x32` supplies count, signed bytes from `record+0x28` supply ordered fallback ContextIds;
+- 44 fallback edges resolve and no target ID is missing;
+- `AD16A0` allocates 26 context slots of stride `0x210`; `AD4280/AD41D0 → AD3D60` populates them; `AD03D0 → ACFD20 → ACF670` builds the pointer arrays.
+
+A separate active consumer proves the arrays are live: `AD3AD0`, called from `0x0046FAD0` and `0x00477590), reads each context's `+0x16C/+0x170` array during shader initialization, searches for candidate ContextId 20 (`Shaders`), and invokes `AD3550` for the owner context. This proves shader fallback use, not Queue2 fallback use.
+
+Current unresolved work:
+1. Trace or recover the external body at `0x61A43F30` to establish Queue2's actual lookup scope.
+2. Trace how BNDL ResourceTable stream/category data maps to the `ACFDD0` context ordinal.
+3. Identify which BNDL/archive files populate each named resource-context group, then inventory duplicate ResourceIDs within each actual lookup domain.
+4. Decode source bytes `record+0x31/+0x33` without inventing their semantics.
+
+No runtime source code, hook, build, BNDL write, local PC scan, deployment, or in-game test was performed during this correction.
