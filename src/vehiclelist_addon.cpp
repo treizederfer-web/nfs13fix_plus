@@ -2030,28 +2030,40 @@ constexpr uintptr_t kVehicleSecondaryStreamCallbackRva = 0x006DB450;
 const char kVehicleSecondaryStreamCallbackSignature[] =
     "56 8B F1 8B 46 60 83 C0 FE 83 F8 04 0F 87 ?? ?? ?? ??";
 
-// Trace the request queue consumer sub_6DEB20, which copies the selected
- // 0xE8-byte request into the active resource object. IDA EA 0x6DEB20 ->
- // PE RVA 0x006DFB20.
+// Trace the request queue consumer at old .text-relative IDA EA 0x6DEB20
+// (full IDA VA 0x00ADFB20, PE RVA 0x006DFB20). It copies a selected 0xE8-byte
+// StreamUnit request item into the worker. This item queue is distinct from the
+// per-mode mapping/data pointers later copied into the type-10 command.
 constexpr uintptr_t kVehicleResourceRequestQueueDequeueRva = 0x006DFB20;
 const char kVehicleResourceRequestQueueDequeueSignature[] =
     "51 53 8B D9 83 7B ?? ?? 75 ?? 32 C0 5B 59 C2 04 00 56 57 8D 44 24 ?? 50 E8 ?? ?? ?? ?? 8B 44 24 ?? 8B 7C 24 ?? 8B F0 69 F6 E8 00 00 00";
 
-// Passive trace of the 0xE8-byte request queue producer sub_6DEAE0.
-// The matching consumer sub_6DEB20 copies the same 0xE8-byte item.
- // Request path is at +0x08; request flags consumed as this+0x234 are at +0xDC.
- // IDA EA 0x6DEAE0 maps to PE RVA 0x006DFAE0.
+// Passive trace of the 0xE8-byte request queue producer at old .text-relative
+// IDA EA 0x6DEAE0 (full VA 0x00ADFAE0, PE RVA 0x006DFAE0). It copies one
+// 0xE8-byte StreamUnit request item; the matching consumer is sub_6DEB20.
+// Request path is at item+0x08 and request flags at item+0xDC (also read as
+// this+0x234 in the request consumer's owning resource object). These item
+// fields are not the ResourceTable map pointer: ADD1F6 later takes that pointer
+// from its active stream sub-object at worker+0x22C (primary) or +0x33C (secondary).
 constexpr uintptr_t kVehicleResourceRequestQueueEnqueueRva = 0x006DFAE0;
 const char kVehicleResourceRequestQueueEnqueueSignature[] =
     "56 8B F1 8B 46 ?? 3B 06 75 ?? 32 C0 5E C2 08 00 8B 4C 24 ?? 57 51 8B CE E8 ?? ?? ?? ?? 8B F8 69 FF E8 00 00 00";
 
-// Trace the request-preparation helper that derives this+0x355 from this+0x234.
-// IDA EA 0x6DB200 maps to PE RVA 0x006DC200.
+// Trace the request-preparation helper at old .text-relative IDA EA 0x6DB200
+// (full IDA VA 0x00ADC200, PE RVA 0x006DC200). The existing wrapper snapshots
+// worker+0x234 flags, worker+0x22C (the primary stream-mode map pointer consumed
+// by ADD1F6 and copied into type-10 descriptor+0x0C), and derived flag +0x355.
+// The alternate stream mode uses worker+0x33C; this wrapper does not snapshot it.
+// In the captured dump ADC200 is a five-byte JMP to external/unmapped 0x61A42A30.
 constexpr uintptr_t kVehicleResourcePrepareRva = 0x006DC200;
 const char kVehicleResourcePrepareSignature[] =
     "81 EC 10 01 00 00 56 57 8B F1";
 
-// Passive trace of sub_6DC1F0. IDA EA 0x6DC1F0 maps to PE RVA 0x006DD1F0.
+// Passive trace of the StreamUnit/BundleLoad state machine at old .text-relative
+// IDA EA 0x6DC1F0 (full IDA VA 0x00ADD1F0, PE RVA 0x006DD1F0). In this dump
+// the entry is a five-byte JMP to external/unmapped 0x61A47340; the recovered
+// original state-machine continuation begins at full VA 0x00ADD1F6. Its state-5
+// path builds the 56-byte type-10 command via AE04C0 and submits it via AE0A70.
 constexpr uintptr_t kVehicleResourceStateMachineRva = 0x006DD1F0;
 const char kVehicleResourceStateMachineSignature[] =
     "81 EC 14 02 00 00 53 55 56 8B E9 E8 ?? ?? ?? ?? 6A 01 8D 8D 24 01 00 00";
@@ -9000,7 +9012,10 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
     const bool commandTypeRead = descriptor && ReadU32(command, commandType);
     const bool commandMarkerRead = descriptor && ReadU32(command + 4, commandMarker);
 
-    // sub_6DC1F0 submits this type-10, 56-byte descriptor to queue 3.
+    // The recovered state-machine continuation sub_6DC1F0 (full VA 0x00ADD1F6)
+    // builds this 56-byte type-10 descriptor from the active stream-mode fields:
+    // primary map/data pointers at worker+0x22C/+0x230, or secondary at +0x33C/+0x344.
+    // The map pointer becomes descriptor+0x0C and is later indexed by ResourceTable row+0x43.
     if (queueId != 3 || !commandTypeRead || !commandMarkerRead ||
         commandType != 10 || commandMarker != 0xFFFFFFFE ||
         !IsAddonBundlePath(path)) {
@@ -11866,6 +11881,9 @@ int __fastcall HookedVehicleResourcePrepare(
     uint32_t requestPtrBefore = 0;
     uint8_t derivedFlagBefore = 0;
     const bool sourceFlagsBeforeRead = ReadU32(object + 0x234, sourceFlagsBefore);
+// In the recovered ADD1F6 state machine, worker+0x22C is the primary stream-mode
+// ResourceTable mapping pointer copied into type-10 descriptor+0x0C. The alternate
+// path uses worker+0x33C; this wrapper currently snapshots only the primary pointer.
     const bool requestPtrBeforeRead = ReadU32(object + 0x22C, requestPtrBefore);
     const bool derivedFlagBeforeRead = ReadU8(object + 0x355, derivedFlagBefore);
 
@@ -13132,8 +13150,10 @@ void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
              reinterpret_cast<void*>(static_cast<uintptr_t>(requestQueueDequeueTarget)));
     }
 
-    // Capture the incoming 0xE8 request before it is copied into the
-    // priority queue consumed by sub_6DEB20. This is filtered to vehicle BNDLs.
+    // Capture the incoming 0xE8 StreamUnit request item before it is copied into
+    // the priority queue consumed by sub_6DEB20. This is separate from the
+    // stream-mode map pointer at worker+0x22C used by the later type-10 command.
+    // This trace is filtered to vehicle BNDLs.
     const lm_address_t requestQueueEnqueueTarget =
         static_cast<lm_address_t>(module.base + kVehicleResourceRequestQueueEnqueueRva);
     if (LM_SigScan(kVehicleResourceRequestQueueEnqueueSignature,
