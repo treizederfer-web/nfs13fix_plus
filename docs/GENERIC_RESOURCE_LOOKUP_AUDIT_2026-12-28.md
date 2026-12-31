@@ -1,6 +1,6 @@
 # Generic Resource Lookup Audit — 2026-12-28
 
-> **Current-state note — 31 December 2026:** this file preserves the chronological source audit, including historical hypotheses later superseded. For current donorless state and handoffs, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) first. Queue2's second argument named `resourceType` is ResourceID.high32, not BNDL `type_id`. The IDB entry at RVA `0x006D0FD0` is a five-byte JMP to external target `0x61A43F30), outside the captured PE. NFS13Fix Plus hooks this entry and calls its original trampoline before any donor retry; this source fact does not expose the external resolver body. `AD2AC0` supplies its importing context in ECX, but the external body's search scope is not established. The adjacent local code at `AD0FD5` resembles an owner-index then fallback traversal, but it has no IDA function boundary/xrefs and is not reached by fall-through from the unconditional JMP. The separate `ACF810` candidate is also unreferenced. The 25-group/44-edge fallback graph is proven and is actively consumed by shader initialization `AD3AD0` (Shaders ContextId 20); this does not prove Queue2 consumes it. Sections 1–6, 15–21 and §22 retain dated historical claims; the 31-12-2026 corrections at the end of this file and in the current START HERE supersede manager-wide/active-Queue2 claims. HSM `+0x70` remains identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter.
+> **Current-state note — 31 December 2026:** this file preserves the chronological source audit, including historical hypotheses later superseded. For current donorless state and handoffs, read [START HERE](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/START_HERE_NFS13_DONORLESS.md) first. Queue2's second argument named `resourceType` is ResourceID.high32, not BNDL `type_id`. The IDB entry at RVA `0x006D0FD0` is a five-byte JMP to external target `0x61A43F30), outside the captured PE. NFS13Fix Plus hooks this entry and calls its original trampoline before any donor retry; this source fact does not expose the external resolver body. `AD2AC0` supplies its importing context in ECX, but the external body's search scope is not established. The adjacent local code at `AD0FD5` resembles an owner-index then fallback traversal, but it has no IDA function boundary/xrefs and is not reached by fall-through from the unconditional JMP. The separate `ACF810` candidate is also unreferenced. The 25-group/44-edge fallback graph is proven and is actively consumed by shader initialization `AD3AD0` (Shaders ContextId 20); this does not prove Queue2 consumes it. The ResourceTable context selector is now resolved: row byte `+0x43` (stream) indexes the current bundle descriptor DWORD table at `+0x0C`, and the selected ordinal is passed to `ACFDD0`. The mapping table producer and actual values per bundle request remain unknown. Sections 1–6, 15–21 and §22 retain dated historical claims; the 31-12-2026 corrections at the end of this file and in the current START HERE supersede manager-wide/active-Queue2 claims. HSM `+0x70` remains identified as `VehiclePaint+0x74` selection GameChangerID, not a generic spawn parameter.
 
 **Scope:** source-level audit of the current NFS13Fix Plus main branch. This is not yet a runtime trace of every resource family and must not be read as proof that the full package resolver exists.
 
@@ -845,3 +845,20 @@ Current unresolved work:
 4. Decode source bytes `record+0x31/+0x33` without inventing their semantics.
 
 No runtime source code, hook, build, BNDL write, local PC scan, deployment, or in-game test was performed during this correction.
+
+## 31-12-2026 — ResourceTable stream-to-context-ordinal mapping
+
+A targeted IDA pass resolved the consumer formula for BNDL ResourceTable context selection:
+
+- The row is 0x48 bytes; BNDL type_id is at row+0x3C and stream is the byte at row+0x43.
+- In BNDL_ParseBundleResourceTable_ADEB10, the current bundle descriptor is at parser this+0x12C. Its +0x0C pointer addresses a DWORD mapping table.
+- For each row, the parser obtains stream = row[0x43] and reads ordinal = *(DWORD *)(bundleDescriptor+0x0C + stream*4).
+- That mapped value is supplied as the third stack argument to ACFDD0. The raw bytes at ACFDD0 begin 8B 44 24 0C; the helper reads [ESP+0x0C], multiplies by 0x210, and adds the context array base at manager+0x10.
+- Additional ResourceTable paths AD9910, AD9AA0, and AD9DA0 use the same descriptor+0x0C[stream] mapping.
+- Therefore, the stream byte is a mapping-table index, not itself the ContextId, slot ordinal, or BNDL type_id. This is separate from the static 25-group ContextId/fallback table.
+
+Still open: producer of bundleDescriptor+0x0C, the mapping length and actual ordinal values for each BNDL request, and the mapping from those ordinals to named context groups/files. The formula is known; the table source and contents are not.
+
+The Queue2 boundary remains unchanged: AD0FD0 jumps to unmapped external target 0x61A43F30; AD2AC0 passes the importing context in ECX, but the external body's search scope is unavailable. The adjacent local code at AD0FD5 remains an unreferenced candidate, not proven active Queue2 code. Shader initialization AD3AD0 actively consumes the fallback pointers, and Queue3 ADF170 actively consumes the selected context's +0x204 deferred-request gate.
+
+No NFS13Fix runtime source, hooks, build, BNDL writes, local PC scan, deployment, or in-game test was performed.
