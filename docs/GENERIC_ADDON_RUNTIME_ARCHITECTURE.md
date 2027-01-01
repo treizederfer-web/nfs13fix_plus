@@ -433,3 +433,19 @@ GAMEPLAY and SONGS are resolved through PE .data global pointer slots `0x010C558
 This adds static coverage of more native primary maps. It does not show that NFS13Fix donorless ADDON package/runtime code generates these metadata maps, does not identify the secondary worker map +`0x33C`, and does not establish full archive discovery/mount/attach order or duplicate ResourceID winners. No NFS13Fix runtime behavior, hook, loader, CarSwap, EasyDrive or ADDON generation code changed.
 
 Evidence: primary producer matrix report blob `786be4e57d0e13c7eaa7257faaae2a9ad1f42c33`; ResourceManager report §§31–32 blob `1c0e469c81cfbe0f96dd15dcb8533b3b96f27f7e`; updated BNDL name index blob `ed4e7b8d1904c1e08599b7fec72041471ed57535`; global pointer caller report blob `71ba44f5e9756f3838d6b506b46e0578b668c4b2`.
+
+
+## 23. UI-family primary map path provenance is not full archive identity — 2027-01-01
+
+Further MW2012 PC static analysis traced the path arguments for additional UI-family builders that append primary context map `[13,11]`:
+
+- `0x0079DD7B` formats ESI with `%d` into a local buffer and appends `.BNDL`. The proven result is a numeric basename `<decimal>.BNDL`; no directory root is visible in that call window.
+- `0x007E4FB7` (the AD8EF0 branch, distinct from AD91F0 at `0x007E4F99`) passes an object-relative pointer computed from `base=ebp+0xC0`, `path=base+*(DWORD*)base`.
+- `0x007F38E4` passes an object-relative pointer computed from `base=esi+0x24`, `path=base+*(DWORD*)base`.
+- `0x007F9F1F` appends `_TRANSITIONS.BNDL` to an object-derived dynamic string; the prefix/root remains unresolved.
+
+These are path-argument provenance facts, not complete BNDL name resolutions. A known context map `[13,11]` does not identify a bundle's full path. Do not assign folder or archive names from ordinals or suffixes alone.
+
+Detailed evidence: primary producer matrix §7 blob `53c3f55ad956f8672cf5e8cca69d3e998af7307a`; ResourceManager selection/fallback report §33 blob `468a41106ccfa33144a422eac8ff6df5469188bc`; disassembly export blob `457ffc73b1ce54234bd2fadc619f72aa038e346d`.
+
+This adds only MW2012 PC static evidence. It does not show that NFS13Fix donorless package/runtime code creates these native metadata maps. No loader, ADDON, EasyDrive, CarSwap or runtime behavior changed; no build or game test was performed.
