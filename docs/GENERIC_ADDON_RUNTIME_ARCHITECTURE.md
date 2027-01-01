@@ -350,8 +350,8 @@ The static PE audit has exhausted the known in-image routes into the secondary-c
 
 The existing `HookedVehicleResourceLookup` diagnostic was extended without changing the loader's behavior. For an ADDON resource lookup, it now records:
 
-- mode 0 (primary): map pointer at worker+0x22C and adjacent count field at worker+0x230;
-- mode 1 (secondary): map pointer at worker+0x33C and adjacent count field at worker+0x344;
+- mode 0 (primary): map pointer at worker+0x22C and paired data/TOC pointer at worker+0x230;
+- mode 1 (secondary): map pointer at worker+0x33C and paired data/TOC pointer at worker+0x344;
 - the existing flags/callback/context fields and first DWORD;
 - up to four candidate DWORDs at the map pointer, plus `mapReadMask` indicating which guarded reads succeeded.
 
@@ -398,3 +398,20 @@ uint32_t ordinal = mapBase[resourceTableRow[0x43]];
 The key instructions are ADEB10+0x6B..0x6E (`mov eax,[eax+0x0C]`; `mov eax,[eax+ecx*4]`). AD9910/AD9DA0 use the same pointer-then-index pattern. This validates sampling four DWORDs at the active map pointer itself (worker+0x22C primary / +0x33C secondary), not at the worker's neighboring fields or inline descriptor address. worker+0x230/+0x344 remain paired data/TOC pointers.
 
 The archived HI/LO BNDLs require at least four values in the pointed-to table because row+0x43 selects 0..3. ADEB10 does not read a table length before indexing; exact allocation extent is still unknown. No runtime source behavior changed.
+
+
+## 21. Stock vehicle HI/LO four-slot map producer recovered — 2027-01-01
+
+Static MW2012 PC analysis recovered the stock primary map producer. The function at `0x0074F640` constructs `VEHICLES\\VEH_%d_HI.BNDL` / `VEHICLES\\VEH_%d_LO.BNDL`, creates a primary node with `AD8EF0`, appends four category/value pairs with `0x005619C0`, and finalizes the list with `AD9490`.
+
+`AD8EF0` initializes `node+0x24=0` (primary), `node+0x30=0` (pair count), and `node+0x10=0xFFFFFFFF` (provisional sentinel), then links the node as the parent list tail at `parent+0x14`. `5619C0` obtains that tail, stores the category string pointer at `node+count*4`, stores the DWORD at `node+0x10+count*4`, and increments the count.
+
+The four standard pairs are `GRAPHICS=7`, `PHYSICS=5`, `SOUNDGLOBAL=8`, and `SOUND=10`. The final inline map is therefore `[7,5,8,10]` at `node+0x10..+0x1C`. `AD9490` passes `&node+0x10` to `AD0050`; `AD0050` forwards that pointer to `AD5060`, which stores it at primary payload+`0xD4`. The 0xE8-byte event transfer places this pointer at `worker+0x22C`, matching the primary map field sampled by `HookedVehicleResourceLookup`.
+
+This is a complete static producer for the stock `VEH_%d_HI/LO.BNDL` primary path and explains why the non-zeroing allocator does not leave these four lanes undefined on that path: all four values are written explicitly. It correlates with the archived stream selectors 0..3, but does not prove that donorless ADDON runtime emits/consumes the same structure, does not identify a secondary-map producer, and does not establish exact allocation extent or a universal stream maximum.
+
+Secondary-path correction: ADB220 tests its incoming argument 11 with `0x100`, and the AD93B0 wrapper ORs `0x40` into the corresponding argument before tail-jumping to AD9040. AD9040 copies argument 8 to `node+0x2C`; this is flag/attribute metadata in the recovered callers, not a proven map pointer. Keep it separate from the secondary worker map at `+0x33C`, whose source and live contents remain unproven.
+
+Evidence: ResourceManager disassembly blob `33c303eb9983a789414adf55b70e1cdcef8348cd`; HI/LO suffix dump blob `147bc890395785c567a75c4208b31dda1ca1bb9d`; resolved string report blob `ce41412d7fb23c55cfe2bc359050ae47a653de3d`; BNDL name/raw-pointer index blob `4d51a4949dfca951f4fa561c75f57976ce75fd80`; selector distribution report blob `88c126a1823d1ca83cbd03d3dc44ceaf213dd29f`.
+
+Runtime boundary: no NFS13Fix behavior, loader, CarSwap, EasyDrive or ADDON package-generation code was changed by this analysis. The bounded live map snapshot remains pending. Use the x86 artifact `18404801182` (run `53145935430`, SHA-256 `ea02ea530bb0d9655d7a42a6152ab1e925a25c4cd30c19d23b2b1dffcf8f3ea9`) with only `ResourceDescriptorLookupTrace=1`, `Log=1`, `AddonDiagnostics=0`; load ADDON `2000000100` in Solo Free Roam and publish `NFS13Fix.log`. The expected static comparison for the stock primary vehicle path is `[7,5,8,10]`. Donorless progress remains 30% estimated; autonomous donorless in-game validation remains 0%.
