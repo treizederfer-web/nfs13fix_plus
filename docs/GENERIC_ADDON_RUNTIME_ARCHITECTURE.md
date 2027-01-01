@@ -360,3 +360,14 @@ Each candidate read uses the existing `ReadU32`/readable-range guard; at most 16
 The probe is only installed when `ResourceDescriptorLookupTrace=1` or load-performance tracing is enabled. The last published NFS13Fix.log shows `ResourceDescriptorLookupTrace=0`, `VehicleContextTrace=0`, `AddonLoadPerformanceTrace=0`, and `AddonDiagnostics=0`; it therefore contains no ResourceManager map observations. For the targeted capture, enable only `ResourceDescriptorLookupTrace=1`; keep `AddonDiagnostics=0` and `Log=1`. Reuse the known ADDON test vehicle 2000000100 in Solo Free Roam, then publish the resulting NFS13Fix.log. No broad tracing or debugger is needed.
 
 Build validation: commit `5d16aa14f3c352d36a508636046d655294e35c2f`; Windows x86 build and `steering_response_test` passed in workflow run `53143354825`. Artifact `NFS13Fix-win32` (ID `18402638045`), SHA-256 `0cb4ba997ce7fedd7026071ea39218b9549459a443bafaabf740b16d459b7664`. No in-game deployment/test has been performed yet.
+
+
+## 18. ResourceManager count and companion pointer correction — 2027-01-01
+
+The active stream worker fields are now named precisely:
+- primary map pointer: worker+0x22C; paired data/TOC pointer: worker+0x230;
+- secondary map pointer: worker+0x33C; paired data/TOC pointer: worker+0x344.
+
+The paired pointer is not a count. Separately, AD9490's `parent+0x20` is the number of child nodes: it allocates a pointer array of `count*4` bytes at parent+0x18 and iterates over that many child nodes. This is not the length of descriptor+0x0C's stream-to-ordinal DWORD map. AD9040 node+0x30=1 and AD91F0 node+0x30=0 are forwarded as a node attribute; no evidence establishes either value as a mapping-table length. The true map count remains unknown.
+
+The corrected NFS13Fix diagnostic logs the selected map pointer, pairedData pointer, up to four guarded DWORDs and a read mask. Source commit `23c59e6b578cb53c6f76da43984eb05653ff224b`, file blob `dddf498a3d5a814ad376b83f7dbc440a16a228ea`. Windows x86 build and tests passed in run `53144616980`; artifact ID `18403103453`, ZIP SHA-256 `f17b305c3a7704be36606b817dd0938af94be0dea352f1adc9748d9ee68243e3`, expires 2027-01-08. No runtime deployment or game test yet.
