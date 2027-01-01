@@ -449,3 +449,14 @@ These are path-argument provenance facts, not complete BNDL name resolutions. A 
 Detailed evidence: primary producer matrix §7 blob `53c3f55ad956f8672cf5e8cca69d3e998af7307a`; ResourceManager selection/fallback report §33 blob `468a41106ccfa33144a422eac8ff6df5469188bc`; disassembly export blob `457ffc73b1ce54234bd2fadc619f72aa038e346d`.
 
 This adds only MW2012 PC static evidence. It does not show that NFS13Fix donorless package/runtime code creates these native metadata maps. No loader, ADDON, EasyDrive, CarSwap or runtime behavior changed; no build or game test was performed.
+
+
+## 24. AD8EF0 XREF census versus independent archive producers — 2027-01-01
+
+The ten direct .text CALL references to AD8EF0 do not represent ten independent BNDL path builders. Two sites (`ADB1A6`, `ADB1BD`) are mutually exclusive branches within `ADB0F0`: it tests an incoming stack argument against `-0x58`, then picks AD8EF0 at ADB1A6 if an existing tail node is present or AD8EF0 at ADB1BD if absent; for other argument shapes it uses AD8D90 at ADB1ED. The UI sequence path enters this helper through ADCE70→ADB0F0, so its primary map is produced indirectly through one of these helper branches.
+
+The tenth/remaining helper callsite `AD9483` is inside `AD9430`, which builds a temporary path through the `%s/%s` string format at `0x0103657C` and then calls AD8EF0. Without concrete caller arguments, it is a generic dynamic path-join helper, not a separately identified fixed archive.
+
+Thus the ten machine CALL instructions correspond to seven direct top-level path-builder callsites in the identified archive families plus three helper-internal routes. Do not equate xref count with unique BNDL count. This is static MW2012 PC evidence only; no NFS13Fix donorless runtime code, loader, CarSwap, EasyDrive, package generator, hook, build or game behavior changed.
+
+Evidence: ResourceManager disassembly blob `457ffc73b1ce54234bd2fadc619f72aa038e346d`, around `AD9430..AD948C`, `ADB0F0..ADB216`, and `ADCE70..ADCEBC`; ResourceManager report §34 blob `db7d6d74bb4fcad60eff3e5ebfe579e15f7c92b8`.
