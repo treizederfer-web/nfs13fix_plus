@@ -371,3 +371,16 @@ The active stream worker fields are now named precisely:
 The paired pointer is not a count. Separately, AD9490's `parent+0x20` is the number of child nodes: it allocates a pointer array of `count*4` bytes at parent+0x18 and iterates over that many child nodes. This is not the length of descriptor+0x0C's stream-to-ordinal DWORD map. AD9040 node+0x30=1 and AD91F0 node+0x30=0 are forwarded as a node attribute; no evidence establishes either value as a mapping-table length. The true map count remains unknown.
 
 The corrected NFS13Fix diagnostic logs the selected map pointer, pairedData pointer, up to four guarded DWORDs and a read mask. Source commit `23c59e6b578cb53c6f76da43984eb05653ff224b`, file blob `dddf498a3d5a814ad376b83f7dbc440a16a228ea`. Windows x86 build and tests passed in run `53144616980`; artifact ID `18403103453`, ZIP SHA-256 `f17b305c3a7704be36606b817dd0938af94be0dea352f1adc9748d9ee68243e3`, expires 2027-01-08. No runtime deployment or game test yet.
+
+
+## 19. Archived BNDL selector values establish a four-entry minimum — 2027-01-01
+
+A read-only parse of archived BND2 v5 bundles confirms that ResourceTable row+0x43 contains selectors 0,1,2,3 in both HI and LO variants of the original GT-R Egoist and Skyline V38 packages. Counts are:
+- Original GT-R HI (829 rows): 0=170, 1=390, 2=43, 3=226.
+- Original GT-R LO (602 rows): 0=177, 1=45, 2=154, 3=226.
+- Skyline V38 HI (851 rows): 0=192, 1=390, 2=43, 3=226.
+- Skyline V38 LO (617 rows): 0=192, 1=45, 2=154, 3=226.
+
+Given the recovered consumer formula `ordinal = *(DWORD *)(descriptor + 0x0C + stream*4)`, each descriptor used for these packages needs at least four DWORDs in its map. Stream 3 is populated with 226 rows in every bundle; it is not an isolated Palette case. No values above 3 were observed in this four-bundle sample, but this does not prove an exact allocation length or universal upper bound.
+
+This supports why the diagnostic probe samples the first four DWORDs. It still needs runtime evidence for the actual map pointer contents, pairedData pointer and any allocation/count metadata. See [the archived distribution report](../dumps-and-other-files/contexte/GTR_435169_BNDL_STREAM_SELECTOR_DISTRIBUTION_2027-01-01.md) for blob SHAs, sizes and reproduction details. No bundle bytes or runtime behavior were modified.
