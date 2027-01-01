@@ -384,3 +384,17 @@ A read-only parse of archived BND2 v5 bundles confirms that ResourceTable row+0x
 Given the recovered consumer formula `ordinal = *(DWORD *)(descriptor + 0x0C + stream*4)`, each descriptor used for these packages needs at least four DWORDs in its map. Stream 3 is populated with 226 rows in every bundle; it is not an isolated Palette case. No values above 3 were observed in this four-bundle sample, but this does not prove an exact allocation length or universal upper bound.
 
 This supports why the diagnostic probe samples the first four DWORDs. It still needs runtime evidence for the actual map pointer contents, pairedData pointer and any allocation/count metadata. See [the archived distribution report](../dumps-and-other-files/contexte/GTR_435169_BNDL_STREAM_SELECTOR_DISTRIBUTION_2027-01-01.md) for blob SHAs, sizes and reproduction details. No bundle bytes or runtime behavior were modified.
+
+
+## 20. ADEB10 map pointer chain — descriptor field contains a pointer — 2027-01-01
+
+Correction to the shorthand used in the earlier ResourceTable mapping notes: bundleState+0x0C is a **pointer field**, not the inline start of the ordinal DWORD array. ADEB10 loads the bundle-state object from worker+0x12C, reads its +0x0C pointer, then indexes the pointed-to table:
+
+```c
+uint32_t* mapBase = *(uint32_t**)(bundleState + 0x0C);
+uint32_t ordinal = mapBase[resourceTableRow[0x43]];
+```
+
+The key instructions are ADEB10+0x6B..0x6E (`mov eax,[eax+0x0C]`; `mov eax,[eax+ecx*4]`). AD9910/AD9DA0 use the same pointer-then-index pattern. This validates sampling four DWORDs at the active map pointer itself (worker+0x22C primary / +0x33C secondary), not at the worker's neighboring fields or inline descriptor address. worker+0x230/+0x344 remain paired data/TOC pointers.
+
+The archived HI/LO BNDLs require at least four values in the pointed-to table because row+0x43 selects 0..3. ADEB10 does not read a table length before indexing; exact allocation extent is still unknown. No runtime source behavior changed.
