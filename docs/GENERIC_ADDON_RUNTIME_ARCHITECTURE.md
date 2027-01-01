@@ -355,7 +355,7 @@ The existing `HookedVehicleResourceLookup` diagnostic was extended without chang
 - the existing flags/callback/context fields and first DWORD;
 - up to four candidate DWORDs at the map pointer, plus `mapReadMask` indicating which guarded reads succeeded.
 
-Each candidate read uses the existing `ReadU32`/readable-range guard; at most 16 bytes are sampled. The count is recorded separately: its exact relationship to the stream-indexed map length is still unproven, so `mapCandidates` is diagnostic evidence, not yet a validated ordinal array.
+Each candidate read uses the existing `ReadU32`/readable-range guard; at most 16 bytes are sampled. The paired data/TOC pointer is recorded separately from the map pointer; it is not a map-entry count. The map-entry count remains unknown. `mapCandidates` is diagnostic evidence, not yet a validated ordinal array.
 
 The probe is only installed when `ResourceDescriptorLookupTrace=1` or load-performance tracing is enabled. The last published NFS13Fix.log shows `ResourceDescriptorLookupTrace=0`, `VehicleContextTrace=0`, `AddonLoadPerformanceTrace=0`, and `AddonDiagnostics=0`; it therefore contains no ResourceManager map observations. For the targeted capture, enable only `ResourceDescriptorLookupTrace=1`; keep `AddonDiagnostics=0` and `Log=1`. Reuse the known ADDON test vehicle 2000000100 in Solo Free Roam, then publish the resulting NFS13Fix.log. No broad tracing or debugger is needed.
 
