@@ -11405,11 +11405,15 @@ int __fastcall HookedVehicleResourceLookup(
     uint32_t resourceIndex = 0;
     uint32_t state = 0;
     uint32_t lookupTable = 0;
+    uint32_t lookupTableCount = 0;
     uint32_t lookupFlags = 0;
     uint32_t lookupCallback = 0;
     uint32_t lookupContext = 0;
     uint32_t lookupTableFirst = 0;
+    uint32_t lookupTableEntries[4]{};
+    uint32_t lookupTableEntriesReadMask = 0;
     const uintptr_t lookupTableOffset = mode ? 0x33C : 0x22C;
+    const uintptr_t lookupTableCountOffset = mode ? 0x344 : 0x230;
     const uintptr_t lookupFlagsOffset = mode ? 0x348 : 0x234;
     const uintptr_t lookupCallbackOffset = mode ? 0x34C : 0x238;
     const uintptr_t lookupContextOffset = mode ? 0x350 : 0x23C;
@@ -11420,11 +11424,27 @@ int __fastcall HookedVehicleResourceLookup(
     const bool resourceIndexRead = ReadU32(object + 0x3B0, resourceIndex);
     const bool stateRead = ReadU32(object + 0x120, state);
     const bool lookupTableRead = ReadU32(object + lookupTableOffset, lookupTable);
+    const bool lookupTableCountRead =
+        ReadU32(object + lookupTableCountOffset, lookupTableCount);
     const bool lookupFlagsRead = ReadU32(object + lookupFlagsOffset, lookupFlags);
     const bool lookupCallbackRead = ReadU32(object + lookupCallbackOffset, lookupCallback);
     const bool lookupContextRead = ReadU32(object + lookupContextOffset, lookupContext);
+    const uintptr_t lookupTableAddress = static_cast<uintptr_t>(lookupTable);
     const bool lookupTableFirstRead = lookupTable &&
-        ReadU32(static_cast<uintptr_t>(lookupTable), lookupTableFirst);
+        ReadU32(lookupTableAddress, lookupTableFirst);
+
+    // Capture at most four candidate per-stream DWORDs. The count field is logged
+    // separately because its exact relationship to the stream-indexed table is
+    // still under investigation. ReadU32 validates every address before copying.
+    if (lookupTable && lookupTableAddress <=
+            std::numeric_limits<uintptr_t>::max() - 3 * sizeof(uint32_t)) {
+        for (uint32_t i = 0; i < 4; ++i) {
+            if (ReadU32(lookupTableAddress + i * sizeof(uint32_t),
+                        lookupTableEntries[i])) {
+                lookupTableEntriesReadMask |= (1u << i);
+            }
+        }
+    }
 
     const uint32_t hit =
         g_vehicleResourceLookupHits.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -11433,7 +11453,7 @@ int __fastcall HookedVehicleResourceLookup(
     const bool outReadAfter = outValue &&
         ReadU32(reinterpret_cast<uintptr_t>(outValue), outAfter);
     if (hit <= 256) {
-        LOGF("[addon][vehicle-resource-lookup] hit=%u self=%p mode=%u pathReadable=%u path=%s caller=%08X result=%d out=%p outBefore=%08X outAfter=%08X outRead={%u,%u} sequence={%08X,%08X} sequenceRead={%u,%u} resourceHandleFields={%08X,%08X} fieldsRead={%u,%u} resourceIndex=%u resourceIndexRead=%u state=%u stateRead=%u lookupConfig={table:%08X flags:%08X callback:%08X context:%08X first:%08X} configRead={%u,%u,%u,%u,%u} flagBits={40:%u,80:%u}",
+        LOGF("[addon][vehicle-resource-lookup] hit=%u self=%p mode=%u pathReadable=%u path=%s caller=%08X result=%d out=%p outBefore=%08X outAfter=%08X outRead={%u,%u} sequence={%08X,%08X} sequenceRead={%u,%u} resourceHandleFields={%08X,%08X} fieldsRead={%u,%u} resourceIndex=%u resourceIndexRead=%u state=%u stateRead=%u lookupConfig={table:%08X count:%u flags:%08X callback:%08X context:%08X first:%08X mapCandidates={%08X,%08X,%08X,%08X} mapReadMask:%X} configRead={%u,%u,%u,%u,%u,%u} flagBits={40:%u,80:%u}",
              hit, self, static_cast<unsigned>(static_cast<uint8_t>(mode)),
              static_cast<unsigned>(pathReadable), path,
              static_cast<uint32_t>(caller), result, outValue,
@@ -11448,8 +11468,11 @@ int __fastcall HookedVehicleResourceLookup(
              static_cast<unsigned>(keyHighRead),
              resourceIndex, static_cast<unsigned>(resourceIndexRead),
              state, static_cast<unsigned>(stateRead),
-             lookupTable, lookupFlags, lookupCallback, lookupContext, lookupTableFirst,
+             lookupTable, lookupTableCount, lookupFlags, lookupCallback, lookupContext,
+             lookupTableFirst, lookupTableEntries[0], lookupTableEntries[1],
+             lookupTableEntries[2], lookupTableEntries[3], lookupTableEntriesReadMask,
              static_cast<unsigned>(lookupTableRead),
+             static_cast<unsigned>(lookupTableCountRead),
              static_cast<unsigned>(lookupFlagsRead),
              static_cast<unsigned>(lookupCallbackRead),
              static_cast<unsigned>(lookupContextRead),
