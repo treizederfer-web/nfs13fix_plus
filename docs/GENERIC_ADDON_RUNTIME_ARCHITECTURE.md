@@ -342,3 +342,21 @@ The bounded passive log now records raw player entity fields `+0x164/+0x168), th
 Le registre IDA central [IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/IDA_SYMBOL_RENAME_REGISTER_2026-12-29.md) contient maintenant les helpers de lecture de contexte EntityTable : `EntityTable_ResolveObjectByRelativeIndex_571160` (`sub_571160`), `EntityTable_ReadOpaqueField164_83BED0` (`sub_83BED0`) et `EntityTable_GetObjectByIndex_5EA5D0` (`sub_5EA5D0`). `dword_10EDB68` est renommé `EntityObjectPointerTable_10EDB68`. Le champ +0x164 reste explicitement opaque ; aucune sémantique non prouvée n'a été ajoutée.
 
 Le même lot ajoute `CarSwap_DispatchStateEventByHashedName_8188E0`, `CarSwap_UpdateCandidateStateAndEligibility_75D290` et `CarSwap_ResetCandidateById_758B00`. Total actuel de l'IDB : 152 noms symboliques normalisés.
+
+
+## 17. BNDL stream-to-ordinal map observation probe — 2027-01-01
+
+The static PE audit has exhausted the known in-image routes into the secondary-capable AD9040 constructor: AD93B0/AD93BB and ADB220 have no direct .text CALL/JMP references or raw absolute-pointer occurrences. The next missing evidence is the live map pointer and its contents.
+
+The existing `HookedVehicleResourceLookup` diagnostic was extended without changing the loader's behavior. For an ADDON resource lookup, it now records:
+
+- mode 0 (primary): map pointer at worker+0x22C and adjacent count field at worker+0x230;
+- mode 1 (secondary): map pointer at worker+0x33C and adjacent count field at worker+0x344;
+- the existing flags/callback/context fields and first DWORD;
+- up to four candidate DWORDs at the map pointer, plus `mapReadMask` indicating which guarded reads succeeded.
+
+Each candidate read uses the existing `ReadU32`/readable-range guard; at most 16 bytes are sampled. The count is recorded separately: its exact relationship to the stream-indexed map length is still unproven, so `mapCandidates` is diagnostic evidence, not yet a validated ordinal array.
+
+The probe is only installed when `ResourceDescriptorLookupTrace=1` or load-performance tracing is enabled. The last published NFS13Fix.log shows `ResourceDescriptorLookupTrace=0`, `VehicleContextTrace=0`, `AddonLoadPerformanceTrace=0`, and `AddonDiagnostics=0`; it therefore contains no ResourceManager map observations. For the targeted capture, enable only `ResourceDescriptorLookupTrace=1`; keep `AddonDiagnostics=0` and `Log=1`. Reuse the known ADDON test vehicle 2000000100 in Solo Free Roam, then publish the resulting NFS13Fix.log. No broad tracing or debugger is needed.
+
+Build validation: commit `5d16aa14f3c352d36a508636046d655294e35c2f`; Windows x86 build and `steering_response_test` passed in workflow run `53143354825`. Artifact `NFS13Fix-win32` (ID `18402638045`), SHA-256 `0cb4ba997ce7fedd7026071ea39218b9549459a443bafaabf740b16d459b7664`. No in-game deployment/test has been performed yet.
