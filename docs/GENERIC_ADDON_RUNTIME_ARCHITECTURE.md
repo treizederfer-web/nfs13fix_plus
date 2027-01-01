@@ -415,3 +415,21 @@ Secondary-path correction: ADB220 tests its incoming argument 11 with `0x100`, a
 Evidence: ResourceManager disassembly blob `33c303eb9983a789414adf55b70e1cdcef8348cd`; HI/LO suffix dump blob `147bc890395785c567a75c4208b31dda1ca1bb9d`; resolved string report blob `ce41412d7fb23c55cfe2bc359050ae47a653de3d`; BNDL name/raw-pointer index blob `4d51a4949dfca951f4fa561c75f57976ce75fd80`; selector distribution report blob `88c126a1823d1ca83cbd03d3dc44ceaf213dd29f`.
 
 Runtime boundary: no NFS13Fix behavior, loader, CarSwap, EasyDrive or ADDON package-generation code was changed by this analysis. The bounded live map snapshot remains pending. Use the x86 artifact `18404801182` (run `53145935430`, SHA-256 `ea02ea530bb0d9655d7a42a6152ab1e925a25c4cd30c19d23b2b1dffcf8f3ea9`) with only `ResourceDescriptorLookupTrace=1`, `Log=1`, `AddonDiagnostics=0`; load ADDON `2000000100` in Solo Free Roam and publish `NFS13Fix.log`. The expected static comparison for the stock primary vehicle path is `[7,5,8,10]`. Donorless progress remains 30% estimated; autonomous donorless in-game validation remains 0%.
+
+
+## 22. Additional stock primary BNDL context-map producers — 2027-01-01
+
+Further read-only analysis of the MW2012 PC executable identifies these primary BNDL path/map pairs beyond the stock VEH_%d HI/LO producer:
+
+| BNDL path / builder | Primary map ordinals | Resolved context names |
+|---|---|---|
+| `VEHICLES\\TRAFFICATTRIBS.BNDL` | `[5,10,7,8]` | Car Physics, Sound Vehicles, CarPool, Sound Global |
+| `GAMELOGIC\\GAMEPLAY.BNDL` | `[17,8]` | GameData, Sound Global |
+| `UI\\SONGS\\SONGS.BNDL` | `[13,11]` | UI_Streaming_FLAPT, Sound UI |
+| `UI//SEQUENCES//%d.BNDL` | `[13,11]` | UI_Streaming_FLAPT, Sound UI |
+
+GAMEPLAY and SONGS are resolved through PE .data global pointer slots `0x010C5584` → `0x00FBE350` and `0x010C611C` → `0x00FE02D4`. The UI sequence path retains the exact embedded double-slash form; path normalization is not inferred. Other UI-family builders append `[13,11]` but their full archive roots remain unresolved; `.BNDL` or `_TRANSITIONS.BNDL` suffixes do not prove complete paths.
+
+This adds static coverage of more native primary maps. It does not show that NFS13Fix donorless ADDON package/runtime code generates these metadata maps, does not identify the secondary worker map +`0x33C`, and does not establish full archive discovery/mount/attach order or duplicate ResourceID winners. No NFS13Fix runtime behavior, hook, loader, CarSwap, EasyDrive or ADDON generation code changed.
+
+Evidence: primary producer matrix report blob `786be4e57d0e13c7eaa7257faaae2a9ad1f42c33`; ResourceManager report §§31–32 blob `1c0e469c81cfbe0f96dd15dcb8533b3b96f27f7e`; updated BNDL name index blob `ed4e7b8d1904c1e08599b7fec72041471ed57535`; global pointer caller report blob `71ba44f5e9756f3838d6b506b46e0578b668c4b2`.
