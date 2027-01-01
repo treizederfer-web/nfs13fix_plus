@@ -13015,6 +13015,34 @@ char __fastcall HookedVehicleListLoader(void* self, void* edx)
     return result;
 }
 
+void InstallVehicleResourceMapSnapshotTraceHook(const lm_module_t& module)
+{
+    if (g_vehicleResourceLookup)
+        return;
+
+    const lm_address_t target =
+        static_cast<lm_address_t>(module.base + kVehicleResourceLookupRva);
+    if (LM_SigScan(kVehicleResourceLookupSignature, target, 64) != target) {
+        LOGF("[addon] lightweight vehicle resource-map lookup signature mismatch at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+        return;
+    }
+
+    lm_address_t trampoline = 0;
+    if (LM_HookCode(target,
+                    reinterpret_cast<lm_address_t>(&HookedVehicleResourceLookup),
+                    &trampoline)) {
+        g_vehicleResourceLookup =
+            reinterpret_cast<VehicleResourceLookupFn>(trampoline);
+        LOGF("[addon] lightweight vehicle resource-map lookup trace installed target=%p trampoline=%p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)),
+             reinterpret_cast<void*>(static_cast<uintptr_t>(trampoline)));
+    } else {
+        LOGF("[addon] lightweight vehicle resource-map lookup hook failed at %p",
+             reinterpret_cast<void*>(static_cast<uintptr_t>(target)));
+    }
+}
+
 void InstallVehicleResourceDescriptorLookupTraceHooks(const lm_module_t& module)
 {
     const lm_address_t commandEnqueueTarget =
@@ -14741,6 +14769,10 @@ DWORD WINAPI InstallVehicleListHook(LPVOID parameter)
              reinterpret_cast<void*>(static_cast<uintptr_t>(coreVehicleListLoaderTrampoline)));
         if (enableDescriptorLookupTrace || enableLoadPerformanceTrace)
             InstallVehicleResourceDescriptorLookupTraceHooks(module);
+        // The narrow ResourceDescriptorLookupTrace option also needs the
+        // worker-level map snapshot hook; AddonDiagnostics is not required.
+        if (enableDescriptorLookupTrace)
+            InstallVehicleResourceMapSnapshotTraceHook(module);
         InstallVehicleResourceHandlingValueProbeHook(module);
         if (enableVehicleContextTrace)
             InstallVehicleContextTraceHooks(module);
