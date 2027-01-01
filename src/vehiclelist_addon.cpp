@@ -9015,7 +9015,8 @@ char __fastcall HookedVehicleResourceCommandEnqueue(
     // The recovered state-machine continuation sub_6DC1F0 (full VA 0x00ADD1F6)
     // builds this 56-byte type-10 descriptor from the active stream-mode fields:
     // primary map/data pointers at worker+0x22C/+0x230, or secondary at +0x33C/+0x344.
-    // The map pointer becomes descriptor+0x0C and is later indexed by ResourceTable row+0x43.
+    // The map pointer is stored at bundle-state/descriptor+0x0C. ADEB10 dereferences
+    // that pointer, then indexes the pointed-to DWORD array by ResourceTable row+0x43.
     if (queueId != 3 || !commandTypeRead || !commandMarkerRead ||
         commandType != 10 || commandMarker != 0xFFFFFFFE ||
         !IsAddonBundlePath(path)) {
@@ -11905,8 +11906,9 @@ int __fastcall HookedVehicleResourcePrepare(
     uint8_t derivedFlagBefore = 0;
     const bool sourceFlagsBeforeRead = ReadU32(object + 0x234, sourceFlagsBefore);
 // In the recovered ADD1F6 state machine, worker+0x22C is the primary stream-mode
-// ResourceTable mapping pointer copied into type-10 descriptor+0x0C. The alternate
-// path uses worker+0x33C; this wrapper currently snapshots only the primary pointer.
+// ResourceTable map pointer copied into type-10 descriptor+0x0C. ADEB10 later
+// dereferences this pointer before indexing its DWORD array by the row+0x43 selector.
+// The alternate path uses worker+0x33C; this wrapper snapshots only the primary pointer.
     const bool requestPtrBeforeRead = ReadU32(object + 0x22C, requestPtrBefore);
     const bool derivedFlagBeforeRead = ReadU8(object + 0x355, derivedFlagBefore);
 
