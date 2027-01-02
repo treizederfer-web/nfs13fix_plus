@@ -488,6 +488,6 @@ The normal settings propagation order is now proven in sub_427AB0: sub_414CA0 co
 
 sub_403160 has three direct .text callers: sub_46FAD0, sub_8AB630 and sub_AD3AD0. sub_46FAD0 passes the selected value to AD3AD0. AD3AD0 state 2 uses incoming a2 to form its first shader path and state 4 re-reads the live selector before registering the selected shader family at ordinal 20.
 
-A separate five-byte thunk sub_477590 tail-jumps to AD3AD0 and forwards a2 unchanged. The current IDB has zero direct in-image XREFs to the thunk, so the producer of a2 for any external/dynamic invocation remains unknown. The normal startup path is proven to follow ShadowMapLevel; do not claim the same for every possible alternate state-2 invocation.
+A separate five-byte thunk sub_477590 tail-jumps to AD3AD0 and forwards a2 unchanged. The current IDB has no conventional in-image reference to the thunk: zero code/data XREFs, zero data_ref/code_ref matches and zero raw absolute-pointer matches for 90 75 47 00. A dynamically computed target or external/runtime registration is not excluded, so the producer of a2 remains unknown. The normal startup path is proven to follow ShadowMapLevel; do not claim the same for every possible alternate state-2 invocation.
 
 This is static MW2012 PC evidence only. It does not show that NFS13Fix donorless runtime code selects/configures native shader variants, and no NFS13Fix runtime code was changed. No hooks, loader, CarSwap, EasyDrive, package generator, build, deployment or game test changed.
