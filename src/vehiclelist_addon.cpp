@@ -1993,7 +1993,9 @@ const char kVehicleContextUpdateSignature[] =
     "55 8B EC 83 E4 F0 B8 14 12 00 00 E8 ?? ?? ?? ?? 53 56 57 8B 7D 08 8B DF 69 DB 40 1C 00 00 8B F1 89 5C 24 3C 8D 84 FE 28 04 00 00 8D 9C 33 50 30 00 00";
 
 // sub_595150 performs the per-slot context update and immediately calls
-// sub_588780. Guard the whole pair when an ADDON slot lacks its +0x4A8 resource.
+// sub_588780. Guard both resource-pair banks required by the ADDON slot:
+// sub_593AC0/VehicleResourcePairScan reads the primary +0x428 pair, while
+// the secondary +0x4A8 pair remains a separate prerequisite for this path.
 constexpr uintptr_t kVehicleContextBatchUpdateRva = 0x00195150; // sub_595150
 const char kVehicleContextBatchUpdateSignature[] =
     "53 55 56 57 8B F9 E8 ?? ?? ?? ?? 8B 6C 24 18 33 F6 8D 9F 69 30 00 00 80 7B FF 00 75 ??";
