@@ -626,3 +626,14 @@ StreamUnit AD9F20 contains a local second-ring dispatcher candidate, but it is n
 Full evidence: [NFS13 ResourceManager second-ring consumer census](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_SECOND_RING_CONSUMER_CENSUS_2027-01-02.md), blob `6f3c85c0e9c29cd8d4b9c096aebf4fda5e3f5648`, commit `9fa6161182c6b6e426b83c93b2c28dfa745164c2`.
 
 This is native MW2012 static research only. It does not imply NFS13Fix implements or uses these queues, and it does not change the generic ADDON runtime contract. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
+
+
+## 38. Native MW2012 external thunk targets map to msvcp140.dll — research input only
+
+Both archived NFS13 minidumps identify the five external thunk addresses as lying inside x86 msvcp140.dll loaded at 0x619D0000 (SizeOfImage 0x97000). The second dump records version 14.52.37025.0 and PDB msvcp140.i386.pdb (Age 1, GUID 7390707e-e57e-6709-776a-83321751c4dc). The target RVAs are ADC050 0x70CE0, ADC200 0x72A30, ADB7A0 0x73CA0, AD7CE0 0x75C70 and ADD1F0 0x77340.
+
+No captured MemoryList pages cover these addresses, so this is module ownership/range evidence, not target code analysis. The next precise research artifact is the matching x86 msvcp140.dll v14.52.37025.0 (optional PDB).
+
+Full evidence: [NFS13 external thunk minidump analysis](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_EXTERNAL_THUNK_MSVCP140_DUMP_ANALYSIS_2027-01-02.md), blob 5ddb79dc41e17af9bdf58fac2e423724835fb368, commit 34846c8ce460372a834dd859f2c7ccf2acf22adc.
+
+This is native MW2012 research only, not an NFS13Fix runtime dependency or implementation. No NFS13Fix source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
