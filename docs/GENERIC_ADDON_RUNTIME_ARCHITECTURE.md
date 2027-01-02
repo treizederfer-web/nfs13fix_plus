@@ -637,3 +637,16 @@ No captured MemoryList pages cover these addresses, so this is module ownership/
 Full evidence: [NFS13 external thunk minidump analysis](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_EXTERNAL_THUNK_MSVCP140_DUMP_ANALYSIS_2027-01-02.md), blob 5ddb79dc41e17af9bdf58fac2e423724835fb368, commit 34846c8ce460372a834dd859f2c7ccf2acf22adc.
 
 This is native MW2012 research only, not an NFS13Fix runtime dependency or implementation. No NFS13Fix source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
+
+
+## 39. Native evidence: case-folded hash, availability, and donor fallback boundary
+
+The preserved native body at A1D645 behind A1D640 performs case-insensitive ASCII folding followed by reflected IEEE CRC-32 (poly 0xEDB88320, init 0xFFFFFFFF, final complement). Current VehicleResourceNameKey matches the lowercase vehicle/audio slugs it builds, but does not case-fold arbitrary uppercase input; generic parity is not established because the active external target body is not captured.
+
+The existing VehicleAvailability predicate hook allows registered ADDON IDs once addon rows are ready. That bypasses one CarSwap eligibility predicate but does not solve primary/secondary BNDL maps, package resource closure or nested imports.
+
+HookedVehicleResourceQueue2KeyLookup calls native lookup first and retries with donorVehicleId on a miss (including mapped donor audio keys). This is intentional current fallback behavior. The final donorless milestone must replace/disable it only after every addon-owned HI/LO ResourceID and child import resolves without the donor.
+
+The wider PE census found 62 E9 rel32 sites to the archived x86 msvcp140 range, 43 exact function-start JMPs, two table-registered callbacks and 17 non-function-start sites. Full report: https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_MSVCP140_EXTERNAL_ENTRY_CENSUS_AND_BNDL_IMPORT_RESOLUTION_2027-01-02.md (blob 2a2bb4991cdf067d3f3390877815df5fcfecc35d). AD0FD0 target RVA corrected to 0x73F30. The current dump entry is an E9 detour while the source hook signature expects original bytes; reconcile captured patch state before assuming installation on this image.
+
+Donorless stays at 30%: live external map/worker handlers, full package/import closure, donor fallback replacement and standalone no-donor game run remain unproven. No runtime source was changed; standalone validation 0%.
