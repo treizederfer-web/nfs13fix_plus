@@ -590,3 +590,12 @@ AD7CE0 is externally detoured to 0x61A45C70 in this dump. The preserved local AD
 Full native evidence: [NFS13 AD7DF0 routing matrix §45](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md#45-first-complete-worker-requestcompletion-round-trip-allocateunit--defragunit--2027-01-02), blob `4fa29913cbbbe9d86d6c29f8e6dace396eb93303`.
 
 This is research input only, not a behavior implemented by NFS13Fix. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game validation remains 0%.
+
+
+## 35. Native MW2012 BundleReadUnit/FixUpUnit response-ring path — research input only
+
+Native MW2012 static analysis maps a second worker result-ring consumer: BundleReadUnit/type 6 sends a 0x28-byte opcode-19 request to FixUpUnit/type 7 via ADC510(3), passing source type 6. The preserved AD7CE5 local continuation writes type 6 into request+4. FixUpUnit ADC980 consumes the first ring and, when request+0x18 bit 1 is set, emits a 16-byte opcode-20 response through AE0CB0/AD7DF0. AD7DF0 writes source type 7 into response+4 and queues to BundleReadUnit's second ring. ADEF10 state 4 waits for FixUp completion and pops one second-ring entry with AD6710 before entering Read Stream Complete; it does not parse the response payload.
+
+AD7CE0 is an external JMP to 0x61A45C70 in this dump, so active-handler equivalence is unproven. This is a static native-game finding, not an NFS13Fix runtime behavior. Full evidence: [NFS13 AD7DF0 routing matrix §46](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md#46-second-matched-round-trip-bundlereadunittype-6--fixupunittype-7), blob `d64edb33dc8ee16c1319cd30b47ed524de53ecb5`, commit `92388625a5dc6e9d111e32d6be6bfdbdf271cd38`.
+
+No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game validation remains 0%.
