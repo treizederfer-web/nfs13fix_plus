@@ -565,3 +565,12 @@ Evidence: ResourceManager report §42 blob `05c768d01b1e7c36090f359ded65cbec0dbc
 A separate native-game static pass classified the 20 direct AD7DF0 callsites into nine worker-specific producer sites from seven registered MW2012 worker classes, plus eleven generic forwarding stubs. AD7DF0 queues results/notifications in the destination worker's second ring at +0x24 and records the source worker type. The detailed opcode/size/callsite matrix is in [NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md), blob `08a195db131f02ca375875f18010e95444d837c4`.
 
 This is native MW2012 PC reverse-engineering evidence only. It does not mean NFS13Fix invokes or implements these worker paths, does not prove shader terminal-state writes or BNDL mounting, and does not change the generic ADDON runtime contract. No NFS13Fix source, hooks, loader logic, package generation, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game donorless validation remains 0%.
+
+
+## 33. Native MW2012 worker dual-ring layout — research input only
+
+Native MW2012's eight registered worker constructors share AD7BE0, which initializes two ACF160 ring objects at worker+0x04 and worker+0x24. The second ring is uniformly capacity 40 / 0x400 bytes; first-ring capacities vary by worker type. AD7DF0 enqueues worker-result notifications into the **destination** worker's second ring through ACF1D0. The preserved AD7CE5 continuation uses the first ring, but its entry AD7CE0 is an external JMP in this dump, so active execution of the local continuation is not proven. The worker dequeue/dispatch consumers remain unresolved.
+
+Full structure and capacities: [NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md), blob `73896138fc7980dc7b7eb909e84e05f298c89feb`.
+
+This is native MW2012 PC reverse-engineering evidence only. It does not show that NFS13Fix implements or uses these queues, does not prove shader list terminal states or archive mounting, and does not change the generic ADDON runtime contract. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
