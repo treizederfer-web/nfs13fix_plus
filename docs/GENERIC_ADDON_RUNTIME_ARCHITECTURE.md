@@ -460,3 +460,23 @@ The tenth/remaining helper callsite `AD9483` is inside `AD9430`, which builds a 
 Thus the ten machine CALL instructions correspond to seven direct top-level path-builder callsites in the identified archive families plus three helper-internal routes. Do not equate xref count with unique BNDL count. This is static MW2012 PC evidence only; no NFS13Fix donorless runtime code, loader, CarSwap, EasyDrive, package generator, hook, build or game behavior changed.
 
 Evidence: ResourceManager disassembly blob `457ffc73b1ce54234bd2fadc619f72aa038e346d`, around `AD9430..AD948C`, `ADB0F0..ADB216`, and `ADCE70..ADCEBC`; ResourceManager report §34 blob `db7d6d74bb4fcad60eff3e5ebfe579e15f7c92b8`.
+
+ 
+## 25. Native SHADERS-family choice is Settings-driven — static MW2012 evidence only
+
+The static MW2012 PC executable shows that the three native shader-family archives are alternatives in the recovered setup paths. `sub_4154A0` reads group `Settings`, key `ShadowMapLevel`, clamps ordinary values to 0..3 and stores the result at config object `+0x39C`. `sub_414920` copies it to manager `+0x158`; `sub_403160` then selects the file:
+
+| ShadowMapLevel | Native shader BNDL |
+|---:|---|
+| 0 | SHADERS0.BNDL |
+| 1 | SHADERS.BNDL |
+| 2 | SHADERS1.BNDL |
+| 3 | SHADERS1.BNDL |
+
+Both global dictionary setup (`sub_8AB630`) and shader manager initialization (`sub_AD3AD0`) use that same selector. The global list has three entries: one selected shader family at ordinal 20, GlobalTextureDictionary at 21, GlobalMaterialDictionary at 21 ([20,21,21]); POSTFX.BNDL is an adjacent pointer not visited by this loop.
+
+For GT-R resource closure, 13 Shader IDs and 25 VertexProgramState IDs have distinct vanilla payload/import variants across those archives. Preserve the 38 ResourceID variant records and their separate payload/import evidence. Do not model this known setup path as loading all three shader archives into one descriptor list, and do not merge their data.
+
+The fallback path for a missing settings file chooses a mode from environment/device-profile fields; their exact hardware meaning remains unresolved. The special global override can force mode 3. No NFS13Fix donorless package/runtime code has been changed or validated by this discovery. This section documents the native behavior only; it is not evidence that the addon runtime currently selects or resolves native shader variants correctly.
+
+Evidence: ResourceManager report §37 blob `e12e99b47b94170782817c34ca084d42bbad5b28`; disassembly export `77a8d78dc4e49df2243de8aab2ebe07261715d14`. No loader, runtime hook, CarSwap, EasyDrive, package generator, build, deployment or game behavior changed.
