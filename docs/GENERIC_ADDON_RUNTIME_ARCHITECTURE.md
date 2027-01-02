@@ -599,3 +599,19 @@ Native MW2012 static analysis maps a second worker result-ring consumer: BundleR
 AD7CE0 is an external JMP to 0x61A45C70 in this dump, so active-handler equivalence is unproven. This is a static native-game finding, not an NFS13Fix runtime behavior. Full evidence: [NFS13 AD7DF0 routing matrix §46](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md#46-second-matched-round-trip-bundlereadunittype-6--fixupunittype-7), blob `d64edb33dc8ee16c1319cd30b47ed524de53ecb5`, commit `92388625a5dc6e9d111e32d6be6bfdbdf271cd38`.
 
 No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game validation remains 0%.
+
+
+## 36. Native MW2012 external JMP control-flow correction — research boundary only
+
+CALLing a five-byte relative-JMP thunk preserves the caller's next instruction as the return address. The external target's RET returns there, not to local bytes immediately after the JMP:
+- AD7CE0 → 0x61A45C70; AD7CE5 is not proven active first-ring enqueue code.
+- ADC200 → 0x61A42A30; ADD1F6 returns to ADD2DC, not ADC205.
+- ADC050 → 0x61A40CE0; ADD1F6 returns to ADD317, not ADC055.
+
+This corrects earlier native-research descriptions of AD7CE5/ADC205/ADC055 as preserved continuations. Their local bodies require an explicit external branch to be executed, which is not shown in the available IDB.
+
+The local MW2012 response side remains visible (AD7DF0 and second-ring consumers ADF170/ADEF10), but the input enqueue and request+4 return-worker metadata are external and unresolved. The StreamUnit secondary pair is +0x33C map / +0x344 paired data, with +0x22C/+0x230 primary; ADD1F6 passes the selected pair to AllocateUnit, BundleReadUnit and FixUp work. ADC200's external target is a candidate producer only, not proven.
+
+Details: [NFS13 StreamUnit secondary map and external trampolines](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_STREAMUNIT_SECONDARY_MAP_AND_EXTERNAL_TRAMPOLINES_2027-01-02.md), blob `eafc393f077cc45c652d4ef4fe4eb166a0fb5eeb`, commit `c332033846843bebdb918e0551b677754b10b955`.
+
+Native MW2012 research only. This does not change or establish NFS13Fix runtime behavior. No NFS13Fix source, hooks, build, deployment, EasyDrive, CarSwap or game behavior changed.
