@@ -703,3 +703,15 @@ All reconstructed code is original-main-PE body evidence recovered using NFS13Fi
 The active IDB was saved to D:\\EA\\Need for Speed(TM) Most Wanted\\NFS13_dump.exe.i64. A pre-restoration IDB backup is saved at D:\\EA\\Need for Speed(TM) Most Wanted\\NFS13_dump_pre_prologue_reconstruction_2027-01-02.i64. No game executable on disk or NFS13Fix runtime source was changed; no build/deployment/game test was performed. Donorless remains 30%, standalone donorless validation 0%.
 
 Runtime implication: AD7CE0's original Ring-A enqueue semantics are now known (the payload's +4 owner/source field is written during enqueue). However, the live external target at msvcp140+0x75C70 still needs parity/transfer verification; don't alter the current queue path solely from this static reconstruction. Keep the existing Queue2 donorVehicleId retry until addon-owned resource + nested-import closure is proven.
+
+
+
+## 41. ResourcePair guard correction and runtime E9 attribution boundary
+
+The archived crash dumps fault at 57CA86 in VehicleResourcePairScan after sub_593AC0 passes the primary resource pair at root+0x428+slot*8. The scan dereferences pair[0]+0x28 and then the pointer at objectField+pairOffset+0x0C. The former HookedVehicleContextBatchUpdate guard checked only the secondary pair bank +0x4A8; it could therefore allow a null primary pair. Current main checks both banks, validates the primary nested pointer/data chain, and requires 0x234 readable bytes (matching the scan's maximum offset +0x233) before allowing the context update/commit. Otherwise it defers the ADDON slot to a later batch update.
+
+Source commits: 5370b69f134da78a2af90eb4c5a9ef137a73335f, 7a89a5442d02028f4568a59a069b14b51a10b061. Windows x86 CI run 53352605512 passed configure/build and steering_response_test; uploaded artifact NFS13Fix-win32 id 18488050843, SHA-256 c1629b5f43e46a036c6523750bb2b87362b073930fddbb811c76f5645db3005c. No local deployment/game test yet.
+
+The earlier E9 census should be treated as runtime redirect targets within the recorded msvcp140 module interval, not proof that 43 engine functions are implemented there. 40/43 exact entry sites share current NFS13Fix source Rva constants and both table callback entries match resource worker Rvas, but target pages are absent and ownership is unresolved. The 57CA50 NFS13Fix trace installer helper has no call site in current main and is dormant. Full native crash/redirect note: https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RUNTIME_DETOUR_CENSUS_AND_VEHICLE_RESOURCEPAIR_CRASH_2027-01-02.md.
+
+The existing Queue2 resource resolver still retries with donorVehicleId after a native miss. This source guard fix is not donorless package closure. Donorless remains 30%; standalone no-donor validation 0%.
