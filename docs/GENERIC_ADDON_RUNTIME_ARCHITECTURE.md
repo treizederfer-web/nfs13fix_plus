@@ -506,3 +506,10 @@ AD7CE0 has 25 direct CALL references, not just shader uses. In this dump its fir
 This describes native MW2012 behavior only. NFS13Fix donorless runtime code has not been changed or validated by it. No loader, hook, CarSwap, EasyDrive, package generation, build, deployment or game behavior changed.
 
 Evidence: ResourceManager report §39 blob c2e2b8553032e5c48fab8f697cb9fe3b53f3b4b5; disassembly export blob 77a8d78dc4e49df2243de8aab2ebe07261715d14.
+
+
+## 28. Shader event packets use two slots in the same global manager object — native MW2012 evidence only
+
+Clarification to §27: the two queue-pointer offsets are relative to the **same** global manager object `dword_11A272C`. `sub_AD9770` explicitly sets ECX to that global before `sub_AD0200` (call setup at `0x00AD97BB`); AD0200 reads the queue pointer at `dword_11A272C+0x27378`. `sub_AD9490` explicitly sets ECX to the same global before `sub_AD0050` (`0x00AD9527`); AD0050 reads `dword_11A272C+0x2737C`. The path request and primary registration therefore use two distinct adjacent queue-pointer slots, not separate queue-owner objects. The alternate AD00F0 event is opcode 1 / sentinel -2 on the same +0x2737C slot; the primary AD8D90 shader node takes AD0050 instead.
+
+This refines the event-packet topology only. It still proves submission order rather than successful open/mount/attach, and says nothing about current donorless NFS13Fix behavior. Evidence: ResourceManager report §39 blob `2b4b5793526011391907c2f1eeba19359f53f3b4b5`; producer matrix §13 blob `7bc3e2af461452ca487ed3ece1ee1cba65f378fa`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
