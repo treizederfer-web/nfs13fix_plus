@@ -491,3 +491,18 @@ sub_403160 has three direct .text callers: sub_46FAD0, sub_8AB630 and sub_AD3AD0
 A separate five-byte thunk sub_477590 tail-jumps to AD3AD0 and forwards a2 unchanged. The current IDB has no conventional in-image reference to the thunk: zero code/data XREFs, zero data_ref/code_ref matches and zero raw absolute-pointer matches for 90 75 47 00. A dynamically computed target or external/runtime registration is not excluded, so the producer of a2 remains unknown. The normal startup path is proven to follow ShadowMapLevel; do not claim the same for every possible alternate state-2 invocation.
 
 This is static MW2012 PC evidence only. It does not show that NFS13Fix donorless runtime code selects/configures native shader variants, and no NFS13Fix runtime code was changed. No hooks, loader, CarSwap, EasyDrive, package generator, build, deployment or game test changed.
+
+
+## 27. Native shader load path has separate request and descriptor-event stages — static only
+
+The MW2012 PC shader-manager state machine sub_AD3AD0 submits two different packets:
+
+- State 2 builds a path request node with sub_ADB6C0→sub_AD96A0; sub_AD9770→sub_AD0200 creates a 0x74-byte packet (opcode 3, sentinel -2, path, list/callback object, index) and calls generic sub_AD7CE0 using the queue pointer at +0x27378.
+- State 3 polls the list state at manager+0x30. Values 2/3 cause it to remain in the state; other values advance retries and eventually proceed. The callback/worker that changes this status and its exact meaning are not resolved in the local PE.
+- State 4 constructs a primary descriptor node with AD8D90(path, ordinal 20); AD9490→AD0050→AD5060 builds a separate 0xE8-byte packet (opcode 0, sentinel -2, path and descriptor/context metadata), submitted through the same generic AD7CE0 entry via a different queue-object pointer +0x2737C.
+
+AD7CE0 has 25 direct CALL references, not just shader uses. In this dump its first five bytes jump to external/unmapped 0x61A45C70. The local continuation AD7CE5 contains ring reservation and packet-copy code, but the external detour/worker implementation is not recovered. Consequently, this static call graph proves source-level packet construction and submission order; it does not prove a successful file open, archive mount/attach, or that completion precedes descriptor registration.
+
+This describes native MW2012 behavior only. NFS13Fix donorless runtime code has not been changed or validated by it. No loader, hook, CarSwap, EasyDrive, package generation, build, deployment or game behavior changed.
+
+Evidence: ResourceManager report §39 blob c2e2b8553032e5c48fab8f697cb9fe3b53f3b4b5; disassembly export blob 77a8d78dc4e49df2243de8aab2ebe07261715d14.
