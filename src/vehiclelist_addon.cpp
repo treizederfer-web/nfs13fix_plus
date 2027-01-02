@@ -8223,6 +8223,47 @@ int __fastcall HookedVehicleContextBatchUpdate(
             continue;
 
         if (trackedAddon) {
+            // sub_593AC0 passes the PRIMARY pair at this+slot*8+0x428 to
+            // VehicleResourcePairScan (57CA50). That function dereferences:
+            //   pair[0] + 0x28, then *(that + pair[1] + 0x0C)
+            // without null checks. Validate this exact pair chain before
+            // entering the native update; the +0x4A8 bank below is a separate
+            // secondary pair and must remain valid as well.
+            uint32_t scanResourceObject = 0;
+            uint32_t scanResourceOffset = 0;
+            const bool scanPairRead =
+                ReadU32(addonPairAddress, scanResourceObject) &&
+                ReadU32(addonPairAddress + 4, scanResourceOffset);
+
+            uint32_t scanObjectField = 0;
+            const uintptr_t scanObjectAddress =
+                static_cast<uintptr_t>(scanResourceObject);
+            const bool scanObjectFieldRead =
+                scanPairRead && scanResourceObject != 0 &&
+                scanObjectAddress <=
+                    std::numeric_limits<uintptr_t>::max() - 0x28 &&
+                ReadU32(scanObjectAddress + 0x28, scanObjectField);
+
+            uint32_t scanResourceData = 0;
+            bool scanResourceDataRead = false;
+            const uintptr_t scanObjectFieldAddress =
+                static_cast<uintptr_t>(scanObjectField);
+            const uintptr_t scanOffset =
+                static_cast<uintptr_t>(scanResourceOffset);
+            if (scanObjectFieldRead && scanObjectField != 0 &&
+                scanOffset <= std::numeric_limits<uintptr_t>::max() - 0x0C &&
+                scanObjectFieldAddress <=
+                    std::numeric_limits<uintptr_t>::max() - scanOffset - 0x0C) {
+                scanResourceDataRead = ReadU32(
+                    scanObjectFieldAddress + scanOffset + 0x0C, scanResourceData);
+            }
+            // VehicleResourcePairScan compares four 0x90-byte rows starting
+            // at offsets +0x82, so the largest byte touched is +0x233.
+            const bool scanResourceDataRange =
+                scanResourceDataRead && scanResourceData != 0 &&
+                ReadableRange(static_cast<uintptr_t>(scanResourceData), 0x234);
+
+            // Keep the existing secondary-bank (+0x4A8) requirement too.
             uint32_t requiredResourceObject = 0;
             uint32_t requiredResourceOffset = 0;
             const uintptr_t requiredPairAddress =
@@ -8231,17 +8272,20 @@ int __fastcall HookedVehicleContextBatchUpdate(
                 ReadU32(requiredPairAddress, requiredResourceObject) &&
                 ReadU32(requiredPairAddress + 4, requiredResourceOffset);
 
-            // sub_593AC0 dereferences (this + slot*8 + 0x4A8) + 0x28
-            // without a null check. ADDON LO contexts can be scheduled before
-            // this shared resource pair exists. Defer both native context
-            // operations for that ADDON slot; retry on the next batch update.
-            if (!requiredPairRead || !requiredResourceObject) {
+            if (!scanPairRead || !scanResourceObject ||
+                !scanObjectFieldRead || !scanObjectField ||
+                !scanResourceDataRead || !scanResourceDataRange ||
+                !requiredPairRead || !requiredResourceObject) {
                 const uint32_t hit =
                     g_vehicleContextNullResourceSkips[slot].fetch_add(
                         1, std::memory_order_relaxed) + 1;
                 if (hit <= 8) {
-                    LOGF("[addon][vehicle-context-null-resource-guard] slot=%d hit=%u addonPair=%08X requiredPair={%08X,%08X} pairRead=%u flags={%u,%u} action=DEFER_CONTEXT_UPDATE",
-                         slot, hit, static_cast<uint32_t>(addonPairAddress),
+                    LOGF("[addon][vehicle-context-null-resource-guard] slot=%d hit=%u primaryPair428={object:%08X,offset:%08X,read:%u,field:%08X,fieldRead:%u,data:%08X,dataRead:%u,range:%u} secondaryPair4A8={object:%08X,offset:%08X,read:%u} flags={%u,%u} action=DEFER_CONTEXT_UPDATE",
+                         slot, hit, scanResourceObject, scanResourceOffset,
+                         static_cast<unsigned>(scanPairRead), scanObjectField,
+                         static_cast<unsigned>(scanObjectFieldRead), scanResourceData,
+                         static_cast<unsigned>(scanResourceDataRead),
+                         static_cast<unsigned>(scanResourceDataRange),
                          requiredResourceObject, requiredResourceOffset,
                          static_cast<unsigned>(requiredPairRead),
                          static_cast<unsigned>(previousReady),
