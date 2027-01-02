@@ -574,3 +574,19 @@ Native MW2012's eight registered worker constructors share AD7BE0, which initial
 Full structure and capacities: [NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md), blob `73896138fc7980dc7b7eb909e84e05f298c89feb`.
 
 This is native MW2012 PC reverse-engineering evidence only. It does not show that NFS13Fix implements or uses these queues, does not prove shader list terminal states or archive mounting, and does not change the generic ADDON runtime contract. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
+
+
+## 34. Native MW2012 Queue3 worker-ring round trip — research input only
+
+Native MW2012 static analysis now matches one AllocateUnit/type 3 ↔ DefragUnit/type 4 request/completion path:
+
+- ADF170 / AllocateUnit sends a 0x28-byte opcode-0x0E deferred request to manager worker slot 4 (DefragUnit) and passes source type 3.
+- Preserved AD7CE5 local continuation enqueues on DefragUnit's first ring (+0x04) and writes type 3 into request+4. ADE4E0 consumes the first ring and uses request+4 as response destination and request+0x0C as mapping-entry index.
+- DefragUnit sends a 0x0C-byte opcode-15 response via AD7DF0 with source type 4; AD7DF0 writes type 4 into response+4 and enqueues it on AllocateUnit's second ring (+0x24).
+- ADF170 state 8 consumes response+8 as mapping-entry index and finalizes deferred work through ACFDD0/ADBBA0.
+
+AD7CE0 is externally detoured to 0x61A45C70 in this dump. The preserved local AD7CE5 continuation documents the intended local first-ring contract, but equivalence of the live external handler is not established. This is not runtime proof.
+
+Full native evidence: [NFS13 AD7DF0 routing matrix §45](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md#45-first-complete-worker-requestcompletion-round-trip-allocateunit--defragunit--2027-01-02), blob `4fa29913cbbbe9d86d6c29f8e6dace396eb93303`.
+
+This is research input only, not a behavior implemented by NFS13Fix. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game validation remains 0%.
