@@ -510,6 +510,17 @@ Evidence: ResourceManager report §39 blob c2e2b8553032e5c48fab8f697cb9fe3b53f3b
 
 ## 28. Shader event packets use two slots in the same global manager object — native MW2012 evidence only
 
-Clarification to §27: the two queue-pointer offsets are relative to the **same** global manager object `dword_11A272C`. `sub_AD9770` explicitly sets ECX to that global before `sub_AD0200` (call setup at `0x00AD97BB`); AD0200 reads the queue pointer at `dword_11A272C+0x27378`. `sub_AD9490` explicitly sets ECX to the same global before `sub_AD0050` (`0x00AD9527`); AD0050 reads `dword_11A272C+0x2737C`. The path request and primary registration therefore use two distinct adjacent queue-pointer slots, not separate queue-owner objects. The alternate AD00F0 event is opcode 1 / sentinel -2 on the same +0x2737C slot; the primary AD8D90 shader node takes AD0050 instead.
+Clarification to §27: both offsets are fields in the same parent ResourceManager `dword_11A272C`, but their stored pointers target **different embedded worker objects**. `sub_AD9770` explicitly sets ECX to that parent before `sub_AD0200` (call setup `0x00AD97BB`); AD0200 reads `+0x27378`, which the manager constructor binds to `manager+0x21600`, worker type 0 (`BundleUnloadUnit`). `sub_AD9490` sets ECX to the same parent before `sub_AD0050` (`0x00AD9527`); AD0050 reads `+0x2737C`, bound to `manager+0x488`, worker type 1 (`BundleLoadUnit`). These are two distinct queue-owner roots beneath one parent manager. The alternate AD00F0 event is opcode 1 / sentinel -2 on the BundleLoadUnit worker; the primary AD8D90 shader node takes AD0050 instead.
 
 This refines the event-packet topology only. It still proves submission order rather than successful open/mount/attach, and says nothing about current donorless NFS13Fix behavior. Evidence: ResourceManager report §39 blob `2b4b5793526011391907c2f1eeba19359f53f3b4b5`; producer matrix §13 blob `74a6820f9a08b75f8933f0a1ad7f67f966c20a01`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
+
+
+## 29. BundleUnloadUnit and BundleLoadUnit are separate embedded worker roots — static MW2012 evidence only
+
+The manager constructor sub_AD16A0 binds the two shader event fields to distinct workers: +0x27378→manager+0x21600 (sub_AD7F80, type 0, BundleUnloadUnit) and +0x2737C→manager+0x488 (sub_ADBDD0, type 1, BundleLoadUnit). Their common AD7BE0 initializer stores worker type/parent pointer and initializes two embedded rings at worker+0x04 and worker+0x24 via ACF160.
+
+BundleUnloadUnit capacities/backing sizes: Ring A 100 / 11,600 bytes; Ring B 40 / 1,024 bytes. BundleLoadUnit: Ring A 80 / 18,560 bytes; Ring B 40 / 1,024 bytes. The normal shader sequence sends its opcode-3 path-bearing event to BundleUnloadUnit, then after state polling/retry sends its opcode-0 primary descriptor event to BundleLoadUnit. The names come from worker constructor status labels; they do not prove successful external processing, file open/unload/load, archive mount or attachment. AD7CE0 still JMPs to external/unmapped 0x61A45C70 in this PE.
+
+Keep the +0x273A0 ResrcOps allocation interface (CC7230 users) and +0x27398 A19A30 arena context distinct from those two workers. This is native MW2012 PC evidence only, not a change or validation of NFS13Fix donorless runtime.
+
+Evidence: ResourceManager report §40 blob `9db7c14d30b56327d0cb00a1df2853aa4d1472a2`; producer matrix §14 blob `770a9bb139f4ab90bb00898cd410d6bd06c989c7`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
