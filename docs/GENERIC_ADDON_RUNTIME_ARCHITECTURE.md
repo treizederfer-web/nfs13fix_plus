@@ -524,3 +524,23 @@ BundleUnloadUnit capacities/backing sizes: Ring A 100 / 11,600 bytes; Ring B 40 
 Keep the +0x273A0 ResrcOps allocation interface (CC7230 users) and +0x27398 A19A30 arena context distinct from those two workers. This is native MW2012 PC evidence only, not a change or validation of NFS13Fix donorless runtime.
 
 Evidence: ResourceManager report §40 blob `9db7c14d30b56327d0cb00a1df2853aa4d1472a2`; producer matrix §14 blob `770a9bb139f4ab90bb00898cd410d6bd06c989c7`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
+
+
+## 30. Native shader lists use separate pending-state handshakes — MW2012 PC evidence only
+
+The native shader state machine `AD3AD0` owns two separate list objects and polls their status independently:
+
+| Stage | List base | Status DWORD | Init to 3 | Set to 2 before submit | Poll |
+|---|---:|---:|---|---|---|
+| Path-bearing request | `shaderState+0x2C` | `shaderState+0x30` | `AD7A80` | `AD9770` | AD3AD0 state 3 |
+| Primary descriptor event | `shaderState+0x04` | `shaderState+0x08` | `AD7610` | `AD9490` | AD3AD0 state 5 |
+
+The first list is submitted to the BundleUnloadUnit worker by AD0200 as a 0x74-byte opcode-3 / sentinel -2 packet. It carries the path-list pointer at +0x70 and item index at +0x6C. The second list is submitted to the distinct BundleLoadUnit worker by AD0050 as a 0xE8-byte opcode-0 / sentinel -2 packet; AD5060 stores the owning descriptor-list pointer at +0xE0 and node+0x44 at +0xE4.
+
+AD3AD0 treats status 2 or 3 as pending in both poll states. This proves local initialization (3), pending submission (2), packet-carried list context and separate poll sites. It does not identify the terminal-state writer or define terminal status values. AD7CE0's entry still JMPs to external/unmapped 0x61A45C70, so the completion worker/callback remains unresolved. Do not equate 2/3 with success/failure or assume the path stage completed before descriptor registration.
+
+Separate Queue3 evidence: AD7DF0 writes the worker's second ring at `worker+0x24`; ADF170 Queue3 state 8 consumes it for deferred allocation results. That is proven for AllocateUnit/Queue3 and is not yet a proven updater of shader lists at `shaderState+0x30` or `+0x08`.
+
+This describes native MW2012 PC behavior only. It does not establish a corresponding NFS13Fix donorless implementation, does not alter this repository's loader code, and does not prove BNDL open/mount/attach. No runtime source, hooks, package generator, build, deployment, EasyDrive, CarSwap or game behavior changed.
+
+Evidence: ResourceManager report §41 blob `2ffd5b0ec320cac216986a06e6fc6fdc1660a344`; producer matrix §15 blob `9c50d457e670746e0e6824e7522d1af992839d78`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
