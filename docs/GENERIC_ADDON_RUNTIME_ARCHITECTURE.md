@@ -671,3 +671,23 @@ The scan found 62 raw E9 rel32 byte-pattern candidates, not 62 confirmed executa
 Native MW2012 PC evidence now closes the static Resource Context fallback graph. The source table at 0x010C1AAC contains 25 rows (0x68 bytes each), keyed by ContextId row+0x30, with up to 8 signed fallback ContextIds at row+0x28 and count at row+0x32. Startup allocates 26 context slots of 528 bytes, installs each row into a context descriptor, then ACFD20/ACF670 resolves each successive configured ContextId (+0x1E4+i*4) into the ordered pointer list (+0x170+i*4), storing the count at +0x16C. The critical loop loads [EDI+0x74] and advances EDI by 4, so it consumes the full ordered list (not only the first entry). Queue2's preserved AD0FD8 body and shader init AD3AD0 consume the resolved pointer list. The 25 contexts, full ordered fallback relationships, exact function path and caveats are documented here: https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_NATIVE_RESOURCE_CONTEXT_FALLBACK_GRAPH_2027-01-02.md.
 
 This finding is native MW2012 PC reverse-engineering evidence only. It is not a shared Chameleon invariant and does not mean OpenChameleon already implements this mechanism. For NFS13Fix, native context fallback is distinct from its current mod-level Queue2 donorVehicleId retry; addon-owned package/child-import closure and no-donor game validation remain open. No NFS13Fix runtime code was changed. Donorless remains 30%; standalone validation 0%.
+
+## 42. Preserve native BNDL ContextIds and unscoped descriptor state
+
+A static mapping now ties the normal BNDL descriptor selector directly to the native Resource Context registry. ADB0F0 sends a3 != -88 to AD8D90, which copies a3 to descriptor node+0x10; the alternate a3 == -88 path uses AD8EF0, which writes -1 at node+0x10. The normal selector values match the independent 25-row Context Group table and named BNDL call sites.
+
+Direct examples:
+- Shaders 20: shaders.bndl.
+- TexturesAndMaterials 21: GlobalTextureDictionary.BNDL, GlobalMaterialDictionary.BNDL, POSTFX.BNDL.
+- VFX Pool 19: GLOBALEFFECTS.BNDL.
+- Sound Global 8: SOUND/MIXER_CHANNELS.BNDL, SOUND/REVERB.BNDL, SOUND/GLOBAL.BNDL, SHAREDWAVES.BNDL, SURFACESOUNDS.BNDL.
+- OWGraphics 1: GLOBALRESOURCES.BNDL.
+- Sound UI 11: REVERBROADDATA.BNDL and Ambiences/Weapons primary-wave request families.
+- GameData 17: HSM UILISTS bundles.
+- UI_Streaming_FLAPT 13: dynamic UI bundle call sites.
+- OWTraffic 3: TrafficData/TRAFFIC.BNDL request.
+- General Physics 6: PHYSICS/PHYSICSCONFIG.BNDL and PHYSICS/DAMPINGCONSTRAINTSLIST.BNDL.
+
+Important exception: ADCE00/ADCE40/ADCE70 deliberately pass -88 to ADB0F0, causing AD8EF0 to write node+0x10=-1. Example: VEHICLES\\WAVES.BNDL goes through this unscoped path; the adjacent numeric argument 8 is not a ContextId. Do not assign a context based on file extension, folder name, or an adjacent argument when the actual descriptor selector is -1.
+
+Full call-site and builder evidence: https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_BNDL_DESCRIPTOR_CONTEXT_ID_ROUTING_2027-01-02.md. The external AD7CE0 worker target remains outside the captured PE; the source-side selector field is proven and is passed as descriptor metadata into the external request, but its final external consumption is still unresolved. Native context routing is distinct from NFS13Fix's donorVehicleId key retry, which remains active until addon-owned HI/LO records and nested imports close. No runtime source/build/deployment or Solo/CarSwap/EasyDrive behavior changed. Donorless remains 30%; standalone no-donor validation 0%.
