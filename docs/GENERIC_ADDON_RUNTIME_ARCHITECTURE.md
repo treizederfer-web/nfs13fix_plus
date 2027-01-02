@@ -559,3 +559,9 @@ The shader path event AD0200 carries list pointer +0x70 and item index +0x6C, wh
 Thus native callback and cross-worker result paths exist, but no writer of shader list status +0x30 or +0x08, callback virtual target, terminal values or successful unload/load/mount/attach is established. This is native MW2012 PC reverse-engineering evidence only. It does not show that NFS13Fix donorless runtime implements or uses these workers. No runtime source, hooks, loader logic, EasyDrive, CarSwap, package generator, build, deployment or game behavior changed.
 
 Evidence: ResourceManager report §42 blob `05c768d01b1e7c36090f359ded65cbec0dbce13a`; producer matrix §16 blob `50f17a08e05dec350a6fd63703f213f75448cfe1`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
+
+## 32. Native MW2012 AD7DF0 producer census — research input only, not NFS13Fix runtime architecture
+
+A separate native-game static pass classified the 20 direct AD7DF0 callsites into nine worker-specific producer sites from seven registered MW2012 worker classes, plus eleven generic forwarding stubs. AD7DF0 queues results/notifications in the destination worker's second ring at +0x24 and records the source worker type. The detailed opcode/size/callsite matrix is in [NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_AD7DF0_RESULT_ROUTING_2027-01-02.md), blob `08a195db131f02ca375875f18010e95444d837c4`.
+
+This is native MW2012 PC reverse-engineering evidence only. It does not mean NFS13Fix invokes or implements these worker paths, does not prove shader terminal-state writes or BNDL mounting, and does not change the generic ADDON runtime contract. No NFS13Fix source, hooks, loader logic, package generation, build, deployment, EasyDrive, CarSwap or game behavior changed. Donorless remains 30%; standalone in-game donorless validation remains 0%.
