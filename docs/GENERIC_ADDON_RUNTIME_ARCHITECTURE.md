@@ -615,3 +615,14 @@ The local MW2012 response side remains visible (AD7DF0 and second-ring consumers
 Details: [NFS13 StreamUnit secondary map and external trampolines](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_STREAMUNIT_SECONDARY_MAP_AND_EXTERNAL_TRAMPOLINES_2027-01-02.md), blob `eafc393f077cc45c652d4ef4fe4eb166a0fb5eeb`, commit `c332033846843bebdb918e0551b677754b10b955`.
 
 Native MW2012 research only. This does not change or establish NFS13Fix runtime behavior. No NFS13Fix source, hooks, build, deployment, EasyDrive, CarSwap or game behavior changed.
+
+
+## 37. Native MW2012 worker second-ring consumer census — research input only
+
+The local MW2012 PE scan confirms two active second-ring consumers: AllocateUnit/type 3 ADF170 (state 8, consumes mapping-entry index from response+8 and finalizes via ACFDD0/ADBBA0) and BundleReadUnit/type 6 ADEF10 (state 4, pops a FixUp completion notification with AD6710 without parsing its payload).
+
+StreamUnit AD9F20 contains a local second-ring dispatcher candidate, but it is not confirmed active: its only caller is ADD1F6, while the registered entry ADD1F0 jumps to external 0x61A47340; the IDB has no code xrefs to ADD1F6. BundleLoad entry ADB7A0 is another external JMP to 0x61A43CA0, so its consumer is not available in the main PE. AD7C80 is a ring-reset helper, not a consumer. Unload/Defrag/FixUp state functions process first-ring work and emit responses.
+
+Full evidence: [NFS13 ResourceManager second-ring consumer census](https://github.com/treizederfer-web/dumps-and-other-files/blob/main/contexte/NFS13_RESOURCE_MANAGER_SECOND_RING_CONSUMER_CENSUS_2027-01-02.md), blob `6f3c85c0e9c29cd8d4b9c096aebf4fda5e3f5648`, commit `9fa6161182c6b6e426b83c93b2c28dfa745164c2`.
+
+This is native MW2012 static research only. It does not imply NFS13Fix implements or uses these queues, and it does not change the generic ADDON runtime contract. No NFS13Fix runtime source, hooks, loader logic, build, deployment, EasyDrive, CarSwap or game behavior changed.
