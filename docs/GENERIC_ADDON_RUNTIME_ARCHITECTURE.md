@@ -544,3 +544,18 @@ Separate Queue3 evidence: AD7DF0 writes the worker's second ring at `worker+0x24
 This describes native MW2012 PC behavior only. It does not establish a corresponding NFS13Fix donorless implementation, does not alter this repository's loader code, and does not prove BNDL open/mount/attach. No runtime source, hooks, package generator, build, deployment, EasyDrive, CarSwap or game behavior changed.
 
 Evidence: ResourceManager report §41 blob `2ffd5b0ec320cac216986a06e6fc6fdc1660a344`; producer matrix §15 blob `9c50d457e670746e0e6824e7522d1af992839d78`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
+
+
+## 31. Native loader workers return by callback or cross-worker forwarding — MW2012 static evidence only
+
+Native MW2012's BundleUnloadUnit and BundleLoadUnit completions use two result-delivery paths:
+
+- BundleUnloadUnit `ADE240→ADC5D0` builds a 112-byte opcode-4 / sentinel -2 response. If the request record's +0x70 callback pointer is non-null, it invokes virtual slot 0 with response, size, source worker type and request+0x6C. Otherwise request+0x04 selects a destination worker from the parent manager table and AD7DF0 forwards the result.
+- BundleLoadUnit `ADC055` builds a 32-byte opcode-2 / sentinel -2 response. It selects primary interface fields +0x238/+0x23C when worker+0x354=0 (constructor default), or alternate fields +0x34C/+0x350 when nonzero. It invokes a non-null interface through vtable slot 0 and may call a secondary interface at +0x0C; if absent, worker+0x15C selects a destination worker for AD7DF0.
+- AD7DF0 writes to the selected destination worker's second ring at `worker+0x24` (ACF1D0/ED9A80), storing the source worker type. It is cross-worker result/notification forwarding.
+
+The shader path event AD0200 carries list pointer +0x70 and item index +0x6C, which structurally match ADC5D0's callback fields. The primary descriptor packet AD5060 carries owner-list pointer +0xE0 and node+0x44 +0xE4, plausibly matching ADC055's primary callback pair. These mappings remain unproven because AD7CE0 JMPs to external/unmapped 0x61A45C70 and ADC050 JMPs to external/unmapped 0x61A40CE0; the packet parsers and callback interface objects are not recovered in this PE.
+
+Thus native callback and cross-worker result paths exist, but no writer of shader list status +0x30 or +0x08, callback virtual target, terminal values or successful unload/load/mount/attach is established. This is native MW2012 PC reverse-engineering evidence only. It does not show that NFS13Fix donorless runtime implements or uses these workers. No runtime source, hooks, loader logic, EasyDrive, CarSwap, package generator, build, deployment or game behavior changed.
+
+Evidence: ResourceManager report §42 blob `05c768d01b1e7c36090f359ded65cbec0dbce13a`; producer matrix §16 blob `50f17a08e05dec350a6fd63703f213f75448cfe1`; disassembly export blob `77a8d78dc4e49df2243de8aab2ebe07261715d14`.
